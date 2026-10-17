@@ -192,9 +192,7 @@ Line format:
         gate NOT_GO_MISSING_CHAIN, 0 of 9 complete chains
         (bench/eipb/phase5/report/P5_0_VSCODIUM.md); external lane
         parked, one documented tracing rung left open.  P5-1 executed
-        2026-09-17 (bench/eipb/phase5/report/PHASE5_1.md): segment
-        matrix on A/B/C/D, randomized block order, clean teardowns,
-        analyzer cross-check 72/72.  Row verdict is NEGATIVE on two
+        2026-09-17 (bench/eipb/phase5/report/PHASE5_1.md).  Row verdict is NEGATIVE on two
         rows: W2/W3 candidate events UNAVAILABLE (stock capf offers no
         candidate set in this rig, 4/4 builds, 3 modes) so no HIT/MISS
         claim is licensed.  Two new products: (1) for the one user path
@@ -205,6 +203,38 @@ Line format:
         200-400x display asymmetry in the ~1MB cell (ins_eob p50
         487-802 ms vs ins_mid/del_mid 2-3 ms).  W6 age pair NOT yet run
         (needs an 8-9 h rig day).
+    [x] P5-0 closure 2026-09-17 (bench/eipb/phase5/probe/REPORT.md):
+        public-API probe route OUT-OF-SCOPE; external matrix NOT
+        started; re-evaluation only on a new verifiable observation
+        capability.  Closure validation archived under
+        bench/eipb/closure-validation/: UBSan PASS, TSan PASS, ASan
+        exit 1 on 443 leaked allocations in the scheduler result path,
+        -Werror BUILD FAIL on an unused parameter in
+        src/enca/lsp/transport.c, and the CI workflow's hardcoded
+        source list is stale so it cannot link at all.  All three
+        findings are pre-existing and outside bench/; none fixed here
+        (runtime frozen, CI config out of scope).
+    [x] T4.1/T4.2 raw-log audit 2026-09-17
+        (bench/eipb/phase4/report/T4_AUDIT.md): data complete at window
+        level (40/40 windows x4, no missing fields, clean teardowns) but
+        structurally missing per-window timestamps, per-op rows and
+        gc-cons-threshold.  Three new confounds: 4x type-c baseline
+        split at w01 between the {A,B} and {C,D} lineages; D is NOT
+        quasi-steady (peaks w20 at 136 ms then recovers to 72); and the
+        builds did not share a duty cycle (harness 4 s pacing ceiling,
+        A at it 39/40 windows, B/C load-limited from w35).  GC rate
+        DECLINES while latency RISES in all four builds, independently
+        reproducing Rider R1 outcome 2 from raw rows.
+    [~] Long-session drift attribution 2026-09-17
+        (bench/eipb/phase5/report/DRIFT_PLAN.md): five surviving
+        falsifiable hypotheses (H1 display-side, H2 buffer position,
+        H3 undo-list growth, H4 growing cache, H5 rig-position
+        artifact), four harness-only prerequisites, an ordered sequence
+        with stopping rules, and the Rider R3 gate (needs H1-H4
+        disproof-confirmed, a repeatable effect over >=2 sessions, and
+        a NAMED single variable).  R3 stays GATED; R4 not executable
+        (no external subject).  Next action is step 0+1 only: harness
+        recording additions + the H2 position sweep, no 2 h block.
 
 ## 7. Phase 2 contract -- tail-latency attribution (frozen 2026-08-25)
 
