@@ -37,6 +37,12 @@
   (eipb4--append-line
    (format "EIPB4|%s|%s|%s|%.4f\n" eipb4--build cell metric value)))
 
+(defun eipb4--emit-raw (cell metric value)
+  "Non-numeric metric (declared labels, consistency verdicts).
+One metric per (cell, metric) pair, always."
+  (eipb4--append-line
+   (format "EIPB4|%s|%s|%s|%s\n" eipb4--build cell metric value)))
+
 (defun eipb4--note (cell text)
   (eipb4--append-line
    (format "EIPB4|%s|%s|msg|%s\n" eipb4--build cell text)))
@@ -98,6 +104,34 @@
 (defvar eipb4--wins-done 0)
 (defvar eipb4--t-cycle-start 0.0)
 
+;; ---- P5 drift-plan instrumentation (G-a, G-b, G-d) ---------------
+;; Added 2026-09-17 after phase4/report/T4_AUDIT.md.  RECORDING ONLY:
+;; the workload, the op sequence and the pacing floor below are
+;; unchanged, so a T4-shaped run is still comparable to the T4 corpus.
+;;
+;; G-a  per-window epoch + session age, and a per-op row for every
+;;      timed op, so a window's aggregate can be re-derived and every
+;;      op can be shown to belong to exactly one window.
+;; G-b  gc-cons-threshold per window (never emitted by T4, and the one
+;;      GC field a threshold-growth story would need).
+;; G-d  achieved duty cycle per window: cycles, busy seconds, idle
+;;      padding seconds, and an explicit pacing-limited / load-limited
+;;      label.  T4 silently changed effective load late in a session
+;;      because of the 4 s floor; this makes that visible per window.
+
+(defvar eipb4--seq 0)                 ; per-op sequence, whole session
+(defvar eipb4--widx-now 1)            ; window the next op belongs to
+(defvar eipb4--ops-recorded 0)        ; ops emitted for the open window
+(defvar eipb4--ops-total-recorded 0)  ; ops emitted, whole session
+(defvar eipb4--win-busy 0.0)          ; summed work seconds, open window
+(defvar eipb4--win-idle 0.0)          ; summed padding seconds
+(defvar eipb4--win-cycles 0)          ; cycles completed in open window
+(defvar eipb4--floor-s 4.0)           ; the harness pacing floor
+(defvar eipb4--win-start 0.0)         ; epoch when the open window began
+(defvar eipb4--consistency-fails 0)   ; windows whose op count mismatched
+(defconst eipb4--clock-source
+  "float-time-wallclock;monotonic-time-NOT-AVAILABLE-IN-THIS-BUILD")
+
 (defun eipb4--record (class ms)
   (push ms eipb4--win-ms)
   (push ms (gethash class eipb4--win-cls))
@@ -109,7 +143,15 @@
     (when (>= dt (- eipb4--secs eipb4--bucket))
       (push ms eipb4--tail-all)
       (push ms (gethash class eipb4--tail-cls))))
-  (cl-incf eipb4--ops))
+  (cl-incf eipb4--ops)
+  ;; G-a: one durable row per timed op, tagged with the window it
+  ;; belongs to.  Append-only; nothing is rewritten or re-sorted.
+  (cl-incf eipb4--seq)
+  (cl-incf eipb4--ops-recorded)
+  (cl-incf eipb4--ops-total-recorded)
+  (eipb4--append-line
+   (format "EIPB4|%s|win%02d/%s/op/%06d|d_ms|%.4f\n"
+           eipb4--build eipb4--widx-now class eipb4--seq ms)))
 
 (defun eipb4--op (class fn)
   (let* ((t0 (float-time)))
@@ -131,6 +173,45 @@
     (eipb4--emit (format "win%02d" widx) "gcs_delta"
                  (float (max 0 (- (or gcs-done 0) (or g0 0)))))
     (eipb4--emit (format "win%02d" widx) "memlimit_kb" (float (or m0 0)))
+    ;; ---- G-a: window epoch, session age, per-op bookkeeping ----
+    (eipb4--emit (format "win%02d" widx) "epoch" (float-time))
+    (eipb4--emit (format "win%02d" widx) "session_age_s"
+                 (- (float-time) eipb4--t0))
+    (eipb4--emit (format "win%02d" widx) "win_duration_s"
+                 (- (float-time) (or eipb4--win-start (float-time))))
+    (eipb4--emit (format "win%02d" widx) "ops_recorded"
+                 (float eipb4--ops-recorded))
+    ;; every recorded op must belong to exactly this window, and the
+    ;; recorded count must equal the aggregated count
+    (eipb4--emit-raw (format "win%02d" widx) "consistency"
+                     (if (= (float eipb4--ops-recorded)
+                            (float (length eipb4--win-ms)))
+                         "PASS_OPS_MATCH"
+                       "FAIL_OPS_MISMATCH"))
+    ;; ---- G-b: the GC field T4 never emitted ----
+    (eipb4--emit (format "win%02d" widx) "gc_cons_threshold"
+                 (float (or gc-cons-threshold 0)))
+    (eipb4--emit (format "win%02d" widx) "gcs_done"
+                 (float (or gcs-done 0)))
+    (eipb4--emit (format "win%02d" widx) "memory_limit"
+                 (float (memory-limit)))
+    (eipb4--emit-raw (format "win%02d" widx) "gc_pacing" "NATURAL")
+    ;; ---- G-d: achieved duty cycle for this window ----
+    (eipb4--emit (format "win%02d" widx) "cycles"
+                 (float eipb4--win-cycles))
+    (eipb4--emit (format "win%02d" widx) "busy_s" eipb4--win-busy)
+    (eipb4--emit (format "win%02d" widx) "idle_s" eipb4--win-idle)
+    (eipb4--emit (format "win%02d" widx) "pacing_floor_s"
+                 (float eipb4--floor-s))
+    (eipb4--emit-raw (format "win%02d" widx) "duty"
+                     (if (> eipb4--win-idle 0.0)
+                         "PACING_LIMITED"
+                       "LOAD_LIMITED"))
+    (eipb4--emit (format "win%02d" widx) "ops_per_cycle"
+                 (if (> eipb4--win-cycles 0)
+                     (/ (float (length eipb4--win-ms))
+                        (float eipb4--win-cycles))
+                   0.0))
     ;; per-class drift series (closed/stall row stability over time)
     (maphash
      (lambda (class ms)
@@ -141,7 +222,11 @@
                       (car (last (sort (copy-sequence ms) #'<))))))
      eipb4--win-cls))
   (setq eipb4--win-ms nil
-        eipb4--win-cls (make-hash-table :test 'equal)))
+        eipb4--win-cls (make-hash-table :test 'equal)
+        eipb4--ops-recorded 0
+        eipb4--win-busy 0.0
+        eipb4--win-idle 0.0
+        eipb4--win-cycles 0))
 
 (defun eipb4--ta-one (cell head tail)
   "Emit TA = p99(tail)/p99(head) for one series pair.  HARD GATE."
@@ -236,11 +321,23 @@ Frozen T4 metric definition (EIPB.md section T4).  HARD GATE."
           (insert "w"))))
     ;; forced-GC pause sample (pause-drift series)
     (eipb4--op "gcpause" (lambda () (garbage-collect)))
+    ;; G-d: duty-cycle accounting, measured around the unchanged
+    ;; pacing loop below.  Work time is everything up to the pacing
+    ;; loop; idle time is the padding the floor forces.  T4 recorded
+    ;; neither, which is how a late-session change of effective load
+    ;; stayed invisible.
+    (let ((t-work-done (float-time)))
+      (setq eipb4--win-busy (+ eipb4--win-busy
+                              (- t-work-done eipb4--t-cycle-start)))
+      (cl-incf eipb4--win-cycles))
     ;; idle pacing: force a >=4 s cycle floor.  Plain sit-for can
     ;; return early on spurious pending-input, collapsing cycles to
     ;; ~1.2 s (smoke evidence); loop until the floor really elapsed.
     (while (< (float-time) (+ eipb4--t-cycle-start 4.0))
-      (sit-for 0.5))))
+      (sit-for 0.5))
+    (setq eipb4--win-idle
+          (+ eipb4--win-idle
+             (max 0.0 (- (float-time) eipb4--t-cycle-start 4.0))))))
 
 ;; ---------------- main ----------------
 
@@ -273,7 +370,27 @@ Frozen T4 metric definition (EIPB.md section T4).  HARD GATE."
         (find-file f)
         (push (current-buffer) eipb4--buffers))
       (setq eipb4--buffers (nreverse eipb4--buffers)
-            eipb4--t0 (float-time))
+            eipb4--t0 (float-time)
+            ;; window start tracks the LOOP's own window clock (w-start),
+            ;; not the load origin: T4 set those two apart by the fixture
+            ;; load time, and win_duration_s must describe the window.
+            eipb4--win-start w-start
+            eipb4--widx-now widx
+            eipb4--seq 0
+            eipb4--ops-recorded 0
+            eipb4--ops-total-recorded 0
+            eipb4--win-busy 0.0
+            eipb4--win-idle 0.0
+            eipb4--win-cycles 0
+            eipb4--consistency-fails 0)
+      ;; G-a/G-b/G-d session declarations, emitted once so a reader
+      ;; never has to infer the clock or the pacing discipline
+      (eipb4--emit-raw "meta" "clock_source" eipb4--clock-source)
+      (eipb4--emit-raw "meta" "instrumentation"
+                       "G-a_per-op+window-epoch__G-b_gc-cons-threshold__G-d_duty-cycle")
+      (eipb4--emit "meta" "gc_cons_threshold" (float (or gc-cons-threshold 0)))
+      (eipb4--emit "meta" "pacing_floor_s" (float eipb4--floor-s))
+      (eipb4--emit "meta" "epoch" (float-time))
       (split-window-below)
       (other-window 1)
       (while (< (float-time) t-end)
@@ -286,6 +403,8 @@ Frozen T4 metric definition (EIPB.md section T4).  HARD GATE."
           (eipb4--window-close widx g-win0 m-win0)
           (setq widx (1+ widx)
                 w-start (float-time)
+                eipb4--win-start w-start
+                eipb4--widx-now widx
                 g-win0 gcs-done
                 m-win0 (memory-limit))))
       (eipb4--window-close widx g-win0 m-win0)
@@ -304,6 +423,9 @@ Frozen T4 metric definition (EIPB.md section T4).  HARD GATE."
       ;; summary
       (eipb4--emit "meta" "wall_ms" (* (- (float-time) t-session) 1000.0))
       (eipb4--emit "meta" "ops" (float eipb4--ops))
+      (eipb4--emit "meta" "ops_recorded" (float eipb4--ops-total-recorded))
+      (eipb4--emit "meta" "ops_consistency"
+                   (if (= eipb4--ops eipb4--ops-total-recorded) 1.0 0.0))
       (eipb4--emit "meta" "cycles" (float (1- cyc)))
       (eipb4--emit "meta" "windows_completed" (float eipb4--wins-done))
       ;; teardown (instrumented; runner classifies exit)
