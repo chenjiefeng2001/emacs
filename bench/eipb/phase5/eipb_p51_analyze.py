@@ -202,6 +202,33 @@ def main(argv=None):
             w(f"| {build} | `{cell}` | {segment} | `{reason}` | {count} |")
     w("")
 
+    # ---- 3b. valid-sample counts and missing rate per segment --------
+    # H1 requires, per build and age point, the number of VALID samples
+    # per segment and the missing rate.  A segment is "missing" for an
+    # op when that op emitted N/A for it with a reason.
+    w("## 3b. Valid samples and missing rate per segment")
+    w("")
+    w("missing rate = N/A rows for that segment / ops in that cell.")
+    w("A cell with a 100% missing rate is NOT a zero and must never be")
+    w("read as one; it is an unobserved boundary.")
+    w("")
+    w("| build | cell | segment | ops | valid | missing | missing rate |")
+    w("|---|---|---|---:|---:|---:|---:|")
+    for (build, cell), metrics in sorted(declared.items()):
+        ops_declared = as_float(metrics.get("ops"))
+        segments = sorted(
+            {s for (b, c, s) in samples if b == build and c == cell}
+            | {s for (b, c, s, _r) in na_rows if b == build and c == cell})
+        for segment in segments:
+            valid = len(samples.get((build, cell, segment), []))
+            missing = sum(count for (b, c, s, _r), count in na_rows.items()
+                          if b == build and c == cell and s == segment)
+            denom = int(ops_declared) if ops_declared else (valid + missing)
+            rate = f"{(100.0 * missing / denom):.1f}%" if denom else "n/a"
+            w(f"| {build} | `{cell}` | {segment} | {denom} | {valid} | "
+              f"{missing} | {rate} |")
+    w("")
+
     # ---- harness vs analyzer cross-check ------------------------------
     w("## 4. Integrity: harness aggregate vs analyzer recomputation")
     w("")
