@@ -1,0 +1,15 @@
+
+[main 2026-09-17T00:28:32.002Z] StorageMainService: creating application shared storage
+[main 2026-09-17T00:28:32.125Z] [shared storage] Creating shared storage database at ':memory:' (wasCreated: true)
+[main 2026-09-17T00:28:32.127Z] [shared storage] Initializing fallback application storage (path: in-memory)
+[main 2026-09-17T00:28:32.165Z] [shared storage] Fallback application storage initialized with 3 items
+[main 2026-09-17T00:28:32.166Z] update#setState disabled
+[main 2026-09-17T00:28:32.167Z] update#ctor - updates are disabled by user preference
+Started initializing default profile extensions in extensions installation folder. file:///c%3A/Users/14977/AppData/Local/Temp/opencode/eipb5-scratch-mu4sk314-0-dik/extensions
+Started local extension host with pid 39152.
+[AccountPolicyGate] apply: state=inactive, reason=undefined, isRestricted=false
+Completed initializing default profile extensions in extensions installation folder. file:///c%3A/Users/14977/AppData/Local/Temp/opencode/eipb5-scratch-mu4sk314-0-dik/extensions
+Loading development extension at c:\Users\14977\source\repos\emacs\bench\eipb\phase5\probe\vscode_probe\extension
+Loading development extension at c:\Users\14977\.vscode-oss\extensions\llvm-vs-code-extensions.vscode-clangd-0.6.0-universal
+Clang Language Server is now active!
+[main 2026-09-17T00:28:36.791Z] Extension host with pid 39152 exited with code: 0, signal: unknown.

@@ -1,0 +1,9 @@
+(node:39152) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `VSCodium --trace-deprecation ...` to show where the warning was created)
+Error: SCRATCH_EDITOR_REQUIRED
+	at c:\Users\14977\source\repos\emacs\bench\eipb\phase5\probe\vscode_probe\extension\out\extension.js:54:19
+	at XS._executeContributedCommand (file:///c:/Program%20Files/VSCodium/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:121:49628)
+	at XS._doExecuteCommand (file:///c:/Program%20Files/VSCodium/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:121:48631)
+	at XS.executeCommand (file:///c:/Program%20Files/VSCodium/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:121:48498)
+	at Object.executeCommand (file:///c:/Program%20Files/VSCodium/resources/app/out/vs/workbench/api/node/extensionHostProcess.js:269:139737)
+	at Object.run (c:\Users\14977\source\repos\emacs\bench\eipb\phase5\probe\vscode_probe\runner\test-host.cjs:20:42)

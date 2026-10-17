@@ -1,0 +1,27 @@
+{
+  "name": "eipb5-probe",
+  "displayName": "EIPB5 P5-0 Probe",
+  "version": "0.0.1",
+  "publisher": "eipb",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "eipb5.runProbe",
+        "title": "EIPB5: run P5-0 probe"
+      }
+    ]
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.21",
+    "@types/vscode": "^1.75.0",
+    "@vscode/vsce": "^3.9.1",
+    "typescript": "^5.9.2"
+  }
+}

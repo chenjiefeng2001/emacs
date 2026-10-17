@@ -183,9 +183,16 @@ Line format:
         UNRESOLVED (tails leave the T4.1 band; position-confounded;
         doctrine 3 multi-session next).
     [ ] Phase 5 (T5) -- contract frozen 2026-08-26
-        (bench/eipb/phase5/PHASE5.md); next step: P5-0
-        instrumentation probes (feasibility gate, zero measured
-        bytes before a subject passes) + Rider R1 log re-read.
+        (bench/eipb/phase5/PHASE5.md).  Rider R1 DONE 2026-08-26
+        (bench/eipb/phase5/report/RIDER_R1.md): B/C drift shows NO
+        GC/memory synchronization; outcome ② + one ③ ledger item;
+        R2 skipped (premise absent), R3 gated (no bisect variable),
+        R4 depends on P5-1 W6.  P5-0 probe executed 2026-09-17:
+        VSCODIUM OUT-OF-SCOPE for public-API-only instrumentation,
+        gate NOT_GO_MISSING_CHAIN, 0 of 9 complete chains
+        (bench/eipb/phase5/report/P5_0_VSCODIUM.md); external lane
+        parked, one documented tracing rung left open.  Next step:
+        P5-1 same-trace matrix on emacs subjects A/B/C/D.
 
 ## 7. Phase 2 contract -- tail-latency attribution (frozen 2026-08-25)
 

@@ -1,0 +1,2 @@
+(node:29904) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `VSCodium --trace-deprecation ...` to show where the warning was created)

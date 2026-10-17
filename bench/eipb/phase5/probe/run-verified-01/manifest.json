@@ -1,0 +1,75 @@
+{
+  "command": {
+    "argv": [
+      "C:\\Program Files\\VSCodium\\VSCodium.exe",
+      "--user-data-dir=C:\\Users\\14977\\AppData\\Local\\Temp\\opencode\\eipb5-scratch-mu4sk314-0-dik\\user",
+      "--extensions-dir=C:\\Users\\14977\\AppData\\Local\\Temp\\opencode\\eipb5-scratch-mu4sk314-0-dik\\extensions",
+      "--extensionDevelopmentPath=C:\\Users\\14977\\.vscode-oss\\extensions\\llvm-vs-code-extensions.vscode-clangd-0.6.0-universal",
+      "--extensionDevelopmentPath=C:\\Users\\14977\\source\\repos\\emacs\\bench\\eipb\\phase5\\probe\\vscode_probe\\extension",
+      "--extensionTestsPath=C:\\Users\\14977\\source\\repos\\emacs\\bench\\eipb\\phase5\\probe\\vscode_probe\\runner\\test-host.cjs",
+      "--disable-workspace-trust",
+      "C:\\Users\\14977\\AppData\\Local\\Temp\\opencode\\eipb5-scratch-mu4sk314-0-dik\\workspace"
+    ],
+    "cwd": "C:\\Users\\14977\\source\\repos\\emacs"
+  },
+  "os": "win32 10.0.29667 x64",
+  "cpu": "12th Gen Intel(R) Core(TM) i7-12700H",
+  "timestamp": "2026-09-17T00:28:37.091Z",
+  "gitHead": "f6a58803666c6c6b2248fddedf0e301de506d17f",
+  "vscodium": {
+    "exe": "C:\\Program Files\\VSCodium\\VSCodium.exe",
+    "exitCode": 1,
+    "timedOut": false
+  },
+  "clangd": {
+    "path": "C:\\Program Files\\LLVM\\bin\\clangd.exe",
+    "version": "19.1.0",
+    "extensionDir": "C:\\Users\\14977\\.vscode-oss\\extensions\\llvm-vs-code-extensions.vscode-clangd-0.6.0-universal",
+    "extensionId": "llvm-vs-code-extensions.vscode-clangd"
+  },
+  "extension": {
+    "root": "C:\\Users\\14977\\source\\repos\\emacs\\bench\\eipb\\phase5\\probe\\vscode_probe\\extension",
+    "testsPath": "C:\\Users\\14977\\source\\repos\\emacs\\bench\\eipb\\phase5\\probe\\vscode_probe\\runner\\test-host.cjs"
+  },
+  "scratch": {
+    "base": "C:\\Users\\14977\\AppData\\Local\\Temp\\opencode\\eipb5-scratch-mu4sk314-0-dik",
+    "user": "C:\\Users\\14977\\AppData\\Local\\Temp\\opencode\\eipb5-scratch-mu4sk314-0-dik\\user",
+    "extensions": "C:\\Users\\14977\\AppData\\Local\\Temp\\opencode\\eipb5-scratch-mu4sk314-0-dik\\extensions",
+    "workspace": "C:\\Users\\14977\\AppData\\Local\\Temp\\opencode\\eipb5-scratch-mu4sk314-0-dik\\workspace",
+    "artifacts": "C:\\Users\\14977\\AppData\\Local\\Temp\\opencode\\eipb5-scratch-mu4sk314-0-dik\\artifacts"
+  },
+  "envKeysHard": [
+    "EIPB5_OUT",
+    "EIPB5_ACTIVATION_MARKER",
+    "EIPB5_RUNNER_OUT",
+    "EIPB5_WORKSPACE"
+  ],
+  "sources": {
+    "package": {
+      "path": "C:\\Users\\14977\\source\\repos\\emacs\\bench\\eipb\\phase5\\probe\\vscode_probe\\extension\\package.json",
+      "sha256": "2ec947865dc8185c4edfe1fdb87e04551c813799f9f62ac2a811b62057636a3f"
+    },
+    "built-js": {
+      "path": "C:\\Users\\14977\\source\\repos\\emacs\\bench\\eipb\\phase5\\probe\\vscode_probe\\extension\\out\\extension.js",
+      "sha256": "ab79d71fa21018500cb2f78c10e395a78a37c4b0f4687100b7c9271361188b1a"
+    },
+    "src:extension": {
+      "path": "C:\\Users\\14977\\source\\repos\\emacs\\bench\\eipb\\phase5\\probe\\vscode_probe\\extension\\src\\extension.ts",
+      "sha256": "dc14e33473093292eb704046f0d498f7eeddecdf1ee9335c3ff955fce2055768"
+    },
+    "test-host": {
+      "path": "C:\\Users\\14977\\source\\repos\\emacs\\bench\\eipb\\phase5\\probe\\vscode_probe\\runner\\test-host.cjs",
+      "sha256": "724ed15d1db0825a3a01677dee21e406b60917882da5205229eed29c9ec86b1a"
+    }
+  },
+  "result": {
+    "status": "BLOCKED",
+    "gate": "UNVERIFIED",
+    "validationError": "wire arity\n\n1 !== 5\n",
+    "runnerStatus": "BLOCKED",
+    "runnerError": "SCRATCH_EDITOR_REQUIRED",
+    "opRowCount": 0,
+    "exitCode": 1,
+    "timedOut": false
+  }
+}

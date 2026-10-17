@@ -1,0 +1,13 @@
+{
+  "status": "PASS",
+  "gate": "NOT_GO_MISSING_CHAIN",
+  "summary": {
+    "operations": 9,
+    "completeChains": 0
+  },
+  "editorVersion": "1.126.0",
+  "clangdExtensionVersion": "0.6.0",
+  "clangdActive": true,
+  "backendReady": "UNKNOWN",
+  "pid": 29904
+}

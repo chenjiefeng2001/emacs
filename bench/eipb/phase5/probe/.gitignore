@@ -1,0 +1,5 @@
+# P5-0 probe build artifacts: reproducible from extension/src via
+# tsc, and each run's manifest already records their sha256.
+extension/out/
+node_modules/
+*.vsix
