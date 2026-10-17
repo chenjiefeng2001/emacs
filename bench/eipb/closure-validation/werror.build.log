@@ -1,0 +1,5 @@
+../../src/enca/lsp/transport.c: In function ‘enca_lsp_endpoint_pipe’:
+../../src/enca/lsp/transport.c:27:34: error: unused parameter ‘suggested_bytes’ [-Werror=unused-parameter]
+   27 |                         unsigned suggested_bytes)
+      |                         ~~~~~~~~~^~~~~~~~~~~~~~~
+cc1: all warnings being treated as errors

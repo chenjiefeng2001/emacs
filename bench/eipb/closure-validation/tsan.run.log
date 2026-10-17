@@ -1,0 +1,295 @@
+[base]
+  ok (5 checks)
+[id/layout]
+  ok (8 checks)
+[id/lifecycle]
+  ok (16 checks)
+[id/types]
+  ok (8 checks)
+[id/invalid-args]
+  ok (6 checks)
+[id/many]
+  ok (5005 checks)
+[memory/stats]
+  ok (7 checks)
+[memory/calloc]
+  ok (2 checks)
+[memory/realloc]
+  ok (5 checks)
+[memory/strdup]
+  ok (3 checks)
+[memory/double-free]
+  ok (0 checks)
+[memory/foreign-ptr]
+  ok (0 checks)
+[arena/alignment]
+  ok (15 checks)
+[arena/growth]
+  ok (202 checks)
+[arena/reset]
+  ok (6 checks)
+[arena/large]
+  ok (1 checks)
+[slab/basic]
+  ok (9 checks)
+[slab/growth]
+  ok (105 checks)
+[slab/alignment]
+  ok (22 checks)
+[slab/invalid-init]
+  ok (5 checks)
+[slab/foreign-free]
+  ok (1 checks)
+[time/monotonic-order]
+  ok (1000 checks)
+[time/monotonic-advance]
+  ok (1 checks)
+[time/wallclock]
+  ok (1 checks)
+[time/deadline]
+  ok (9 checks)
+[time/cpu]
+  ok (1 checks)
+[thread/create-join]
+  ok (4 checks)
+[thread/many-threads]
+  ok (17 checks)
+[thread/mutex]
+  ok (6 checks)
+[thread/cond-handshake]
+  ok (4 checks)
+[thread/timed-wait]
+  ok (3 checks)
+[thread/try-lock]
+  ok (4 checks)
+[thread/tls]
+  ok (12 checks)
+[thread/self-id]
+  ok (4 checks)
+[queue/spsc-fifo]
+  ok (30 checks)
+[queue/spsc-stress]
+  ok (5 checks)
+[queue/bq-timeout-close]
+  ok (13 checks)
+[queue/bq-stress]
+  ok (8 checks)
+[queue/bq-invalid]
+  ok (2 checks)
+[event/sequence]
+  ok (2 checks)
+[event/init]
+  ok (8 checks)
+[event/dispatch-spsc]
+  ok (9 checks)
+[event/dispatch-limit]
+  ok (3 checks)
+[event/dispatch-error]
+  ok (1 checks)
+[event/dispatch-timeout]
+  ok (2 checks)
+[cancel/basic]
+  ok (4 checks)
+[cancel/child-parent]
+  ok (3 checks)
+[cancel/parent-independent]
+  ok (2 checks)
+[cancel/grandchild]
+  ok (3 checks)
+[cancel/refcount]
+  ok (2 checks)
+[cancel/invalid]
+  ok (3 checks)
+[cancel-race/borrow-unretained]
+  ok (0 checks)
+[cancel-race/retain-on-load]
+  ok (11 checks)
+[perf/counter]
+  ok (2 checks)
+[perf/histogram]
+  ok (16 checks)
+[perf/timer]
+  ok (2 checks)
+[trace/dump]
+  ok (9 checks)
+[runtime/lifecycle]
+  ok (4 checks)
+[runtime/invalid-init]
+  ok (3 checks)
+[runtime/commit-values]
+  ok (7 checks)
+[runtime/stale-drop]
+  ok (107 checks)
+[runtime/ordering]
+  ok (503 checks)
+[runtime/shutdown-pending]
+  ok (4003 checks)
+[runtime/metrics]
+  ok (810 checks)
+[snapshot/content]
+  ok (62 checks)
+[snapshot/lifetime]
+  ok (96 checks)
+[snapshot/stale]
+  ok (32 checks)
+[snapshot/destruction]
+  ok (30 checks)
+[sched-exec/single]
+  ok (7 checks)
+[sched-exec/burst]
+  ok (5004 checks)
+[sched-exec/stale-gate]
+  ok (5 checks)
+[sched-exec/shutdown-storm]
+  ok (5 checks)
+[dstate/basic]
+  ok (16 checks)
+[dstate/retention]
+  ok (107 checks)
+[dstate/torture]
+  torture: 8MB, 1000 edits, 125 retained, pieces=1997 avg=4200.6 alloc_bytes=8389607 len=8388608, 31186.5ms
+  ok (1663 checks)
+[dstate/adopt]
+  ok (16 checks)
+[wake/single]
+  ok (7 checks)
+[wake/burst]
+  ok (4 checks)
+[wake/drain-race]
+  ok (4 checks)
+[wake/notify-during-drain]
+  ok (4 checks)
+[wake/producer-storm]
+  ok (7 checks)
+[wake/shutdown]
+  ok (75 checks)
+[wake/generation-reset]
+  ok (23 checks)
+[ct/basic]
+  ok (19 checks)
+[ct/extract-oracle]
+  ok (137 checks)
+[ct/o-region-budget]
+    CTBUDGET|1MB|avg=42.692us|region=256b|pieces=801
+    CTBUDGET|8MB|avg=128.582us|region=256b|pieces=801
+    CTBUDGET|10MB|avg=152.079us|region=256b|pieces=801
+  ok (7230 checks)
+[ct/storm]
+    CTSTORM|interval=0ms|submitted=12|queued=12|executed=1|folded=0
+    CTSTORM|interval=2ms|submitted=12|queued=12|executed=12|folded=0
+    CTSTORM|interval=10ms|submitted=12|queued=12|executed=12|folded=0
+    CTSTORM|interval=50ms|submitted=12|queued=12|executed=12|folded=0
+  ok (46 checks)
+[lsp/jsoncodec]
+  ok (13 checks)
+[lsp/commit-gate]
+  ok (7 checks)
+[lsp/loopback-attribution]
+    LSPB1|loopback|K=200|avg_rt=82.16us|max_rt=10224.18us|avg_ser=10.41us avg_parse=43.17us resp_bytes_total=31492 (didOpen setup=6.647ms)
+  ok (204 checks)
+[lsp/clangd-session]
+E[19:18:53.302] Transport error: Got signal, shutting down
+    LSPT|setup|spawn+initialize=2259.6ms (/usr/bin/clangd)
+    LSPT|setup|didOpen 1024KB=204.8ms
+    LSPT|B2-clangd|ok=20/20|p50=53.25ms p95=81.93ms max=81.93ms|med_resp_bytes=68
+  ok (3 checks)
+[lsp/storm-real]
+    SKIP: set ENCA_LSP_STORM=1 to run
+  ok (0 checks)
+[evs51/context-sweep]
+    CTXSWEEP|32|n=12|p50=11.89|p95=14.78|max=16.57
+    CTXSWEEP|256|n=12|p50=12.85|p95=19.00|max=20.17
+    CTXSWEEP|1024|n=12|p50=16.97|p95=19.67|max=32.35
+    CTXSWEEP|4096|n=12|p50=14.12|p95=18.11|max=21.95
+    CTXSWEEP|16384|n=12|p50=14.12|p95=19.67|max=21.06
+    CTXSWEEP|32768|n=12|p50=13.70|p95=19.92|max=20.39
+E[19:24:04.088] Transport error: Got signal, shutting down
+  ok (1 checks)
+[evs52/stale-attribution]
+    STALE|cadence=0ms|cancel=0|responses=12/12|drain_ms=0.29|last_resp_ms=0.29|stale_after_final=12
+    GAPS|cadence=0ms|cancel=0|min=0.01|med=0.01|max=0.03
+    STALE|cadence=0ms|cancel=1|responses=12/12|drain_ms=0.43|last_resp_ms=0.43|stale_after_final=12
+    GAPS|cadence=0ms|cancel=1|min=0.01|med=0.01|max=0.09
+    STALE|cadence=10ms|cancel=1|responses=12/12|drain_ms=113.23|last_resp_ms=113.23|stale_after_final=12
+    GAPS|cadence=10ms|cancel=1|min=0.01|med=0.01|max=0.10
+    STALE|cadence=50ms|cancel=1|responses=12/12|drain_ms=553.74|last_resp_ms=553.74|stale_after_final=12
+    GAPS|cadence=50ms|cancel=1|min=0.01|med=0.01|max=0.15
+E[19:24:09.233] Transport error: Got signal, shutting down
+  ok (2 checks)
+[evs53/cache-locality]
+    CACHE|first=9.52|repeat=9.68|plus1=8.94|minus1=9.74|far=8.87|newrev_samepos=9.69
+E[19:24:10.800] Transport error: Got signal, shutting down
+  ok (2 checks)
+[evs54/dual-path-oracle]
+    ORACLE|before-insert|fresh=59|false_hits=0|legit=1
+    ORACLE|inside-prefix|fresh=100|false_hits=0|legit=2
+    ORACLE|after-insert|fresh=100|false_hits=0|legit=3
+    ORACLE|context-modify|fresh=100|false_hits=0|legit=4
+    ORACLE|identifier-rename|fresh=100|false_hits=0|legit=5
+    ORACLE|context-delete|fresh=100|false_hits=0|legit=6
+    ORACLE|whitespace-only|fresh=100|false_hits=0|legit=7
+    ORACLETOTAL|false_hits=0|legit_hits=7
+E[19:24:12.266] Transport error: Got signal, shutting down
+  ok (31 checks)
+[evs54/mixed-workload]
+    C12|ops=24|hits=16|misses=8|hit_rate=66.7%|backend_avoided=16|p50=0.002ms|p95=19.023ms|max=20.648ms
+E[19:24:13.488] Transport error: Got signal, shutting down
+  ok (20 checks)
+[ctcache/lru-basics]
+  ok (31 checks)
+[ctcache/no-false-hits]
+  ok (2 checks)
+[ctcache/prefix-filter-oracle]
+  ok (6 checks)
+[ctcache/c8-budgets]
+    C8a|lookup_p50=0.422us|C8b|filter_p50=3.975us (500 candidates)
+  ok (2006 checks)
+[ctcache/invalidation-matrix]
+    matrix: 11 edit types x zero-false-hit OK
+  ok (83 checks)
+[ctcache/identity-clears]
+  ok (8 checks)
+[ctpath/matrix]
+    CTM|count=10|len=32|annot=0|filter=0|kept=50|build_us=1.76|popup_us=0.159|total_us=1.92
+    CTM|count=10|len=32|annot=0|filter=1|kept=50|build_us=4.88|popup_us=0.182|total_us=5.07
+    CTM|count=10|len=32|annot=0|filter=2|kept=50|build_us=6.04|popup_us=0.190|total_us=6.22
+    CTM|count=100|len=8|annot=0|filter=0|kept=50|build_us=6.62|popup_us=0.221|total_us=6.85
+    CTM|count=100|len=8|annot=0|filter=1|kept=50|build_us=20.98|popup_us=0.244|total_us=21.25
+    CTM|count=100|len=8|annot=0|filter=2|kept=50|build_us=31.21|popup_us=0.249|total_us=31.48
+    CTM|count=100|len=8|annot=16|filter=0|kept=50|build_us=6.26|popup_us=0.131|total_us=6.39
+    CTM|count=100|len=8|annot=16|filter=1|kept=50|build_us=33.91|popup_us=0.229|total_us=34.20
+    CTM|count=100|len=8|annot=16|filter=2|kept=50|build_us=44.33|popup_us=0.211|total_us=44.55
+    CTM|count=100|len=32|annot=0|filter=0|kept=50|build_us=9.31|popup_us=0.169|total_us=9.48
+    CTM|count=100|len=32|annot=0|filter=1|kept=50|build_us=32.94|popup_us=0.243|total_us=33.20
+    CTM|count=100|len=32|annot=0|filter=2|kept=50|build_us=51.97|popup_us=0.233|total_us=52.20
+    CTM|count=100|len=32|annot=16|filter=0|kept=50|build_us=15.71|popup_us=0.225|total_us=15.95
+    CTM|count=100|len=32|annot=16|filter=1|kept=50|build_us=118.02|popup_us=0.360|total_us=118.34
+    CTM|count=100|len=32|annot=16|filter=2|kept=50|build_us=63.79|popup_us=0.238|total_us=64.08
+    CTM|count=100|len=128|annot=0|filter=0|kept=50|build_us=24.62|popup_us=0.182|total_us=24.75
+    CTM|count=100|len=128|annot=0|filter=1|kept=50|build_us=68.78|popup_us=0.235|total_us=68.91
+    CTM|count=100|len=128|annot=0|filter=2|kept=50|build_us=163.96|popup_us=0.340|total_us=164.38
+    CTM|count=100|len=128|annot=16|filter=0|kept=50|build_us=38.42|popup_us=0.240|total_us=38.66
+    CTM|count=100|len=128|annot=16|filter=1|kept=50|build_us=129.15|popup_us=0.262|total_us=129.42
+    CTM|count=100|len=128|annot=16|filter=2|kept=50|build_us=202.58|popup_us=0.494|total_us=203.21
+    CTM|count=100|len=512|annot=0|filter=0|kept=50|build_us=110.61|popup_us=0.342|total_us=111.00
+    CTM|count=100|len=512|annot=0|filter=1|kept=50|build_us=270.17|popup_us=0.380|total_us=270.63
+    CTM|count=100|len=512|annot=0|filter=2|kept=50|build_us=558.47|popup_us=0.588|total_us=558.84
+    CTM|count=100|len=512|annot=16|filter=0|kept=50|build_us=123.88|popup_us=0.328|total_us=124.11
+    CTM|count=100|len=512|annot=16|filter=1|kept=50|build_us=391.71|popup_us=0.576|total_us=392.07
+    CTM|count=100|len=512|annot=16|filter=2|kept=50|build_us=508.40|popup_us=0.516|total_us=508.98
+    CTM|count=1000|len=32|annot=0|filter=0|kept=50|build_us=107.77|popup_us=0.300|total_us=108.28
+    CTM|count=10000|len=8|annot=0|filter=0|kept=50|build_us=550.63|popup_us=0.640|total_us=551.33
+    CTM|count=10000|len=32|annot=0|filter=0|kept=50|build_us=1094.48|popup_us=0.965|total_us=1095.30
+    CTM|count=10000|len=128|annot=0|filter=0|kept=50|build_us=3284.46|popup_us=1.301|total_us=3286.11
+    CTM|count=10000|len=512|annot=0|filter=0|kept=50|build_us=13569.74|popup_us=1.588|total_us=13574.22
+  ok (32 checks)
+[sched-exec/single]
+  ok (7 checks)
+[sched-exec/burst]
+  ok (5004 checks)
+[sched-exec/stale-gate]
+  ok (5 checks)
+[sched-exec/shutdown-storm]
+  ok (5 checks)
+
+34198 checks, 0 failures

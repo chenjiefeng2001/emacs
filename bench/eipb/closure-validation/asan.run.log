@@ -1,0 +1,526 @@
+[base]
+  ok (5 checks)
+[id/layout]
+  ok (8 checks)
+[id/lifecycle]
+  ok (16 checks)
+[id/types]
+  ok (8 checks)
+[id/invalid-args]
+  ok (6 checks)
+[id/many]
+  ok (5005 checks)
+[memory/stats]
+  ok (7 checks)
+[memory/calloc]
+  ok (2 checks)
+[memory/realloc]
+  ok (5 checks)
+[memory/strdup]
+  ok (3 checks)
+[memory/double-free]
+  ok (0 checks)
+[memory/foreign-ptr]
+  ok (0 checks)
+[arena/alignment]
+  ok (15 checks)
+[arena/growth]
+  ok (202 checks)
+[arena/reset]
+  ok (6 checks)
+[arena/large]
+  ok (1 checks)
+[slab/basic]
+  ok (9 checks)
+[slab/growth]
+  ok (105 checks)
+[slab/alignment]
+  ok (22 checks)
+[slab/invalid-init]
+  ok (5 checks)
+[slab/foreign-free]
+  ok (0 checks)
+[time/monotonic-order]
+  ok (1000 checks)
+[time/monotonic-advance]
+  ok (1 checks)
+[time/wallclock]
+  ok (1 checks)
+[time/deadline]
+  ok (9 checks)
+[time/cpu]
+  ok (1 checks)
+[thread/create-join]
+  ok (4 checks)
+[thread/many-threads]
+  ok (17 checks)
+[thread/mutex]
+  ok (6 checks)
+[thread/cond-handshake]
+  ok (4 checks)
+[thread/timed-wait]
+  ok (3 checks)
+[thread/try-lock]
+  ok (4 checks)
+[thread/tls]
+  ok (12 checks)
+[thread/self-id]
+  ok (4 checks)
+[queue/spsc-fifo]
+  ok (30 checks)
+[queue/spsc-stress]
+  ok (5 checks)
+[queue/bq-timeout-close]
+  ok (13 checks)
+[queue/bq-stress]
+  ok (8 checks)
+[queue/bq-invalid]
+  ok (2 checks)
+[event/sequence]
+  ok (2 checks)
+[event/init]
+  ok (8 checks)
+[event/dispatch-spsc]
+  ok (9 checks)
+[event/dispatch-limit]
+  ok (3 checks)
+[event/dispatch-error]
+  ok (1 checks)
+[event/dispatch-timeout]
+  ok (2 checks)
+[cancel/basic]
+  ok (4 checks)
+[cancel/child-parent]
+  ok (3 checks)
+[cancel/parent-independent]
+  ok (2 checks)
+[cancel/grandchild]
+  ok (3 checks)
+[cancel/refcount]
+  ok (2 checks)
+[cancel/invalid]
+  ok (3 checks)
+[cancel-race/borrow-unretained]
+  ok (0 checks)
+[cancel-race/retain-on-load]
+  ok (11 checks)
+[perf/counter]
+  ok (2 checks)
+[perf/histogram]
+  ok (16 checks)
+[perf/timer]
+  ok (2 checks)
+[trace/dump]
+  ok (9 checks)
+[runtime/lifecycle]
+  ok (4 checks)
+[runtime/invalid-init]
+  ok (3 checks)
+[runtime/commit-values]
+  ok (7 checks)
+[runtime/stale-drop]
+  ok (107 checks)
+[runtime/ordering]
+  ok (503 checks)
+[runtime/shutdown-pending]
+  ok (4003 checks)
+[runtime/metrics]
+  ok (810 checks)
+[snapshot/content]
+  ok (62 checks)
+[snapshot/lifetime]
+  ok (96 checks)
+[snapshot/stale]
+  ok (32 checks)
+[snapshot/destruction]
+  ok (30 checks)
+[sched-exec/single]
+  ok (7 checks)
+[sched-exec/burst]
+  ok (5004 checks)
+[sched-exec/stale-gate]
+  ok (5 checks)
+[sched-exec/shutdown-storm]
+  ok (5 checks)
+[dstate/basic]
+  ok (16 checks)
+[dstate/retention]
+  ok (107 checks)
+[dstate/torture]
+  torture: 8MB, 1000 edits, 125 retained, pieces=1997 avg=4200.6 alloc_bytes=8389607 len=8388608, 1879.0ms
+  ok (1663 checks)
+[dstate/adopt]
+  ok (16 checks)
+[wake/single]
+  ok (7 checks)
+[wake/burst]
+  ok (4 checks)
+[wake/drain-race]
+  ok (4 checks)
+[wake/notify-during-drain]
+  ok (4 checks)
+[wake/producer-storm]
+  ok (7 checks)
+[wake/shutdown]
+  ok (75 checks)
+[wake/generation-reset]
+  ok (23 checks)
+[ct/basic]
+  ok (19 checks)
+[ct/extract-oracle]
+  ok (137 checks)
+[ct/o-region-budget]
+    CTBUDGET|1MB|avg=3.445us|region=256b|pieces=801
+    CTBUDGET|8MB|avg=11.198us|region=256b|pieces=801
+    CTBUDGET|10MB|avg=9.241us|region=256b|pieces=801
+  ok (7230 checks)
+[ct/storm]
+    CTSTORM|interval=0ms|submitted=12|queued=12|executed=1|folded=0
+    CTSTORM|interval=2ms|submitted=12|queued=12|executed=12|folded=0
+    CTSTORM|interval=10ms|submitted=12|queued=12|executed=12|folded=0
+    CTSTORM|interval=50ms|submitted=12|queued=12|executed=12|folded=0
+  ok (46 checks)
+[lsp/jsoncodec]
+  ok (13 checks)
+[lsp/commit-gate]
+  ok (7 checks)
+[lsp/loopback-attribution]
+    LSPB1|loopback|K=200|avg_rt=67.84us|max_rt=1454.77us|avg_ser=10.46us avg_parse=50.12us resp_bytes_total=31492 (didOpen setup=2.124ms)
+  ok (204 checks)
+[lsp/clangd-session]
+E[19:06:20.921] Transport error: Got signal, shutting down
+    LSPT|setup|spawn+initialize=823.5ms (/usr/bin/clangd)
+    LSPT|setup|didOpen 1024KB=25.7ms
+    LSPT|B2-clangd|ok=20/20|p50=30.33ms p95=51.33ms max=51.33ms|med_resp_bytes=68
+  ok (3 checks)
+[lsp/storm-real]
+    SKIP: set ENCA_LSP_STORM=1 to run
+  ok (0 checks)
+[evs51/context-sweep]
+    CTXSWEEP|32|n=12|p50=15.45|p95=23.73|max=38.51
+    CTXSWEEP|256|n=12|p50=16.89|p95=19.77|max=39.85
+    CTXSWEEP|1024|n=12|p50=14.39|p95=19.12|max=19.18
+    CTXSWEEP|4096|n=12|p50=14.29|p95=20.14|max=21.34
+    CTXSWEEP|16384|n=12|p50=18.54|p95=19.93|max=32.56
+    CTXSWEEP|32768|n=12|p50=15.52|p95=21.08|max=21.71
+E[19:11:30.764] Transport error: Got signal, shutting down
+  ok (1 checks)
+[evs52/stale-attribution]
+    STALE|cadence=0ms|cancel=0|responses=12/12|drain_ms=0.46|last_resp_ms=0.46|stale_after_final=12
+    GAPS|cadence=0ms|cancel=0|min=0.00|med=0.01|max=0.03
+    STALE|cadence=0ms|cancel=1|responses=12/12|drain_ms=0.44|last_resp_ms=0.44|stale_after_final=12
+    GAPS|cadence=0ms|cancel=1|min=0.00|med=0.01|max=0.11
+    STALE|cadence=10ms|cancel=1|responses=12/12|drain_ms=114.67|last_resp_ms=114.67|stale_after_final=12
+    GAPS|cadence=10ms|cancel=1|min=0.00|med=0.00|max=0.11
+    STALE|cadence=50ms|cancel=1|responses=12/12|drain_ms=559.19|last_resp_ms=559.19|stale_after_final=12
+    GAPS|cadence=50ms|cancel=1|min=0.00|med=0.00|max=0.10
+E[19:11:38.626] Transport error: Got signal, shutting down
+  ok (2 checks)
+[evs53/cache-locality]
+    CACHE|first=11.58|repeat=8.61|plus1=9.97|minus1=8.47|far=8.49|newrev_samepos=7.92
+E[19:11:40.426] Transport error: Got signal, shutting down
+  ok (2 checks)
+[evs54/dual-path-oracle]
+    ORACLE|before-insert|fresh=59|false_hits=0|legit=1
+    ORACLE|inside-prefix|fresh=59|false_hits=0|legit=2
+    ORACLE|after-insert|fresh=100|false_hits=0|legit=3
+    ORACLE|context-modify|fresh=100|false_hits=0|legit=4
+    ORACLE|identifier-rename|fresh=100|false_hits=0|legit=5
+    ORACLE|context-delete|fresh=100|false_hits=0|legit=6
+    ORACLE|whitespace-only|fresh=100|false_hits=0|legit=7
+    ORACLETOTAL|false_hits=0|legit_hits=7
+E[19:11:42.075] Transport error: Got signal, shutting down
+  ok (31 checks)
+[evs54/mixed-workload]
+    C12|ops=24|hits=16|misses=8|hit_rate=66.7%|backend_avoided=16|p50=0.000ms|p95=23.379ms|max=25.881ms
+E[19:11:43.513] Transport error: Got signal, shutting down
+  ok (20 checks)
+[ctcache/lru-basics]
+  ok (31 checks)
+[ctcache/no-false-hits]
+  ok (2 checks)
+[ctcache/prefix-filter-oracle]
+  ok (6 checks)
+[ctcache/c8-budgets]
+    C8a|lookup_p50=0.142us|C8b|filter_p50=1.492us (500 candidates)
+  ok (2006 checks)
+[ctcache/invalidation-matrix]
+    matrix: 11 edit types x zero-false-hit OK
+  ok (83 checks)
+[ctcache/identity-clears]
+  ok (8 checks)
+[ctpath/matrix]
+    CTM|count=10|len=32|annot=0|filter=0|kept=50|build_us=1.05|popup_us=0.121|total_us=1.18
+    CTM|count=10|len=32|annot=0|filter=1|kept=50|build_us=2.45|popup_us=0.100|total_us=2.56
+    CTM|count=10|len=32|annot=0|filter=2|kept=50|build_us=2.73|popup_us=0.108|total_us=2.85
+    CTM|count=100|len=8|annot=0|filter=0|kept=50|build_us=4.37|popup_us=0.100|total_us=4.50
+    CTM|count=100|len=8|annot=0|filter=1|kept=50|build_us=14.52|popup_us=0.118|total_us=14.62
+    CTM|count=100|len=8|annot=0|filter=2|kept=50|build_us=21.23|popup_us=0.124|total_us=21.36
+    CTM|count=100|len=8|annot=16|filter=0|kept=50|build_us=4.50|popup_us=0.072|total_us=4.58
+    CTM|count=100|len=8|annot=16|filter=1|kept=50|build_us=20.84|popup_us=0.077|total_us=20.92
+    CTM|count=100|len=8|annot=16|filter=2|kept=50|build_us=52.25|popup_us=0.162|total_us=52.40
+    CTM|count=100|len=32|annot=0|filter=0|kept=50|build_us=6.41|popup_us=0.166|total_us=6.58
+    CTM|count=100|len=32|annot=0|filter=1|kept=50|build_us=14.24|popup_us=0.072|total_us=14.31
+    CTM|count=100|len=32|annot=0|filter=2|kept=50|build_us=24.41|popup_us=0.086|total_us=24.50
+    CTM|count=100|len=32|annot=16|filter=0|kept=50|build_us=8.22|popup_us=0.109|total_us=8.29
+    CTM|count=100|len=32|annot=16|filter=1|kept=50|build_us=25.47|popup_us=0.077|total_us=25.54
+    CTM|count=100|len=32|annot=16|filter=2|kept=50|build_us=47.41|popup_us=0.126|total_us=47.52
+    CTM|count=100|len=128|annot=0|filter=0|kept=50|build_us=17.21|popup_us=0.158|total_us=17.42
+    CTM|count=100|len=128|annot=0|filter=1|kept=50|build_us=44.85|popup_us=0.141|total_us=44.98
+    CTM|count=100|len=128|annot=0|filter=2|kept=50|build_us=61.52|popup_us=0.128|total_us=61.63
+    CTM|count=100|len=128|annot=16|filter=0|kept=50|build_us=11.90|popup_us=0.074|total_us=11.97
+    CTM|count=100|len=128|annot=16|filter=1|kept=50|build_us=50.95|popup_us=0.094|total_us=51.03
+    CTM|count=100|len=128|annot=16|filter=2|kept=50|build_us=83.58|popup_us=0.149|total_us=83.76
+    CTM|count=100|len=512|annot=0|filter=0|kept=50|build_us=33.52|popup_us=0.078|total_us=33.65
+    CTM|count=100|len=512|annot=0|filter=1|kept=50|build_us=130.20|popup_us=0.154|total_us=130.39
+    CTM|count=100|len=512|annot=0|filter=2|kept=50|build_us=227.44|popup_us=0.196|total_us=227.61
+    CTM|count=100|len=512|annot=16|filter=0|kept=50|build_us=40.05|popup_us=0.128|total_us=40.21
+    CTM|count=100|len=512|annot=16|filter=1|kept=50|build_us=144.15|popup_us=0.142|total_us=144.27
+    CTM|count=100|len=512|annot=16|filter=2|kept=50|build_us=215.57|popup_us=0.186|total_us=215.66
+    CTM|count=1000|len=32|annot=0|filter=0|kept=50|build_us=74.61|popup_us=0.153|total_us=74.74
+    CTM|count=10000|len=8|annot=0|filter=0|kept=50|build_us=491.20|popup_us=0.303|total_us=491.61
+    CTM|count=10000|len=32|annot=0|filter=0|kept=50|build_us=764.83|popup_us=0.361|total_us=765.19
+    CTM|count=10000|len=128|annot=0|filter=0|kept=50|build_us=1591.93|popup_us=0.521|total_us=1592.35
+    CTM|count=10000|len=512|annot=0|filter=0|kept=50|build_us=4353.21|popup_us=0.494|total_us=4353.53
+  ok (32 checks)
+[sched-exec/single]
+  ok (7 checks)
+[sched-exec/burst]
+  ok (5004 checks)
+[sched-exec/stale-gate]
+  ok (5 checks)
+[sched-exec/shutdown-storm]
+  ok (5 checks)
+
+=================================================================
+==606==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 800 byte(s) in 10 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173edb790 in enca_ct_model_build ../../src/enca/completion/completion.c:272
+    #3 0x557173f1b53e in cache_invalidation_matrix /mnt/d/repos/emacs/test/enca/test_ctcache.c:407
+    #4 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #5 0x557173f205dc in run_test_ctcache /mnt/d/repos/emacs/test/enca/test_ctcache.c:482
+    #6 0x557173ee4275 in main /mnt/d/repos/emacs/test/enca/main.c:95
+    #7 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #8 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #9 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Direct leak of 512 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb932778 in realloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:85
+    #1 0x557173ece3c3 in table_grow ../../src/enca/id/id.c:37
+    #2 0x557173ece3c3 in enca_idr_alloc ../../src/enca/id/id.c:62
+    #3 0x557173ed6670 in enca_document_create ../../src/enca/snapshot/snapshot.c:155
+    #4 0x557173f25e73 in test_dstate_retention /mnt/d/repos/emacs/test/enca/test_dstate.c:147
+    #5 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #6 0x557173f26784 in run_test_dstate /mnt/d/repos/emacs/test/enca/test_dstate.c:474
+    #7 0x557173ee425c in main /mnt/d/repos/emacs/test/enca/main.c:90
+    #8 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #9 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #10 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Direct leak of 512 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb932778 in realloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:85
+    #1 0x557173ece3c3 in table_grow ../../src/enca/id/id.c:37
+    #2 0x557173ece3c3 in enca_idr_alloc ../../src/enca/id/id.c:62
+    #3 0x557173ed76f0 in ist_publish_snapshot ../../src/enca/snapshot/snapshot.c:584
+    #4 0x557173ed76f0 in enca_doc_state_edit ../../src/enca/snapshot/snapshot.c:729
+    #5 0x557173f20d96 in apply_and_verify /mnt/d/repos/emacs/test/enca/test_dstate.c:71
+    #6 0x557173f26030 in test_dstate_retention /mnt/d/repos/emacs/test/enca/test_dstate.c:156
+    #7 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #8 0x557173f26784 in run_test_dstate /mnt/d/repos/emacs/test/enca/test_dstate.c:474
+    #9 0x557173ee425c in main /mnt/d/repos/emacs/test/enca/main.c:90
+    #10 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #11 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #12 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Direct leak of 512 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb932778 in realloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:85
+    #1 0x557173ece3c3 in table_grow ../../src/enca/id/id.c:37
+    #2 0x557173ece3c3 in enca_idr_alloc ../../src/enca/id/id.c:62
+    #3 0x557173ed76f0 in ist_publish_snapshot ../../src/enca/snapshot/snapshot.c:584
+    #4 0x557173ed76f0 in enca_doc_state_edit ../../src/enca/snapshot/snapshot.c:729
+    #5 0x557173f20d96 in apply_and_verify /mnt/d/repos/emacs/test/enca/test_dstate.c:71
+    #6 0x557173f228ec in test_dstate_basic /mnt/d/repos/emacs/test/enca/test_dstate.c:103
+    #7 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #8 0x557173f26771 in run_test_dstate /mnt/d/repos/emacs/test/enca/test_dstate.c:473
+    #9 0x557173ee425c in main /mnt/d/repos/emacs/test/enca/main.c:90
+    #10 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #11 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #12 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Direct leak of 512 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb932778 in realloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:85
+    #1 0x557173ece3c3 in table_grow ../../src/enca/id/id.c:37
+    #2 0x557173ece3c3 in enca_idr_alloc ../../src/enca/id/id.c:62
+    #3 0x557173ed6670 in enca_document_create ../../src/enca/snapshot/snapshot.c:155
+    #4 0x557173f22742 in test_dstate_basic /mnt/d/repos/emacs/test/enca/test_dstate.c:94
+    #5 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #6 0x557173f26771 in run_test_dstate /mnt/d/repos/emacs/test/enca/test_dstate.c:473
+    #7 0x557173ee425c in main /mnt/d/repos/emacs/test/enca/main.c:90
+    #8 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #9 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #10 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Direct leak of 104 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9954 in enca_sched_submit ../../src/enca/scheduler/scheduler.c:230
+    #5 0x557173f04ffb in run_test_scheduler /mnt/d/repos/emacs/test/enca/test_scheduler.c:127
+    #6 0x557173ee427f in main /mnt/d/repos/emacs/test/enca/main.c:97
+    #7 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #8 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #9 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Direct leak of 104 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9954 in enca_sched_submit ../../src/enca/scheduler/scheduler.c:230
+    #5 0x557173f01e74 in x_shutdown /mnt/d/repos/emacs/test/enca/test_scheduler.c:406
+    #6 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #7 0x557173f03b2c in run_test_sched_exec /mnt/d/repos/emacs/test/enca/test_scheduler.c:282
+    #8 0x557173ee4257 in main /mnt/d/repos/emacs/test/enca/main.c:89
+    #9 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #10 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #11 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Direct leak of 104 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9954 in enca_sched_submit ../../src/enca/scheduler/scheduler.c:230
+    #5 0x557173f01e74 in x_shutdown /mnt/d/repos/emacs/test/enca/test_scheduler.c:406
+    #6 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #7 0x557173f03b2c in run_test_sched_exec /mnt/d/repos/emacs/test/enca/test_scheduler.c:282
+    #8 0x557173f06a12 in run_test_scheduler /mnt/d/repos/emacs/test/enca/test_scheduler.c:217
+    #9 0x557173ee427f in main /mnt/d/repos/emacs/test/enca/main.c:97
+    #10 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #11 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #12 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Indirect leak of 18720 byte(s) in 180 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9954 in enca_sched_submit ../../src/enca/scheduler/scheduler.c:230
+    #5 0x557173f01e74 in x_shutdown /mnt/d/repos/emacs/test/enca/test_scheduler.c:406
+    #6 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #7 0x557173f03b2c in run_test_sched_exec /mnt/d/repos/emacs/test/enca/test_scheduler.c:282
+    #8 0x557173f06a12 in run_test_scheduler /mnt/d/repos/emacs/test/enca/test_scheduler.c:217
+    #9 0x557173ee427f in main /mnt/d/repos/emacs/test/enca/main.c:97
+    #10 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #11 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #12 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Indirect leak of 12896 byte(s) in 124 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9954 in enca_sched_submit ../../src/enca/scheduler/scheduler.c:230
+    #5 0x557173f01e74 in x_shutdown /mnt/d/repos/emacs/test/enca/test_scheduler.c:406
+    #6 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #7 0x557173f03b2c in run_test_sched_exec /mnt/d/repos/emacs/test/enca/test_scheduler.c:282
+    #8 0x557173ee4257 in main /mnt/d/repos/emacs/test/enca/main.c:89
+    #9 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #10 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #11 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Indirect leak of 9256 byte(s) in 89 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed8f7c in worker_main ../../src/enca/scheduler/scheduler.c:459
+    #4 0x557173ed002d in thread_trampoline ../../src/enca/thread/thread.c:324
+    #5 0x7fd9cb894a41 in asan_thread_start ../../../../src/libsanitizer/asan/asan_interceptors.cpp:234
+    #6 0x7fd9cb6bfb83 in start_thread nptl/pthread_create.c:447
+
+Indirect leak of 820 byte(s) in 20 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173edb951 in enca_ct_model_build ../../src/enca/completion/completion.c:283
+    #3 0x557173f1b53e in cache_invalidation_matrix /mnt/d/repos/emacs/test/enca/test_ctcache.c:407
+    #4 0x557173ee4183 in enca_test_run_suite /mnt/d/repos/emacs/test/enca/main.c:38
+    #5 0x557173f205dc in run_test_ctcache /mnt/d/repos/emacs/test/enca/test_ctcache.c:482
+    #6 0x557173ee4275 in main /mnt/d/repos/emacs/test/enca/main.c:95
+    #7 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #8 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #9 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Indirect leak of 520 byte(s) in 5 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed90a7 in worker_main ../../src/enca/scheduler/scheduler.c:448
+    #4 0x557173ed002d in thread_trampoline ../../src/enca/thread/thread.c:324
+    #5 0x7fd9cb894a41 in asan_thread_start ../../../../src/libsanitizer/asan/asan_interceptors.cpp:234
+    #6 0x7fd9cb6bfb83 in start_thread nptl/pthread_create.c:447
+
+Indirect leak of 416 byte(s) in 4 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9ff9 in enca_sched_shutdown_drain ../../src/enca/scheduler/scheduler.c:347
+    #5 0x557173f068db in run_test_scheduler /mnt/d/repos/emacs/test/enca/test_scheduler.c:207
+    #6 0x557173ee427f in main /mnt/d/repos/emacs/test/enca/main.c:97
+    #7 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #8 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #9 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Indirect leak of 104 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9ff9 in enca_sched_shutdown_drain ../../src/enca/scheduler/scheduler.c:347
+    #5 0x557173f05c7c in run_test_scheduler /mnt/d/repos/emacs/test/enca/test_scheduler.c:195
+    #6 0x557173ee427f in main /mnt/d/repos/emacs/test/enca/main.c:97
+    #7 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #8 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #9 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Indirect leak of 104 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9954 in enca_sched_submit ../../src/enca/scheduler/scheduler.c:230
+    #5 0x557173f05bf1 in run_test_scheduler /mnt/d/repos/emacs/test/enca/test_scheduler.c:191
+    #6 0x557173ee427f in main /mnt/d/repos/emacs/test/enca/main.c:97
+    #7 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #8 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #9 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Indirect leak of 104 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9ce7 in enca_sched_pop ../../src/enca/scheduler/scheduler.c:304
+    #5 0x557173f0585e in run_test_scheduler /mnt/d/repos/emacs/test/enca/test_scheduler.c:174
+    #6 0x557173ee427f in main /mnt/d/repos/emacs/test/enca/main.c:97
+    #7 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #8 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #9 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+Indirect leak of 104 byte(s) in 1 object(s) allocated from:
+    #0 0x7fd9cb9339c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x557173ece9f7 in enca_malloc ../../src/enca/memory/allocator.c:64
+    #2 0x557173ed8691 in sched_make_result ../../src/enca/scheduler/scheduler.c:124
+    #3 0x557173ed899d in node_drop ../../src/enca/scheduler/scheduler.c:150
+    #4 0x557173ed9c7a in enca_sched_pop ../../src/enca/scheduler/scheduler.c:304
+    #5 0x557173f0537a in run_test_scheduler /mnt/d/repos/emacs/test/enca/test_scheduler.c:150
+    #6 0x557173ee427f in main /mnt/d/repos/emacs/test/enca/main.c:97
+    #7 0x7fd9cb64d1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #8 0x7fd9cb64d28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #9 0x557173ecdca4 in _start (/mnt/c/Users/14977/AppData/Local/Temp/opencode/enca-gate-logs/enca_asan+0x1aca4) (BuildId: 91fcc7ace05fff8ac677aff1d842e1f63d10ad25)
+
+SUMMARY: AddressSanitizer: 46204 byte(s) leaked in 443 allocation(s).
