@@ -7,7 +7,7 @@
 # Subjects: A/B/C/D, the four enrolled emacs builds, all 32.0.50,
 # tty rig (emacs -nw -Q --no-site-file, frame 170x50), i7-12700H,
 # WSL2 kernel 5.15.153.1, 20 cores, git HEAD 102a8504130.
-# Harness sha256 b8619addbd3fe40cb2f4da25a70004c3519c65e2a37c23ee81c23db0ead4e4cb
+# Harness sha256 3f286660bd4e191d3db5350c720463da4621b981b09124f8f78c31c6069d31af
 # (recorded in the log by the runner).
 #
 # NO runtime/ENCA/redisplay/GC change was made.  No advice and no hook
