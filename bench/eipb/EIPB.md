@@ -191,8 +191,20 @@ Line format:
         VSCODIUM OUT-OF-SCOPE for public-API-only instrumentation,
         gate NOT_GO_MISSING_CHAIN, 0 of 9 complete chains
         (bench/eipb/phase5/report/P5_0_VSCODIUM.md); external lane
-        parked, one documented tracing rung left open.  Next step:
-        P5-1 same-trace matrix on emacs subjects A/B/C/D.
+        parked, one documented tracing rung left open.  P5-1 executed
+        2026-09-17 (bench/eipb/phase5/report/PHASE5_1.md): segment
+        matrix on A/B/C/D, randomized block order, clean teardowns,
+        analyzer cross-check 72/72.  Row verdict is NEGATIVE on two
+        rows: W2/W3 candidate events UNAVAILABLE (stock capf offers no
+        candidate set in this rig, 4/4 builds, 3 modes) so no HIT/MISS
+        claim is licensed.  Two new products: (1) for the one user path
+        with a backend, backend-turnaround is 1-2 ms while the user
+        command costs 424-1027 ms p50 -- the cost is client-side result
+        materialization, which challenges PHASE5.md section 3's
+        "cleanest licensed segment" premise; (2) a build-independent
+        200-400x display asymmetry in the ~1MB cell (ins_eob p50
+        487-802 ms vs ins_mid/del_mid 2-3 ms).  W6 age pair NOT yet run
+        (needs an 8-9 h rig day).
 
 ## 7. Phase 2 contract -- tail-latency attribution (frozen 2026-08-25)
 
