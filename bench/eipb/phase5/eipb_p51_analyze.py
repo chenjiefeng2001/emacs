@@ -337,7 +337,12 @@ def main(argv=None):
               f"{r50:.3f} | {b99:.4f} | {a99:.4f} | {r99:.3f} |")
     w("")
 
-    text = "\n".join(out) + "\n"
+    text = "\n".join(out)
+    # no trailing blank line: the emacs pre-commit hook rejects one, and
+    # the generated file must stay regenerable byte-for-byte
+    while text.endswith("\n") or text.endswith(" "):
+        text = text[:-1]
+    text += "\n"
     sys.stdout.write(text)
     if args.md:
         with open(args.md, "w", encoding="utf-8", newline="\n") as handle:
