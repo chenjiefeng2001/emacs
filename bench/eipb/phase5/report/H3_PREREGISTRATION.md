@@ -1,5 +1,8 @@
 # H3 pre-registration -- undo-list accumulation and long-session drift
 # FROZEN 2026-09-17, BEFORE any H3 implementation or run.
+# Version 1.1, 2026-09-17: field-definition correction recorded in
+# section 3.1a, made by the acceptance smoke before any H3 run existed.
+# Thresholds and decision rules are UNCHANGED from version 1.0.
 # Parent: ../phase5/report/DRIFT_PLAN.md section 1 (H3), section 3 (R3
 # gate), section 5 (what is not being done).
 #
@@ -51,11 +54,43 @@ difference is the undo manipulation.
 | field | definition | source |
 |---|---|---|
 | `load1` | first field of /proc/loadavg, sampled at window close | kernel |
-| `host_busy_frac` | (Δ host busy jiffies) / (Δ host total jiffies) over the window, busy = total - idle - iowait | /proc/stat |
-| `self_cpu_frac` | (Δ this process utime+stime / CLK_TCK) / window wall seconds | /proc/self/stat |
-| `foreign_cpu_frac` | max(0, host_busy_frac - self_cpu_frac) | derived |
+| `host_busy_frac` | (Δ host busy jiffies) / (Δ host total jiffies) over the window, busy = total - idle - iowait.  /proc/stat's total sums every core, so one busy core on a 20-core host reads ~0.05 | /proc/stat |
+| `self_cores` | (Δ this process utime+stime / CLK_TCK) / window wall seconds -- CPU cores this emacs used | /proc/self/stat |
+| `self_cpu_frac` | `self_cores` / nproc, i.e. the SAME whole-host scale as `host_busy_frac` | derived |
+| `foreign_cpu_frac` | max(0, host_busy_frac - self_cpu_frac) -- host CPU this emacs did not use | derived |
 
-Run-level rows repeat the same four aggregated over the whole run.
+Run-level rows repeat the same quantities over the whole run, plus
+`nproc` and `clk_tck` so the scale is auditable.
+
+### 3.1a Field-definition corrections (recorded, version 1.1)
+
+Both corrections were made by the acceptance smoke, BEFORE any H3 run
+existed, and neither changes a threshold.  They are recorded here
+because both would have silently disarmed the gate.
+
+**Correction 1 -- scale mismatch.**  The first implementation of
+`self_cpu_frac` divided the process's CPU by wall time alone, which
+yields CORES-PER-SECOND (0.93 for one busy core), while
+`host_busy_frac` is a whole-host FRACTION (0.047 for one busy core on
+a 20-core host).  The two are different quantities and cannot be
+subtracted: `foreign_cpu_frac` clamped to 0.000 in every window of the
+smoke, i.e. a gate that could never fire.  `self_cpu_frac` is now
+divided by nproc like the host figure, and `self_cores` is emitted
+separately so the cores-used quantity stays visible.
+
+**Correction 2 -- nproc.**  The CPU count was first taken by counting
+every line of /proc/cpuinfo, which carries ~25 lines per CPU and
+returned ~550 on a 20-core host.  That made `self_cpu_frac` ~27x too
+small and `foreign_cpu_frac` correspondingly too large.  The count is
+now taken over `processor' lines only, and `nproc` is emitted per run
+so the scale is auditable from the log alone.
+
+Evidence that the corrected gate discriminates: in the acceptance
+smoke the Control arm ran at foreign_cpu_frac 0.005-0.015 (quiet) and
+the Treatment arm at 0.304-0.606 (the host was busy with something
+unrelated -- its own emacs used only 0.027-0.036 of the host).  Under
+rule 2 of section 3.3 that pair is INVALID_PAIR, which is the correct
+verdict for what actually happened.
 
 ### 3.2 Why load1 alone cannot carry the gate (measured, not asserted)
 

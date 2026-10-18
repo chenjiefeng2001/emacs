@@ -129,6 +129,149 @@ One metric per (cell, metric) pair, always."
 (defvar eipb4--floor-s 4.0)           ; the harness pacing floor
 (defvar eipb4--win-start 0.0)         ; epoch when the open window began
 (defvar eipb4--consistency-fails 0)   ; windows whose op count mismatched
+
+;; ---- G1 (paired load gate) and G2 (undo observation) ------------
+;; Both added 2026-09-17 for the frozen H3 pre-registration
+;; (../phase5/report/H3_PREREGISTRATION.md).  READ-ONLY in the Control
+;; arm: nothing here touches buffer-undo-list, and the only place that
+;; variable is set is the Treatment arm's between-cycle step.
+;;
+;; load1 alone cannot gate a pair -- it is a 1-minute EWMA sampled once
+;; at the window boundary, so it describes the minute BEFORE the
+;; measurement (see the contract section 3.2 for the measured
+;; distribution).  The gating quantities are therefore the ones that
+;; cover the measurement window itself: host CPU busy fraction from
+;; /proc/stat, this process's own CPU from /proc/self/stat, and the
+;; difference, which is the foreign load that can perturb a
+;; single-threaded measurement.
+
+(defconst eipb4--clk-tck (string-to-number (or (getenv "CLK_TCK") "100")))
+(defconst eipb4--undo-arm (or (getenv "EIPB_UNDO_ARM") "control"))
+(defvar eipb4--prev-cpu nil)         ; (busy total self-ticks wall)
+(defvar eipb4--prev-load 0.0)
+(defvar eipb4--cpu-samples 0)
+(defvar eipb4--nproc 1)      ; whole-host capacity, for the G1 scale
+
+(defun eipb4--err-str (err)
+  "Bounded, printable rendering of an error object.
+An error can embed arbitrarily large data, so the message string is
+used and truncated; the object is never printed with %S."
+  (let ((s (condition-case nil (error-message-string err)
+              (error "<unprintable error object>"))))
+    (substring s 0 (min 200 (length s)))))
+
+(defun eipb4--stat-cpu ()
+  "Return (busy-jiffies total-jiffies) from the aggregate /proc/stat
+line, with busy = total - idle - iowait."
+  (with-temp-buffer
+    (condition-case nil
+        (progn
+          (insert-file-contents "/proc/stat")
+          (goto-char (point-min))
+          (when (looking-at "cpu ")
+            (let* ((f (mapcar #'string-to-number
+                               (split-string (buffer-substring
+                                              (point) (line-end-position))
+                                              " " t)))
+                   (total (apply #'+ f)))
+              (list (- total (+ (nth 3 f) (nth 4 f))) total))))
+      (error nil))))
+
+(defun eipb4--stat-self ()
+  "This process's utime+stime in clock ticks.
+Fields 14 and 15, counted after the LAST ')' so a comm containing
+spaces or parentheses cannot shift the offset."
+  (with-temp-buffer
+    (condition-case nil
+        (progn
+          (insert-file-contents "/proc/self/stat")
+          (goto-char (point-max))
+          (skip-chars-backward "^\n")
+          (when (search-backward ")" nil t)
+            (let ((rest (split-string
+                         (buffer-substring (point) (line-end-position))
+                         " " t)))
+              (+ (string-to-number (nth 11 rest))
+                 (string-to-number (nth 12 rest))))))
+      (error nil))))
+
+(defun eipb4--read-load1 ()
+  "First field of /proc/loadavg, or 0.0 with a note if unreadable."
+  (with-temp-buffer
+    (condition-case err
+        (progn (insert-file-contents "/proc/loadavg")
+               (float (string-to-number (buffer-string))))
+      (error (eipb4--note "meta" (format "loadavg unreadable: %s"
+                                         (eipb4--err-str err)))
+             0.0))))
+
+(defun eipb4--read-nproc ()
+  "Number of online CPUs: count the `processor' lines of /proc/cpuinfo.
+Counting all lines is wrong -- /proc/cpuinfo carries ~25 lines per CPU,
+which inflated nproc to ~550 on a 20-core host and made every G1
+self_cpu_frac ~27x too small."
+  (with-temp-buffer
+    (condition-case nil
+        (progn (insert-file-contents "/proc/cpuinfo")
+               (goto-char (point-min))
+               (let ((count 0))
+                 (while (re-search-forward "^processor[ \t]*:" nil t)
+                   (setq count (1+ count)))
+                 (if (> count 0) count 1)))
+      (error 1))))
+
+(defun eipb4--cpu-fractions (wall)
+  "Return (host_busy_frac self_cpu_frac foreign_cpu_frac) over the
+window that just closed, or nil when /proc is unreadable.
+
+ALL THREE ARE ON ONE SCALE: fraction of whole-host CPU capacity.
+
+  host_busy_frac = d(host busy) / d(host total), where /proc/stat's
+    total already sums every core, so one fully busy core on a 20-core
+    host reads as ~0.05.
+  self_cpu_frac  = this process's cores used, divided by nproc, i.e.
+    the SAME whole-host scale.
+  foreign_cpu_frac = max(0, host_busy_frac - self_cpu_frac): CPU the
+    host spent that this emacs did not.
+
+CORRECTED 2026-09-17 after the acceptance smoke: self CPU was first
+divided by wall time alone, giving cores-per-second (0.93) while host
+busy was whole-host (0.047).  Those two cannot be subtracted, and the
+result clamped to 0.000 in every window -- a gate that can never fire.
+self_cpu_frac is now normalized by nproc like the host figure.
+`self_cores` is still emitted separately so the reader can see the
+cores-used quantity the old (wrong-scale) number came from."
+  (let* ((now (eipb4--stat-cpu))
+         (self (eipb4--stat-self))
+         (prev eipb4--prev-cpu))
+    (setq eipb4--prev-cpu (list (nth 0 now) (nth 1 now) self wall))
+    (when (and prev now self (> wall (nth 3 prev)) (> eipb4--nproc 0))
+      (let* ((dbusy (- (nth 0 now) (nth 0 prev)))
+             (dtotal (- (nth 1 now) (nth 1 prev)))
+             (dself (- self (nth 2 prev)))
+             (wall2 (- wall (nth 3 prev)))
+             (host (if (> dtotal 0) (/ (float dbusy) dtotal) 0.0))
+             (cores (/ (/ (float dself) eipb4--clk-tck) wall2))
+             (mine (/ cores (float eipb4--nproc)))
+             (foreign (max 0.0 (- host mine))))
+        (cl-incf eipb4--cpu-samples)
+        (list host mine foreign cores)))))
+
+(defun eipb4--undo-measure ()
+  "Read undo-list length on the touched file buffers.
+PURE READ: length and the state test are the only operations used, so
+the measured buffers' undo state is untouched.  Returns
+(LENGTH STATE MEASURE-MS)."
+  (let ((t0 (float-time)) (total 0) (state "NIL"))
+    (dolist (b eipb4--buffers)
+      (when (buffer-live-p b)
+        (with-current-buffer b
+          (cond ((eq buffer-undo-list t)
+                 (setq state "DISABLED"))
+                ((null buffer-undo-list) nil)
+                (t (setq state "LIST")
+                   (setq total (+ total (length buffer-undo-list))))))))
+    (list total state (* (- (float-time) t0) 1000.0))))
 (defconst eipb4--clock-source
   "float-time-wallclock;monotonic-time-NOT-AVAILABLE-IN-THIS-BUILD")
 
@@ -188,6 +331,21 @@ One metric per (cell, metric) pair, always."
                             (float (length eipb4--win-ms)))
                          "PASS_OPS_MATCH"
                        "FAIL_OPS_MISMATCH"))
+    ;; ---- G1: load and CPU over the window that just closed ----
+    (let ((fracs (eipb4--cpu-fractions (float-time)))
+          (load (eipb4--read-load1)))
+      (eipb4--emit (format "win%02d" widx) "load1" load)
+      (when fracs
+        (eipb4--emit (format "win%02d" widx) "host_busy_frac" (nth 0 fracs))
+        (eipb4--emit (format "win%02d" widx) "self_cpu_frac" (nth 1 fracs))
+        (eipb4--emit (format "win%02d" widx) "foreign_cpu_frac" (nth 2 fracs))
+        (eipb4--emit (format "win%02d" widx) "self_cores" (nth 3 fracs)))
+      (setq eipb4--prev-load load))
+    ;; ---- G2: undo-list observation on the touched buffers ----
+    (let ((u (eipb4--undo-measure)))
+      (eipb4--emit (format "win%02d" widx) "undo_len" (float (nth 0 u)))
+      (eipb4--emit-raw (format "win%02d" widx) "undo_len_state" (nth 1 u))
+      (eipb4--emit (format "win%02d" widx) "undo_len_measure_ms" (nth 2 u)))
     ;; ---- G-b: the GC field T4 never emitted ----
     (eipb4--emit (format "win%02d" widx) "gc_cons_threshold"
                  (float (or gc-cons-threshold 0)))
@@ -337,7 +495,18 @@ Frozen T4 metric definition (EIPB.md section T4).  HARD GATE."
       (sit-for 0.5))
     (setq eipb4--win-idle
           (+ eipb4--win-idle
-             (max 0.0 (- (float-time) eipb4--t-cycle-start 4.0))))))
+             (max 0.0 (- (float-time) eipb4--t-cycle-start 4.0))))
+    ;; ---- Treatment arm ONLY (H3): suppress undo accumulation ----
+    ;; This is the single place in the harness that sets
+    ;; buffer-undo-list, it runs between cycles rather than inside a
+    ;; measured op, and it is reached only when the run declares
+    ;; EIPB_UNDO_ARM=treatment.  It destroys undo history and is an
+    ;; attribution manipulation, never a recommended configuration.
+    (when (equal eipb4--undo-arm "treatment")
+      (dolist (b eipb4--buffers)
+        (when (buffer-live-p b)
+          (with-current-buffer b
+            (setq buffer-undo-list nil)))))))
 
 ;; ---------------- main ----------------
 
@@ -356,6 +525,7 @@ Frozen T4 metric definition (EIPB.md section T4).  HARD GATE."
            (g-win0 gcs-done) (m-win0 (memory-limit))
            (cyc 1))
       (setq eipb4--dir dir
+            eipb4--nproc (eipb4--read-nproc)
             eipb4--win-ms nil
             eipb4--win-cls (make-hash-table :test 'equal)
             eipb4--all-cls (make-hash-table :test 'equal)
@@ -428,6 +598,16 @@ Frozen T4 metric definition (EIPB.md section T4).  HARD GATE."
                    (if (= eipb4--ops eipb4--ops-total-recorded) 1.0 0.0))
       (eipb4--emit "meta" "cycles" (float (1- cyc)))
       (eipb4--emit "meta" "windows_completed" (float eipb4--wins-done))
+      ;; ---- G1 run-level CPU accounting over the whole run ----
+      (let ((fracs (eipb4--cpu-fractions (float-time))))
+        (when fracs
+          (eipb4--emit "meta" "host_busy_frac_run" (nth 0 fracs))
+          (eipb4--emit "meta" "self_cpu_frac_run" (nth 1 fracs))
+          (eipb4--emit "meta" "foreign_cpu_frac_run" (nth 2 fracs))))
+      (eipb4--emit "meta" "load1_run_end" (eipb4--read-load1))
+      (eipb4--emit-raw "meta" "undo_arm" eipb4--undo-arm)
+      (eipb4--emit "meta" "clk_tck" (float eipb4--clk-tck))
+      (eipb4--emit "meta" "nproc" (float eipb4--nproc))
       ;; teardown (instrumented; runner classifies exit)
       (eipb4--note "teardown" "killing-buffers")
       (switch-to-buffer (get-buffer-create "*scratch*"))
