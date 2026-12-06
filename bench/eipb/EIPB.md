@@ -235,6 +235,23 @@ Line format:
         a NAMED single variable).  R3 stays GATED; R4 not executable
         (no external subject).  Next action is step 0+1 only: harness
         recording additions + the H2 position sweep, no 2 h block.
+    [~] Drift attribution H1/H2/H3 (2026-09-17 .. 2026-12-06):
+        H1 age-pair UNRESOLVED -- idle aging moves segments <=2.6x
+        while work aging moves typing 19-92x; the drift needs
+        accumulated WORK (report/H1_AGEPAIR.md).  H2 position sweep
+        closed -- deep-position effect real and repeatable (1.7x,
+        16/16 sessions) but ~30x too small to carry the drift
+        (report/H2_POSITION_SWEEP.md).  Step 0 harness additions
+        (G-a/G-b/G-d) and the H3 preconditions G1 (paired-load gate
+        on foreign_cpu_frac, load1 demoted to a reported flag) and
+        G2 (per-window undo_len) are implemented and smoke-validated;
+        the H3 contract is frozen in report/H3_PREREGISTRATION.md
+        (magnitude: BOTH legs >=25%).  H3 tooling complete -- runner,
+        host-readiness probe, pair judge, and the section-5 decision
+        analyzer (branch-tested 2026-12-06).  Formal pair IN FLIGHT
+        since 2026-12-06 19:22 CST, build A, control->treatment,
+        7200 s/arm, ETA ~23:25; handoff and exact post-run steps in
+        report/H3_IN_FLIGHT.md.  R3 stays GATED.
 
 ## 7. Phase 2 contract -- tail-latency attribution (frozen 2026-08-25)
 
