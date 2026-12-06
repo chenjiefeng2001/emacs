@@ -64,3 +64,30 @@ the runner overwrites the eipb_h3_A_*.log names by design.
 6. Routing after the verdict, per contract section 6: SUPPORTED
    closes the attribution round (H4 not automatic); DISCONFIRMED or
    UNRESOLVED -> H4 only by a new authorization.  R3 stays gated.
+
+## Interim sealed-arm observations (2026-12-06, treatment win07)
+
+Read-only, recorded while treatment is still running.  These are
+NOT decision inputs -- the contract decides at w40 after both
+arms finish.  Recorded so the sealed control arm's readings have
+a timestamped provenance separate from the final verdict.
+
+Control arm SEALED (status CLEAN rc=0, teardown exit-clean):
+
+- ops (meta) 54607; foreign_cpu_frac_run 0.0077 (gate 0.30)
+- type-c p50: win01 5.9085 ms -> win40 112.3986 ms, growth 19.02x
+  (drift reproduced in control; cf. T4 build A ~19x)
+- undo_len: win01 2369 -> win40 26412, non-decreasing in all
+  40 windows (plateau at 26412 across win38-win40)
+- win40: consistency PASS_OPS_MATCH, duty PACING_LIMITED,
+  gcs_delta 792, memlimit_kb 57440, load1 sample 5.01
+
+Treatment arm interim (arm still running, win07 closed):
+
+- win01 undo_len 0, state NIL (suppression operating);
+  measure cost 0.24 ms
+- foreign_cpu_frac windows win02-win07: max 0.0178 (gate 0.30)
+- type-c p50 win07 23.6132 vs control win07 26.1252 (~10%
+  lower at win07) -- recorded as an observation only; the
+  contract's magnitude legs are w40/w1 growth and absolute
+  w40, neither of which exists yet.  No verdict inference.
