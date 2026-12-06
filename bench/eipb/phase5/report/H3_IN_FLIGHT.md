@@ -81,6 +81,8 @@ Control arm SEALED (status CLEAN rc=0, teardown exit-clean):
   40 windows (plateau at 26412 across win38-win40)
 - win40: consistency PASS_OPS_MATCH, duty PACING_LIMITED,
   gcs_delta 792, memlimit_kb 57440, load1 sample 5.01
+- integrity (analyzer recompute, diagnostic run): ok=True,
+  40 windows checked, max |p50 diff| 0.0 ms, teardown clean
 
 Treatment arm interim (arm still running, win07 closed):
 
