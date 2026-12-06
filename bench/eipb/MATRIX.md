@@ -234,6 +234,15 @@ explanation rejected; long-session degradation candidate stands at
 memory-limit ratchet +23-24 MB shared x4 => drift decoupled from
 memory pressure.  p32 exit hang still clear (8/8 clean soak exits).
 
+**Drift attribution addendum (2026-12-06):** H1 age-pair UNRESOLVED
+(idle aging <=2.6x vs work aging 19-92x -- the carrier is accumulated
+WORK); H2 position effect real but ~30x too small; H3 (undo-list
+accumulation, control vs between-cycle `(setq buffer-undo-list
+nil)` treatment, build A) IN FLIGHT since 2026-12-06 19:22 CST,
+7200 s/arm -- verdict PENDING, decided by the frozen >=25% both-legs
+rule in phase5/report/H3_PREREGISTRATION.md.  No H3 cell value is
+entered here until the pair is valid and judged.
+
 ## Notes
 
 - * = noise flag. Startup walls at the 100-300ms scale moved >2x
