@@ -1,0 +1,12 @@
+EIPB5_H3_RUN_BEGIN|1796556165|secs_per_arm=7200|win_s=180|builds=A
+EIPB5_H3_RUN_ENV|host=Linux 5.15.153.1-microsoft-standard-WSL2 x86_64
+EIPB5_H3_RUN_ENV|cpu=12th Gen Intel(R) Core(TM) i7-12700H
+EIPB5_H3_RUN_ENV|nproc=20|clk_tck=100
+EIPB5_H3_RUN_ENV|git_head=34ac519ada98f92badf195ad3b3cf710a77ed9ed
+EIPB5_H3_RUN_ENV|core_sha256=987f0c28a4dca7814e9f62e88f15b5e787dadeaeb925821c30a7332951455f42
+EIPB5_H3_RUN_ENV|pair_sha256=5e3370e1d14c6c332d2efef16b41daf7ba619238ddaee52289907dca577ddcfd
+EIPB5_H3_RUN_ENV|loadavg_at_start=0.43 0.22 0.08
+EIPB5_H3_ROTATION|pair=1|build=A|order=controltreatment
+EIPB5_H3_RUN_ARM_BEGIN|A|control|pair=1|1796556165|log=/mnt/d/repos/emacs/bench/results/eipb_h3_A_control.log
+EIPB5_H3|A|control|status|CLEAN|rc=0
+EIPB5_H3_RUN_ARM_BEGIN|A|treatment|pair=1|1796563370|log=/mnt/d/repos/emacs/bench/results/eipb_h3_A_treatment.log
