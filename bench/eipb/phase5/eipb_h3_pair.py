@@ -40,6 +40,7 @@ def read_log(path):
     so counting rows would report ~20x too many.
     """
     foreign, load1, ops = [], [], None
+    foreign_run = None
     win_ids = set()
     with open(path, encoding="utf-8", errors="replace") as fh:
         for raw in fh:
@@ -50,7 +51,12 @@ def read_log(path):
             if cell == "meta" and metric == "ops":
                 ops = float(value)
             if cell == "meta" and metric == "foreign_cpu_frac_run":
-                foreign.append(float(value))
+                # Run-level value, kept SEPARATE from the window list.
+                # (Bug found 2026-12-06: both went into one list and
+                # foreign[0] -- the win02 window value, since the meta
+                # row is emitted last -- was reported as the run value.
+                # Thresholds unchanged; see H3_ABORTED_PAIR1.md sec. 4.)
+                foreign_run = float(value)
             if cell.startswith("win") and "/" not in cell:
                 win_ids.add(cell)
                 if metric == "foreign_cpu_frac":
@@ -60,7 +66,7 @@ def read_log(path):
     return {"ops": ops, "foreign": foreign, "load1": load1,
             "windows": len(win_ids),
             "foreign_max": max(foreign) if foreign else None,
-            "foreign_run": foreign[0] if foreign else None}
+            "foreign_run": foreign_run}
 
 
 def main(argv=None):
