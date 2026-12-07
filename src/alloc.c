@@ -3301,6 +3301,9 @@ cleanup_vector (struct Lisp_Vector *vector)
     case PVEC_CONDVAR:
       finalize_one_condvar (PSEUDOVEC_STRUCT (vector, Lisp_CondVar));
       break;
+    case PVEC_CHANNEL:
+      finalize_one_channel (PSEUDOVEC_STRUCT (vector, Lisp_Channel));
+      break;
     case PVEC_MARKER:
       /* sweep_buffer should already have unchained this from its buffer.  */
       eassert (! PSEUDOVEC_STRUCT (vector, Lisp_Marker)->buffer);

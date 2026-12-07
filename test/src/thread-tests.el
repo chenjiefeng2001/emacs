@@ -541,4 +541,38 @@
             undo-limit saved-int
             print-quoted saved-bool))))
 
+;; Channel primitive (worker-VM stage 4).
+
+(ert-deftest threads-test-channel ()
+  (skip-unless (fboundp 'make-channel))
+  (let ((ch (make-channel)))
+    (should (channelp ch))
+    (should-not (channel-pending-p ch))
+    (should (equal (channel-send ch 'a) 'a))
+    (channel-send ch 'b)
+    (should (channel-pending-p ch))
+    (should (eq (channel-receive ch) 'a))
+    (should (eq (channel-receive ch) 'b))
+    (should-not (channel-pending-p ch))))
+
+(ert-deftest threads-test-channel-cross-thread ()
+  (skip-unless (fboundp 'make-channel))
+  (let ((ch (make-channel)))
+    ;; worker sends, main receives after join
+    (thread-join (make-thread (lambda () (channel-send ch 42))))
+    (should (= (channel-receive ch) 42))
+    ;; main sends, worker receives
+    (channel-send ch 7)
+    (should (= (thread-join (make-thread (lambda () (channel-receive ch)))) 7))
+    ;; blocking receive: the worker sends after the main thread waits
+    (let ((th (make-thread (lambda () (sleep-for 0.2) (channel-send ch 'late)))))
+      (should (eq (channel-receive ch) 'late))
+      (thread-join th))
+    ;; GC with queued messages keeps them alive
+    (channel-send ch (list 1 2 3))
+    (channel-send ch 'x)
+    (garbage-collect)
+    (should (equal (channel-receive ch) '(1 2 3)))
+    (should (eq (channel-receive ch) 'x))))
+
 ;;; thread-tests.el ends here

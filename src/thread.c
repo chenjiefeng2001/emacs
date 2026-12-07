@@ -703,6 +703,117 @@ finalize_one_condvar (struct Lisp_CondVar *condvar)
 #endif
 }
 
+/* ---- channels (worker-VM stage 4) --------------------------------
+   A FIFO of Lisp values between threads.  The queue is only touched
+   while the global lock is held (all Lisp execution), so it needs no
+   mutex of its own; receivers wait on COND, which releases the global
+   lock while waiting -- the same pattern as `thread-join'.  The
+   event-loop wakeup fd of the full design is not part of this first
+   version (WORKER_VM.md).  */
+
+void
+finalize_one_channel (struct Lisp_Channel *channel)
+{
+  sys_cond_destroy (channel->cond);
+#ifdef HAVE_MPS
+  xfree (channel->cond);
+#endif
+}
+
+DEFUN ("make-channel", Fmake_channel, Smake_channel, 0, 0, 0,
+       doc: /* Create a message channel between threads.
+Messages sent with `channel-send' are received in order with
+`channel-receive'.  A channel carries no state beyond its queue.  */)
+  (void)
+{
+  struct Lisp_Channel *channel
+    = ALLOCATE_ZEROED_PSEUDOVECTOR (struct Lisp_Channel, queue_tail,
+				   PVEC_CHANNEL);
+  channel->queue_head = Qnil;
+  channel->queue_tail = Qnil;
+  channel->count = 0;
+#ifdef HAVE_MPS
+  channel->cond = xzalloc (sizeof (*channel->cond));
+#endif
+  sys_cond_init (channel->cond);
+
+  Lisp_Object result;
+  XSETCHANNEL (result, channel);
+  return result;
+}
+
+DEFUN ("channel-send", Fchannel_send, Schannel_send, 2, 2, 0,
+       doc: /* Send VALUE through CHANNEL and return it.
+Never blocks: the queue is unbounded.  */)
+  (Lisp_Object channel, Lisp_Object value)
+{
+  CHECK_CHANNEL (channel);
+  struct Lisp_Channel *ch = XCHANNEL (channel);
+  Lisp_Object cell = Fcons (value, Qnil);
+
+  if (NILP (ch->queue_tail))
+    ch->queue_head = cell;
+  else
+    XSETCDR (ch->queue_tail, cell);
+  ch->queue_tail = cell;
+  ch->count++;
+
+  sys_cond_signal (ch->cond);
+  return value;
+}
+
+DEFUN ("channel-pending-p", Fchannel_pending_p, Schannel_pending_p, 1, 1, 0,
+       doc: /* Return non-nil if CHANNEL has queued messages.  */)
+  (Lisp_Object channel)
+{
+  CHECK_CHANNEL (channel);
+  return XCHANNEL (channel)->count > 0 ? Qt : Qnil;
+}
+
+static void
+channel_receive_callback (void *arg)
+{
+  struct Lisp_Channel *ch = arg;
+  struct thread_state *self = current_thread;
+
+  /* The caller runs under the global lock; the wait releases it until
+     a sender signals.  Spurious wakeups and thread signals are handled
+     by re-checking the queue and the error symbol.  */
+  while (ch->count == 0 && NILP (self->error_symbol))
+    sys_cond_wait (ch->cond, &global_lock);
+  post_acquire_global_lock (self);
+}
+
+DEFUN ("channel-receive", Fchannel_receive, Schannel_receive, 1, 1, 0,
+       doc: /* Receive the oldest message from CHANNEL, waiting if empty.
+Blocks (releasing the global lock) until a message arrives or this
+thread is signaled.  */)
+  (Lisp_Object channel)
+{
+  CHECK_CHANNEL (channel);
+  struct Lisp_Channel *ch = XCHANNEL (channel);
+
+  if (ch->count == 0)
+    flush_stack_call_func (channel_receive_callback, ch);
+  if (ch->count == 0)
+    /* A signal interrupted the wait; it is raised by the switch code.  */
+    return Qnil;
+
+  Lisp_Object value = XCAR (ch->queue_head);
+  ch->queue_head = XCDR (ch->queue_head);
+  ch->count--;
+  if (ch->count == 0)
+    ch->queue_tail = Qnil;
+  return value;
+}
+
+DEFUN ("channelp", Fchannelp, Schannelp, 1, 1, 0,
+       doc: /* Return t if OBJECT is a channel.  */)
+  (Lisp_Object object)
+{
+  return CHANNELP (object) ? Qt : Qnil;
+}
+
 
 
 struct select_args
@@ -1448,6 +1559,11 @@ syms_of_threads (void)
       defsubr (&Scondition_notify);
       defsubr (&Scondition_mutex);
       defsubr (&Scondition_name);
+      defsubr (&Smake_channel);
+      defsubr (&Schannelp);
+      defsubr (&Schannel_send);
+      defsubr (&Schannel_pending_p);
+      defsubr (&Schannel_receive);
       defsubr (&Sthread_last_error);
       defsubr (&Sthread_buffer_disposition);
       defsubr (&Sthread_set_buffer_disposition);
@@ -1461,6 +1577,7 @@ syms_of_threads (void)
   DEFSYM (Qthreadp, "threadp");
   DEFSYM (Qmutexp, "mutexp");
   DEFSYM (Qcondition_variable_p, "condition-variable-p");
+  DEFSYM (Qchannelp, "channelp");
 
   DEFSYM (Qthread_buffer_killed, "thread-buffer-killed");
   Fput (Qthread_buffer_killed, Qerror_conditions,

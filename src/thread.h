@@ -346,12 +346,56 @@ XCONDVAR (Lisp_Object a)
   return XUNTAG (a, Lisp_Vectorlike, struct Lisp_CondVar);
 }
 
+/* A message channel between threads (stage 4 of the worker-VM plan).
+   The queue is a Lisp list of messages, oldest first; access to it is
+   serialized by the global lock, as for all Lisp execution.  Receivers
+   block on COND, which is signaled by a sender.  The wakeup fd for the
+   main event loop is not part of this first version (documented in
+   WORKER_VM.md).  */
+struct Lisp_Channel
+{
+  struct vectorlike_header header;
+
+  /* Queued messages, oldest first; QUEUE_TAIL is the newest cons.  */
+  Lisp_Object queue_head;
+  Lisp_Object queue_tail;
+
+  /* Number of queued messages.  */
+  ptrdiff_t count;
+
+#ifdef HAVE_MPS
+  sys_cond_t *cond;
+#else
+  sys_cond_t cond[1];
+#endif
+} GCALIGNED_STRUCT;
+
+INLINE bool
+CHANNELP (Lisp_Object a)
+{
+  return PSEUDOVECTORP (a, PVEC_CHANNEL);
+}
+
+INLINE void
+CHECK_CHANNEL (Lisp_Object x)
+{
+  CHECK_TYPE (CHANNELP (x), Qchannelp, x);
+}
+
+INLINE struct Lisp_Channel *
+XCHANNEL (Lisp_Object a)
+{
+  eassert (CHANNELP (a));
+  return XUNTAG (a, Lisp_Vectorlike, struct Lisp_Channel);
+}
+
 extern struct thread_state *current_thread;
 extern struct thread_state *all_threads;
 
 extern void finalize_one_thread (struct thread_state *state);
 extern void finalize_one_mutex (struct Lisp_Mutex *);
 extern void finalize_one_condvar (struct Lisp_CondVar *);
+extern void finalize_one_channel (struct Lisp_Channel *);
 extern void maybe_reacquire_global_lock (void);
 
 extern void init_threads (void);

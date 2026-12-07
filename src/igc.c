@@ -572,6 +572,7 @@ static const char *pvec_type_names[] = {
   "PVEC_THREAD",
   "PVEC_MUTEX",
   "PVEC_CONDVAR",
+  "PVEC_CHANNEL",
   "PVEC_MODULE_FUNCTION",
   "PVEC_MODULE_GLOBAL_REFERENCE",
   "PVEC_NATIVE_COMP_UNIT",
@@ -3162,6 +3163,19 @@ fix_mutex (mps_ss_t ss, struct Lisp_Mutex *m)
 }
 
 static mps_res_t
+fix_channel (mps_ss_t ss, struct Lisp_Channel *c)
+{
+  MPS_SCAN_BEGIN (ss)
+  {
+    IGC_FIX_CALL_FN (ss, c, fix_vectorlike);
+    IGC_FIX12_OBJ (ss, &c->queue_head);
+    IGC_FIX12_OBJ (ss, &c->queue_tail);
+  }
+  MPS_SCAN_END (ss);
+  return MPS_RES_OK;
+}
+
+static mps_res_t
 fix_terminal (mps_ss_t ss, struct terminal *t)
 {
   MPS_SCAN_BEGIN (ss)
@@ -3393,6 +3407,10 @@ fix_vector (mps_ss_t ss, struct Lisp_Vector *v)
 
       case PVEC_MUTEX:
 	IGC_FIX_CALL_FN (ss, v, fix_mutex);
+	break;
+
+      case PVEC_CHANNEL:
+	IGC_FIX_CALL_FN (ss, v, fix_channel);
 	break;
 
       case PVEC_TERMINAL:
