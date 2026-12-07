@@ -51,3 +51,18 @@ eipb_h3_hostcheck.py 3 min at 10:22 CST: verdict
 QUIET_ENOUGH, host_busy worst 0.00140, mean 0.00041,
 spread 0.00123, load1 0.24 -> 0.01 (thresholds 0.30/0.15).
 Advisory only, as always: the 3.3 gates judge the arm itself.
+
+## Launched
+
+2026-12-07 10:27:58 CST (epoch 1796610478) via setsid,
+bench/results/eipb_h3_replacement.log.  Recorded provenance:
+git_head 9bfc79a938eb3287eb9a1ebaadc68a0676b2c7b6, core
+987f0c28..., pair f71a907d... (the corrected judge),
+control d88383ef... (sealed pair-1).  ETA ~12:30 CST
+including judging.  Persistence across separate wsl.exe
+sessions verified after launch (emacs alive, treatment log
+appending).  On completion:
+`python3 bench/eipb/phase5/eipb_h3_finish.py --runner-log
+bench/results/eipb_h3_replacement.log`, then fill
+H3_RESULTS.md as pair 1R with the composition disclosure
+above.
