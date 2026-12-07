@@ -238,10 +238,14 @@ memory pressure.  p32 exit hang still clear (8/8 clean soak exits).
 (idle aging <=2.6x vs work aging 19-92x -- the carrier is accumulated
 WORK); H2 position effect real but ~30x too small; H3 (undo-list
 accumulation, control vs between-cycle `(setq buffer-undo-list
-nil)` treatment, build A) IN FLIGHT since 2026-12-06 19:22 CST,
-7200 s/arm -- verdict PENDING, decided by the frozen >=25% both-legs
-rule in phase5/report/H3_PREREGISTRATION.md.  No H3 cell value is
-entered here until the pair is valid and judged.
+nil)` treatment, build A): pair 1's control arm sealed CLEAN
+2026-12-06 (type-c drift reproduced, 19.02x), but both treatment
+attempts died with WSL VM reboots mid-arm (pair 1 win08, 1R win11);
+pair 1R2 -- second replacement treatment, final authorized attempt,
+attached-session launch -- IN FLIGHT since 2026-12-07 11:10 CST.
+Verdict PENDING, decided by the frozen >=25% both-legs rule in
+phase5/report/H3_PREREGISTRATION.md.  No H3 cell value is entered
+here until a pair is valid and judged.
 
 ## Notes
 

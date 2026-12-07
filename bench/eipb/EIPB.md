@@ -248,10 +248,17 @@ Line format:
         the H3 contract is frozen in report/H3_PREREGISTRATION.md
         (magnitude: BOTH legs >=25%).  H3 tooling complete -- runner,
         host-readiness probe, pair judge, and the section-5 decision
-        analyzer (branch-tested 2026-12-06).  Formal pair IN FLIGHT
-        since 2026-12-06 19:22 CST, build A, control->treatment,
-        7200 s/arm, ETA ~23:25; handoff and exact post-run steps in
-        report/H3_IN_FLIGHT.md.  R3 stays GATED.
+        analyzer (branch-tested 2026-12-06).  Formal pair 1 launched
+        2026-12-06 19:22 CST: control sealed CLEAN (drift reproduced
+        19.02x) but treatment died mid-win08 with a WSL VM reboot;
+        replacement 1R died mid-win11 with a second VM reboot.
+        Pair 1R2 (second replacement treatment against the sealed
+        control, final authorized attempt, attached-session launch)
+        IN FLIGHT since 2026-12-07 11:10 CST; verdict PENDING.
+        Handoffs/amendments: report/H3_IN_FLIGHT.md,
+        H3_ABORTED_PAIR1.md, H3_REPLACEMENT_AMENDMENT.md,
+        H3_ABORTED_PAIR1R.md, H3_REPLACEMENT2_AMENDMENT.md.
+        R3 stays GATED.
 
 ## 7. Phase 2 contract -- tail-latency attribution (frozen 2026-08-25)
 

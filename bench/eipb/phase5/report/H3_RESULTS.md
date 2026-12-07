@@ -1,22 +1,25 @@
 # EIPB H3 -- results (undo-list accumulation vs long-session drift)
 # Contract: ./H3_PREREGISTRATION.md (frozen 2026-09-17, v1.1).
-# Pair 1 aborted by VM death; pair 1R = sealed control +
-# replacement treatment (./H3_REPLACEMENT_AMENDMENT.md).
-# PARTIAL PREFILL 2026-12-07 (updated after 1R abort): sealed-
-# control values filled from the completed arm; treatment-
-# dependent cells remain PENDING -- both treatment attempts
-# died with the VM (./H3_ABORTED_PAIR1.md, ./H3_ABORTED_PAIR1R.md).
+# Pair 1 aborted by VM death; 1R aborted by VM death; pair 1R2
+# = sealed control + second replacement treatment, IN FLIGHT
+# as the final authorized attempt (./H3_REPLACEMENT2_AMENDMENT.md).
+# PARTIAL PREFILL 2026-12-07: sealed-control values filled from
+# the completed arm; treatment-dependent cells remain PENDING
+# until 1R2 finishes.  Both aborted treatment attempts are
+# archived evidence only (./H3_ABORTED_PAIR1.md, ./H3_ABORTED_PAIR1R.md).
 # Fill completion via: python3 ../eipb_h3_finish.py
 #   --runner-log bench/results/eipb_h3_replacement.log
 # Raw logs are never edited.
 
 ## 0. Verdict
 
-ABORTED -- pair 1R replacement arm died with the WSL VM
-mid-win11 on 2026-12-07 (report/H3_ABORTED_PAIR1R.md).
-Per the 1R amendment stop rule the experiment now stands
-UNRESOLVED-infrastructure unless the owner authorizes a
-further replacement.  No section-5 decision exists.
+PENDING -- pair 1R2 (second, final-authorized replacement
+treatment arm) in flight since 2026-12-07 11:10:39 CST,
+launched in a foreground attached wsl session.  Pair 1 and
+pair 1R both aborted by VM death (reports H3_ABORTED_PAIR1.md,
+H3_ABORTED_PAIR1R.md); a third infrastructure death would
+finally abort H3 as UNRESOLVED-infrastructure.  No section-5
+decision exists yet.
 Verdict vocabulary is the contract's: SUPPORTED / DISCONFIRMED /
 UNRESOLVED, decided by eipb_h3_analyze.py under section 5.
 
@@ -43,7 +46,13 @@ WSL VM.  Pair 1R replaces only the treatment arm.
   08b56 (corrected judge, commit 3f26657), control_sha256
   d88383ef... as above, loadavg_at_start 0.24 0.05 0.02,
   rotation pair=1R treatment-after-sealed-control
-- replacement treatment status row: PENDING
+- 1R2 runner rows (bench/results/eipb_h3_replacement2.log):
+  RUN_BEGIN epoch 1796613039, git_head 7adc6fed82739dd88028
+  8c2462218928f3aceee7, core_sha256 987f0c28..., pair_sha256
+  f71a907d... (corrected judge as for 1R), control_sha256
+  d88383ef..., loadavg_at_start 0.31 0.17 0.09, pair=1R2
+  arm-begin treatment
+- 1R2 treatment status row: PENDING
 - pair verdict rows (runner + fresh re-read): PENDING
 
 ## 2. Integrity
@@ -55,10 +64,12 @@ Control arm (complete):
   FATAL absent
 - meta ops 54607 == ops_recorded 54607, ops_consistency 1.0
 
-Treatment arm (1R attempt, aborted): 10 windows closed,
-died mid-win11; win01 undo_len 0/NIL, measure 0.1633 ms,
-type-c p50 4.3290 ms -- observations only, not decision
-inputs.  Full aborted log archived (sha256 9beab932...).
+Treatment arm (1R2 in flight): win01-win03 undo_len_state
+NIL each window, foreign_cpu_frac win02 0.0007 / win03
+0.0003 -- observations only, not decision inputs.  (The
+aborted 1R attempt closed 10 windows before dying mid-
+win11; its log is archived sha256 9beab932... and is not
+pair data.)
 
 ## 3. Rule 1 -- mechanism (undo_len, w1 -> w40)
 
