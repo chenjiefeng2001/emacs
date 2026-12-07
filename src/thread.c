@@ -130,6 +130,32 @@ vm_set_thread (struct thread_state *ts, struct emacs_vm_ctx *vm)
   emacs_abort ();		/* registry exhausted */
 }
 
+/* Release a dead thread's VM, if it had one of its own, and forget the
+   registry entry.  Called by the thread itself at exit, still under the
+   global lock.  */
+static void
+vm_remove_thread (struct thread_state *ts)
+{
+  for (int i = 0; i < VM_SLOTS; i++)
+    if (vm_slots[i].ts == ts)
+      {
+	struct emacs_vm_ctx *vm = vm_slots[i].vm;
+	vm_slots[i].ts = NULL;
+	vm_slots[i].vm = NULL;
+	if (vm && vm != &main_vm_ctx)
+	  {
+	    /* Stop using it before it is freed: the TLS slot of this OS
+	       thread still points here until the thread exits.  */
+	    current_vm = &main_vm_ctx;
+#ifdef HAVE_MPS
+	    igc_destroy_root_with_start (&vm->globals);
+#endif
+	    xfree (vm);
+	  }
+	return;
+      }
+}
+
 static struct emacs_vm_ctx *
 vm_create_isolated (void)
 {
@@ -936,6 +962,8 @@ run_thread (void *state)
 #ifdef HAVE_MPS
   igc_thread_remove (&self->gc_info);
 #endif
+
+  vm_remove_thread (self);
 
   current_thread = NULL;
   sys_cond_broadcast (self->thread_condvar);
