@@ -191,3 +191,37 @@ external subject, and P5-0 recorded VSCODIUM OUT-OF-SCOPE.
 Step 0 + step 1 only: harness recording additions (G-a, G-b, G-d) and
 the H2 position sweep.  Both are cheap, both are decisive for
 sequencing, and neither spends rig time on a 2 h block.
+
+## 7. Round status (2026-12-07) -- outcomes, appended not rewritten
+
+- **H1 UNRESOLVED**: idle-aged age pair moved segments <=2.6x while
+  work-aged T4 moved typing 19-92x; the drift needs accumulated
+  WORK, not elapsed time.  Report H1_AGEPAIR.md.  Not refuted --
+  not testable in an idle-aged session.
+- **H2 closed as an explanation**: deep-position effect real and
+  repeatable (1.68-1.75x in 16/16 sessions) but ~30x too small to
+  carry the drift.  Report H2_POSITION_SWEEP.md.
+- **H3 SUPPORTED** (pair 1R2, sealed control + replacement
+  treatment): undo suppression flat (0/NIL every window) while
+  control grew 2369 -> 26412; typing growth 19.02x -> 8.89x (53%
+  lower) and w40 p50 112.40 -> 75.71 ms (33% lower), both past the
+  frozen 25% legs; pair VALID, confounds in band.  Report
+  H3_RESULTS.md.  Two treatment attempts lost to WSL VM reboots
+  are archived (H3_ABORTED_PAIR1.md, H3_ABORTED_PAIR1R.md).
+- **H4 not run**: contract section 6 -- not automatic after
+  SUPPORTED; candidate identification is parked in
+  H4_CANDIDATE_IDENTIFICATION.md.
+- **H5 still open as a CONTROLLED repeat**: a free cross-session
+  observation exists -- T4 build A typing growth ~19x (August
+  session, old harness) vs H3 control 19.02x (December session,
+  G-instrumented harness).  The shape reproduces across sessions,
+  but the runs were not interleaved and the harness versions
+  differ, so this is a datum, not an H5 result.  R3 gate item 2
+  (repeatable effect over >=2 sessions) has its first datum;
+  R3 stays GATED because items 1/3/4 are still unmet (H3 was
+  SUPPORTED, not disproof-confirmed; H4 not run; no named
+  variable).
+- Step 4's H3 leg answered the drift question for build A under
+  the T4 workload; the attribution round CLOSES.  Remaining
+  rig-time items (H5 controlled repeat 2 h; H3 second build 4 h;
+  P5-1 W6 age pair 8-9 h) each need a new authorization.

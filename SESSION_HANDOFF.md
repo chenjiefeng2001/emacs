@@ -269,3 +269,17 @@ bench/REPORT.md                      §14-§26 全部 closure 叙事
 > W6。主线现在做 P5-0 探针;若 W6 显示外部 IDE 同形漂移 → fork
 > 追查关闭、rider 以"unexplained-but-scoped"收官。判定书:
 > bench/eipb/phase5/report/RIDER_R1.md。)
+>
+> (2026-12-07 九补:漂移归因轮收官。H1 未决(空闲老化不产生现象,
+> 漂移需要累积工作);H2 以"效应真实但小 30 倍"关闭;H3 **SUPPORTED**
+> (pair 1R2:封存 control + 替换 treatment;undo 全程 0/NIL 而 control
+> 2369→26412,typing growth 19.02x→8.89x 低 53%,w40 112.4→75.7ms
+> 低 33%,两条腿均过冻结 25%;pair VALID,混杂全在带内,load1 标记
+> 但 control 更高且按 3.2 非门控)。结论:累积 undo-list 状态是 T4
+> 连续负载下打字漂移的重要贡献者;treatment 销毁 undo 历史,是归因
+> 操作绝不是配置。H4 不自动跟进;R3 保持门控。报告
+> bench/eipb/phase5/report/H3_RESULTS.md。
+> 教训:WSL 机器会在无客户端时关机,两次杀死 treatment(win08/
+> win11);setsid 不足以保命,**附加 wsl 会话**持有前台任务才跑完 2h。
+> 剩余可选台架项均需新授权:H5 受控重复 2h、H3 第二构建 4h、
+> P5-1 W6 8-9h。)
