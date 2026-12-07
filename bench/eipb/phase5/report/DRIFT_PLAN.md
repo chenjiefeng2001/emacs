@@ -225,3 +225,14 @@ sequencing, and neither spends rig time on a 2 h block.
   the T4 workload; the attribution round CLOSES.  Remaining
   rig-time items (H5 controlled repeat 2 h; H3 second build 4 h;
   P5-1 W6 age pair 8-9 h) each need a new authorization.
+- **Optimization probe (2026-12-07)** DRIFT_MICRO_PROBES.md: a
+  15-min compressed-soak A/B testbed was built and used to test
+  the optimization levers.  Result: NO single component carries
+  the growth.  gc-cons-percentage 0.25 changed nothing (10.4x vs
+  9.2x baseline); no font-lock (20.2x growth, 3x lower base), no
+  redisplay (7.9x, 3x lower base), and both removed (8.8x) all
+  keep the aging curve.  Undo suppression remains the only
+  manipulation that reduced growth (H3).  No runtime change is
+  licensed: every named mechanism is ruled out or partial.
+  Any H4 candidate must now flatten the 15-min growth curve
+  before a 2 h arm is considered.
