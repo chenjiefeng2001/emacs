@@ -1,0 +1,38 @@
+PROF|total|8952742860
+PROF|2889022880|nil
+PROF|1602722340|load
+PROF|1491929820|let*
+PROF|608062280|let
+PROF|510377140|condition-case
+PROF|399055620|while
+PROF|237451340|eipb4--op
+PROF|221019260|eval-buffer
+PROF|175130400|redisplay_internal (C function)
+PROF|143306320|jit-lock-function
+PROF|132995740|redisplay
+PROF|129058100|jit-lock-fontify-now
+PROF|80887020|eipb4--cycle
+PROF|76252400|jit-lock--run-functions
+PROF|43296580|normal-top-level
+PROF|34482900|command-line
+PROF|33137880|load-with-code-conversion
+PROF|22564540|if
+PROF|18883520|run-hook-wrapped
+PROF|17551160|org-fold-core--fix-folded-region
+PROF|14355980|#[nil ((other-window 1) (insert w)) (t)]
+PROF|12128720|org-fold--reveal-headline-at-point-delayed
+PROF|10557280|org-fold--reveal-outline-maybe
+PROF|7145020|org-element-at-point
+PROF|6981800|command-line-1
+PROF|6043520|org-back-to-heading
+PROF|6020140|org-back-to-heading-or-point-min
+PROF|5383340|funcall
+PROF|4005840|insert
+PROF|2942020|org-end-of-subtree
+PROF|2864220|progn
+PROF|2000740|org-element--parse-to
+PROF|1925720|#[(class ms) ((let ((cell (format win%02d/%s widx class))) (let ((tail '(50 99))) (while tail (let ((p (car tail))) (eipb4--emit cell (format p%d p) (eipb4--pct ms p)) (setq tail (cdr tail))))) (eipb4--emit cell max (car (last (sort (copy-sequence ms) #'<)))))) ((widx . 3))]
+PROF|1253960|#[nil ((let ((d (file-name-as-directory (expand-file-name small eipb4--dir)))) (if (file-directory-p d) nil (make-directory d t) (let ((upper-bound 20) (counter 0)) (while (< counter upper-bound) (let ((i counter)) (write-region  nil (expand-file-name (format f-%02d.txt i) d))) (setq counter (1+ counter))))) (let ((buf (dired d))) (save-current-buffer (set-buffer buf) (revert-buffer)) (kill-buffer buf)))) (t)]
+PROF|852620|#[nil ((condition-case nil (org-cycle) (error nil))) (t)]
+PROF|655100|font-lock-compile-keyword
+PROF|439600|font-lock-set-defaults

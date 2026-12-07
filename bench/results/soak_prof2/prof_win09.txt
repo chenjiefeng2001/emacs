@@ -1,0 +1,3 @@
+  4637725060  69% + normal-top-level
+  2010401020  30%   Automatic GC
+     4086580   0% + ...

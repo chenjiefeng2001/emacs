@@ -1,0 +1,25 @@
+PROF|total|6392375180
+PROF|2029922680|nil
+PROF|979448440|let*
+PROF|807058920|let
+PROF|626977940|condition-case
+PROF|548070920|while
+PROF|235589040|redisplay
+PROF|212393040|jit-lock-function
+PROF|199669020|redisplay_internal (C function)
+PROF|131299200|eipb4--op
+PROF|121899500|jit-lock--run-functions
+PROF|113206760|eipb4--cycle
+PROF|106904480|eval-buffer
+PROF|95942320|command-line
+PROF|78022080|jit-lock-fontify-now
+PROF|41565040|load-with-code-conversion
+PROF|16982860|normal-top-level
+PROF|14328400|if
+PROF|13979200|command-line-1
+PROF|10161220|load
+PROF|5994340|run-hook-wrapped
+PROF|985220|turn-on-font-lock-if-desired
+PROF|802340|global-font-lock-mode-enable-in-buffer
+PROF|592120|progn
+PROF|580100|#[nil ((let ((d (file-name-as-directory (expand-file-name small eipb4--dir)))) (if (file-directory-p d) nil (make-directory d t) (let ((upper-bound 20) (counter 0)) (while (< counter upper-bound) (let ((i counter)) (write-region  nil (expand-file-name (format f-%02d.txt i) d))) (setq counter (1+ counter))))) (let ((buf (dired d))) (save-current-buffer (set-buffer buf) (revert-buffer)) (kill-buffer buf)))) (t)]

@@ -1,0 +1,27 @@
+PROF|total|6326338960
+PROF|2098618120|nil
+PROF|1029800300|let*
+PROF|822836840|let
+PROF|571473060|condition-case
+PROF|525560780|while
+PROF|221060480|redisplay_internal (C function)
+PROF|186397060|jit-lock-function
+PROF|175171280|redisplay
+PROF|140026620|eipb4--op
+PROF|122879140|jit-lock--run-functions
+PROF|110080200|eipb4--cycle
+PROF|88899140|jit-lock-fontify-now
+PROF|73573520|eval-buffer
+PROF|68995060|command-line
+PROF|29212680|normal-top-level
+PROF|25902120|load-with-code-conversion
+PROF|14174500|command-line-1
+PROF|10765840|if
+PROF|2636280|org-cycle-item-indentation
+PROF|1998980|run-hook-wrapped
+PROF|1991080|load
+PROF|1374660|regexp-opt-group
+PROF|1347440|progn
+PROF|766720|global-font-lock-mode-enable-in-buffer
+PROF|404400|turn-on-font-lock
+PROF|392660|dired

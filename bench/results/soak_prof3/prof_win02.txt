@@ -1,0 +1,35 @@
+PROF|total|8405345340
+PROF|3082636260|nil
+PROF|1623536100|let*
+PROF|1309420320|load
+PROF|462563460|let
+PROF|423319400|condition-case
+PROF|251436380|while
+PROF|203026900|eval-buffer
+PROF|168946440|eipb4--op
+PROF|141049400|jit-lock-function
+PROF|137814500|redisplay_internal (C function)
+PROF|134519340|redisplay
+PROF|101826420|jit-lock-fontify-now
+PROF|84552800|eipb4--cycle
+PROF|49638900|jit-lock--run-functions
+PROF|42432300|load-with-code-conversion
+PROF|37344140|command-line
+PROF|23632420|run-hook-wrapped
+PROF|23265480|normal-top-level
+PROF|19075000|if
+PROF|13432080|org-end-of-subtree
+PROF|12100640|command-line-1
+PROF|10599560|#[nil ((other-window 1) (insert w)) (t)]
+PROF|10102400|org-fold--reveal-headline-at-point-delayed
+PROF|9700700|org-fold--reveal-outline-maybe
+PROF|8927680|org-back-to-heading-or-point-min
+PROF|6321220|progn
+PROF|3938740|insert
+PROF|2827460|org-element-at-point
+PROF|2248680|#[nil ((let ((d (file-name-as-directory (expand-file-name small eipb4--dir)))) (if (file-directory-p d) nil (make-directory d t) (let ((upper-bound 20) (counter 0)) (while (< counter upper-bound) (let ((i counter)) (write-region  nil (expand-file-name (format f-%02d.txt i) d))) (setq counter (1+ counter))))) (let ((buf (dired d))) (save-current-buffer (set-buffer buf) (revert-buffer)) (kill-buffer buf)))) (t)]
+PROF|1992660|org-fold-core--fix-folded-region
+PROF|841420|#[nil ((condition-case nil (org-cycle) (error nil))) (t)]
+PROF|824900|regexp-opt-group
+PROF|774940|org-cycle
+PROF|676300|list

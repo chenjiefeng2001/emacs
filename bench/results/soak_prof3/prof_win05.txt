@@ -1,0 +1,24 @@
+PROF|total|9002823800
+PROF|2541669340|nil
+PROF|2100962020|load
+PROF|1249953260|let*
+PROF|687942420|let
+PROF|623388980|condition-case
+PROF|517994220|while
+PROF|199072720|redisplay
+PROF|170675700|jit-lock-function
+PROF|143795440|redisplay_internal (C function)
+PROF|121632580|jit-lock--run-functions
+PROF|120569460|eipb4--cycle
+PROF|107185780|jit-lock-fontify-now
+PROF|106862960|eipb4--op
+PROF|104059620|eval-buffer
+PROF|61643340|command-line
+PROF|51329140|load-with-code-conversion
+PROF|42352080|normal-top-level
+PROF|19850960|if
+PROF|14048160|run-hook-wrapped
+PROF|7806380|progn
+PROF|6704440|command-line-1
+PROF|2570940|#[nil ((other-window 1) (insert w)) (t)]
+PROF|753860|regexp-opt-group
