@@ -672,7 +672,9 @@ static void
 close_emacs_globals (ptrdiff_t num_symbols)
 {
   printf (("};\n"
-	   "extern struct emacs_globals globals;\n"
+	   /* No `extern struct emacs_globals globals' -- the storage is
+	      main_vm_ctx.globals (lisp.h) and every access goes through
+	      current_vm (WORKER_VM.md stage 2).  */
 	   "\n"
 	   "extern struct Lisp_Symbol lispsym[%td];\n"
 	   "#ifdef DEFINE_SYMBOLS\n"
@@ -739,7 +741,9 @@ write_globals (void)
       if (type)
 	{
 	  printf ("  %s f_%s;\n", type, globals[i].name);
-	  printf ("#define %s globals.f_%s\n",
+	  /* Every access goes through the current VM's context; with
+	     one VM current_vm is main_vm_ctx (lisp.h).  */
+	  printf ("#define %s current_vm->globals.f_%s\n",
 		  globals[i].name, globals[i].name);
 	}
       else if (globals[i].type == SYMBOL)

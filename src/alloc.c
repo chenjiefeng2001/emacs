@@ -281,8 +281,12 @@ voidfuncptr __MALLOC_HOOK_VOLATILE __malloc_initialize_hook EXTERNALLY_VISIBLE
 
 #define GC_DEFAULT_THRESHOLD (100000 * word_size)
 
-/* Global variables.  */
-struct emacs_globals globals;
+/* Global variables.  The globals of the main VM live in main_vm_ctx
+   (declared in lisp.h); current_vm is the accessor every Vxxx macro
+   goes through.  With one VM they are never changed.  See WORKER_VM.md
+   stage 2 and audit note A1.  */
+struct emacs_vm_ctx main_vm_ctx;
+struct emacs_vm_ctx *current_vm = &main_vm_ctx;
 
 /* maybe_gc collects garbage if this goes negative.  */
 

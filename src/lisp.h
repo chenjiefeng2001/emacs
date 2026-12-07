@@ -946,6 +946,20 @@ typedef EMACS_UINT Lisp_Word_tag;
 
 #include <globals.h>
 
+/* One Emacs VM's context -- stage 2 of the worker-VM program
+   (WORKER_VM.md): Vxxx accessors go through current_vm, so a second
+   isolated VM can own its own globals.  For now there is a single VM
+   and current_vm always points at main_vm_ctx; DEFVAR_* deliberately
+   keeps using the constant address &main_vm_ctx.globals.f_X because
+   Lisp_Fwd initializers must be constant expressions (audit A1).  */
+struct emacs_vm_ctx
+{
+  struct emacs_globals globals;
+};
+
+extern struct emacs_vm_ctx main_vm_ctx;
+extern struct emacs_vm_ctx *current_vm;
+
 /* Header of vector-like objects.  This documents the layout constraints on
    vectors and pseudovectors (objects of PVEC_xxx subtype).  It also prevents
    compilers from being fooled by Emacs's type punning: XSETPSEUDOVECTOR
@@ -3862,22 +3876,22 @@ extern void defvar_kboard (struct Lisp_Fwd const *, char const *);
 
    DEFVAR_LISP staticpro's the variable.  */
 
-#define DEFVAR_LISP(lname, vname, doc)			\
-  do {							\
-    static struct Lisp_Fwd const o_fwd			\
-      = {Lisp_Fwd_Obj, .u.objvar = &globals.f_##vname};	\
-    defvar_lisp (&o_fwd, lname);			\
-  } while (false)
-#define DEFVAR_BOOL(lname, vname, doc)				\
+#define DEFVAR_LISP(lname, vname, doc)				\
   do {								\
-    static struct Lisp_Fwd const b_fwd				\
-      = {Lisp_Fwd_Bool, .u.boolvar = &globals.f_##vname};	\
-    defvar_bool (&b_fwd, lname);				\
+    static struct Lisp_Fwd const o_fwd				\
+      = {Lisp_Fwd_Obj, .u.objvar = &main_vm_ctx.globals.f_##vname}; \
+    defvar_lisp (&o_fwd, lname);				\
   } while (false)
-#define DEFVAR_INT(lname, vname, doc)			\
-  do {							\
-    static struct Lisp_Fwd const i_fwd			\
-      = {Lisp_Fwd_Int, .u.intvar = &globals.f_##vname};	\
+#define DEFVAR_BOOL(lname, vname, doc)					\
+  do {									\
+    static struct Lisp_Fwd const b_fwd					\
+      = {Lisp_Fwd_Bool, .u.boolvar = &main_vm_ctx.globals.f_##vname};	\
+    defvar_bool (&b_fwd, lname);					\
+  } while (false)
+#define DEFVAR_INT(lname, vname, doc)				\
+  do {								\
+    static struct Lisp_Fwd const i_fwd				\
+      = {Lisp_Fwd_Int, .u.intvar = &main_vm_ctx.globals.f_##vname}; \
     defvar_int (&i_fwd, lname);				\
   } while (false)
 #define DEFVAR_KBOARD(lname, vname, doc)			\
