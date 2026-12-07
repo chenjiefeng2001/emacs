@@ -1,0 +1,5 @@
+H3_PAIR_VERDICT|PAIR_VALID
+  control : ops=54607.0 windows=40 foreign_run=0.0077 foreign_window_peak=0.0368
+  treatment: ops=54886.0 windows=40 foreign_run=0.0 foreign_window_peak=0.0357
+  FLAG    LOAD1_FLAG: mean load1 ratio 3.83 > 1.5 (reported, not gating)
+  pair may be compared; H3's decision rules (contract section 5) then apply

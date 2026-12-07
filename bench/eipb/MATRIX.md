@@ -238,14 +238,18 @@ memory pressure.  p32 exit hang still clear (8/8 clean soak exits).
 (idle aging <=2.6x vs work aging 19-92x -- the carrier is accumulated
 WORK); H2 position effect real but ~30x too small; H3 (undo-list
 accumulation, control vs between-cycle `(setq buffer-undo-list
-nil)` treatment, build A): pair 1's control arm sealed CLEAN
-2026-12-06 (type-c drift reproduced, 19.02x), but both treatment
-attempts died with WSL VM reboots mid-arm (pair 1 win08, 1R win11);
-pair 1R2 -- second replacement treatment, final authorized attempt,
-attached-session launch -- IN FLIGHT since 2026-12-07 11:10 CST.
-Verdict PENDING, decided by the frozen >=25% both-legs rule in
-phase5/report/H3_PREREGISTRATION.md.  No H3 cell value is entered
-here until a pair is valid and judged.
+nil)` treatment, build A) is **SUPPORTED** (2026-12-07, pair 1R2 =
+sealed control + replacement treatment; report
+phase5/report/H3_RESULTS.md).  Control type-c 5.91 -> 112.40 ms
+(19.02x) with undo 2369 -> 26412; treatment undo 0/NIL every
+window with type-c 8.51 -> 75.71 ms (8.89x) -- growth 53% lower,
+w40 level 33% lower, both past the frozen 25% legs; pair VALID
+(ops 0.5%, foreign run 0.008, window peaks <=0.037).  load1 was
+flagged 3.83x (control higher) and is non-gating per contract
+3.2.  Attribution round closes; H4 not automatic; undo
+destruction is an attribution manipulation, never a
+configuration.  Two treatment attempts lost to WSL VM reboots
+are archived as aborted evidence, not pair data.
 
 ## Notes
 

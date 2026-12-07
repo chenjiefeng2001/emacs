@@ -253,11 +253,16 @@ Line format:
         19.02x) but treatment died mid-win08 with a WSL VM reboot;
         replacement 1R died mid-win11 with a second VM reboot.
         Pair 1R2 (second replacement treatment against the sealed
-        control, final authorized attempt, attached-session launch)
-        IN FLIGHT since 2026-12-07 11:10 CST; verdict PENDING.
-        Handoffs/amendments: report/H3_IN_FLIGHT.md,
-        H3_ABORTED_PAIR1.md, H3_REPLACEMENT_AMENDMENT.md,
-        H3_ABORTED_PAIR1R.md, H3_REPLACEMENT2_AMENDMENT.md.
+        control, attached-session launch) completed 2026-12-07
+        12:43 CST, pair VALID: **H3 SUPPORTED** -- undo-list
+        growth suppressed (26412 -> 0, NIL every window),
+        typing growth 19.02x -> 8.89x (53% lower) and w40 p50
+        112.4 -> 75.7 ms (33% lower), both legs past the frozen
+        25%; confounds in band (ops 0.5%, foreign 0.008, gcs 1.06,
+        memlimit 0.99; load1 flagged, non-gating per 3.2).
+        Attribution round CLOSES; H4 not automatic; no product
+        config is licensed (undo destruction is an attribution
+        manipulation).  Report: phase5/report/H3_RESULTS.md.
         R3 stays GATED.
 
 ## 7. Phase 2 contract -- tail-latency attribution (frozen 2026-08-25)

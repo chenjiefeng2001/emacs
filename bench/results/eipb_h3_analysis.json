@@ -1,0 +1,88 @@
+{
+  "verdict": "SUPPORTED",
+  "unresolved_reasons": [],
+  "pair_valid": true,
+  "integrity": {
+    "control": {
+      "ok": true,
+      "windows_checked": 40,
+      "max_abs_p50_diff_ms": 0.0,
+      "windows_missing_emitted_p50": [],
+      "teardown_clean": true,
+      "fatal": false
+    },
+    "treatment": {
+      "ok": true,
+      "windows_checked": 40,
+      "max_abs_p50_diff_ms": 0.0,
+      "windows_missing_emitted_p50": [],
+      "teardown_clean": true,
+      "fatal": false
+    }
+  },
+  "mechanism_suppressed": true,
+  "drift_reproduced_in_control": true,
+  "magnitude_both_legs_at_least_25pct": true,
+  "checks": {
+    "control_undo_grows_monotonically": true,
+    "treatment_final_le_10pct_of_control": true,
+    "treatment_growth_le_10pct_of_control": true,
+    "growth_at_least_25pct_lower": true,
+    "w40_abs_at_least_25pct_lower": true
+  },
+  "confounds": {
+    "gcs_total_ratio": 1.0619849742981415,
+    "gcs_within_band": true,
+    "memlimit_final_ratio": 0.9876044568245126,
+    "memlimit_within_band": true
+  },
+  "control": {
+    "windows": 40,
+    "ops": 54607.0,
+    "undo_len_first": 2369.0,
+    "undo_len_final": 26412.0,
+    "undo_len_last_window": 26412.0,
+    "undo_len_growth": 24043.0,
+    "undo_len_monotonic_nondecreasing": true,
+    "typing_p50_w1": 5.9085,
+    "typing_p50_w40": 112.3986,
+    "typing_growth_w40_w1": 19.023203858847424,
+    "gcs_delta_total": 63225.0,
+    "memlimit_kb_final": 57440.0,
+    "load1_mean": 4.70925,
+    "duty_pacing_limited_frac": 1.0,
+    "undo_len_measure_ms_max": 3.1834
+  },
+  "treatment": {
+    "windows": 40,
+    "ops": 54886.0,
+    "undo_len_first": 0.0,
+    "undo_len_final": 0.0,
+    "undo_len_last_window": 0.0,
+    "undo_len_growth": 0.0,
+    "undo_len_monotonic_nondecreasing": true,
+    "typing_p50_w1": 8.5127,
+    "typing_p50_w40": 75.711,
+    "typing_growth_w40_w1": 8.893887955642745,
+    "gcs_delta_total": 67144.0,
+    "memlimit_kb_final": 56728.0,
+    "load1_mean": 1.229,
+    "duty_pacing_limited_frac": 1.0,
+    "undo_len_measure_ms_max": 0.3607
+  },
+  "thresholds": {
+    "improvement_min": 0.25,
+    "suppression_frac": 0.1,
+    "drift_reproduced_min": 2.0,
+    "gcs_ratio_band": [
+      0.5,
+      2.0
+    ],
+    "memlimit_ratio_band": [
+      0.67,
+      1.5
+    ],
+    "typing_class": "type-c",
+    "decision_window": 40
+  }
+}
