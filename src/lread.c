@@ -5191,7 +5191,8 @@ defsubr (union Aligned_Lisp_Subr *aname)
 void
 defvar_int (struct Lisp_Fwd const *i_fwd, char const *namestring)
 {
-  eassert (i_fwd->type == Lisp_Fwd_Int);
+  eassert (i_fwd->type == Lisp_Fwd_Int
+	   || i_fwd->type == Lisp_Fwd_VM_Int);
   Lisp_Object sym = intern_c_string (namestring);
   XBARE_SYMBOL (sym)->u.s.declared_special = true;
   XBARE_SYMBOL (sym)->u.s.redirect = SYMBOL_FORWARDED;
@@ -5202,7 +5203,8 @@ defvar_int (struct Lisp_Fwd const *i_fwd, char const *namestring)
 void
 defvar_bool (struct Lisp_Fwd const *b_fwd, char const *namestring)
 {
-  eassert (b_fwd->type == Lisp_Fwd_Bool);
+  eassert (b_fwd->type == Lisp_Fwd_Bool
+	   || b_fwd->type == Lisp_Fwd_VM_Bool);
   Lisp_Object sym = intern_c_string (namestring);
   XBARE_SYMBOL (sym)->u.s.declared_special = true;
   XBARE_SYMBOL (sym)->u.s.redirect = SYMBOL_FORWARDED;

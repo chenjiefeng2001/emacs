@@ -498,7 +498,9 @@
   (skip-unless (fboundp 'vm-main-p))
   ;; NOT let-bound: a let binding on a forwarded variable is re-applied
   ;; by the thread switch on resume and would mask the worker's write.
-  (let ((saved print-length))
+  (let ((saved print-length)
+        (saved-int undo-limit)
+        (saved-bool print-quoted))
     (unwind-protect
         (progn
           ;; ordinary thread shares
@@ -525,7 +527,18 @@
                                            nil nil t))
                             '(10 11 12 13))))
             (should (equal (mapcar #'thread-join ts) '(10 11 12 13)))
-            (should (equal print-length nil))))
-      (setq print-length saved))))
+            (should (equal print-length nil)))
+          ;; Int and Bool globals take the same route
+          (setq undo-limit 111 print-quoted nil)
+          (thread-join
+           (make-thread (lambda ()
+                          (setq undo-limit 222 print-quoted t)
+                          (garbage-collect))
+                        nil nil t))
+          (should (equal undo-limit 111))
+          (should (equal print-quoted nil)))
+      (setq print-length saved
+            undo-limit saved-int
+            print-quoted saved-bool))))
 
 ;;; thread-tests.el ends here

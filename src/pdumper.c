@@ -2440,14 +2440,24 @@ dump_field_fwd (struct dump_context *ctx, void *out, const void *in_start,
   switch (XFWDTYPE (*in_field))
     {
     case Lisp_Fwd_Int:
+    case Lisp_Fwd_VM_Int:
       {
-	const intmax_t *intvar = (*in_field)->u.intvar;
+	const intmax_t *intvar
+	  = (XFWDTYPE (*in_field) == Lisp_Fwd_VM_Int
+	     ? (intmax_t *) ((char *) &main_vm_ctx.globals
+			     + (*in_field)->u.vmoffset)
+	     : (*in_field)->u.intvar);
 	dump_emacs_reloc_immediate_intmax_t (ctx, intvar, *intvar);
       }
       return;
     case Lisp_Fwd_Bool:
+    case Lisp_Fwd_VM_Bool:
       {
-	const bool *boolvar = (*in_field)->u.boolvar;
+	const bool *boolvar
+	  = (XFWDTYPE (*in_field) == Lisp_Fwd_VM_Bool
+	     ? (bool *) ((char *) &main_vm_ctx.globals
+			 + (*in_field)->u.vmoffset)
+	     : (*in_field)->u.boolvar);
 	dump_emacs_reloc_immediate_bool (ctx, boolvar, *boolvar);
       }
       return;

@@ -58,6 +58,16 @@ VM_OBJFWDP (lispfwd a)
 {
   return XFWDTYPE (a) == Lisp_Fwd_VM_Obj;
 }
+static bool
+VM_INTFWDP (lispfwd a)
+{
+  return XFWDTYPE (a) == Lisp_Fwd_VM_Int;
+}
+static bool
+VM_BOOLFWDP (lispfwd a)
+{
+  return XFWDTYPE (a) == Lisp_Fwd_VM_Bool;
+}
 
 static bool *
 XBOOLVAR (lispfwd a)
@@ -89,6 +99,18 @@ XVM_OBJVAR (lispfwd a)
 {
   eassert (VM_OBJFWDP (a));
   return (Lisp_Object *) ((char *) &current_vm->globals + a->u.vmoffset);
+}
+static intmax_t *
+XVM_INTVAR (lispfwd a)
+{
+  eassert (VM_INTFWDP (a));
+  return (intmax_t *) ((char *) &current_vm->globals + a->u.vmoffset);
+}
+static bool *
+XVM_BOOLVAR (lispfwd a)
+{
+  eassert (VM_BOOLFWDP (a));
+  return (bool *) ((char *) &current_vm->globals + a->u.vmoffset);
 }
 
 static void
@@ -1368,6 +1390,12 @@ do_symval_forwarding (lispfwd valcontents)
     case Lisp_Fwd_VM_Obj:
       return *XVM_OBJVAR (valcontents);
 
+    case Lisp_Fwd_VM_Int:
+      return make_int (*XVM_INTVAR (valcontents));
+
+    case Lisp_Fwd_VM_Bool:
+      return (*XVM_BOOLVAR (valcontents) ? Qt : Qnil);
+
     case Lisp_Fwd_Buffer_Obj:
       return per_buffer_value (current_buffer,
 			       XBUFFER_OFFSET (valcontents));
@@ -1510,6 +1538,20 @@ store_symval_forwarding (lispfwd valcontents, Lisp_Object newval,
     case Lisp_Fwd_VM_Obj:
       /* A global of the current VM; never a buffer default.  */
       *XVM_OBJVAR (valcontents) = newval;
+      break;
+
+    case Lisp_Fwd_VM_Int:
+      {
+	intmax_t i;
+	CHECK_INTEGER (newval);
+	if (! integer_to_intmax (newval, &i))
+	  xsignal1 (Qoverflow_error, newval);
+	*XVM_INTVAR (valcontents) = i;
+      }
+      break;
+
+    case Lisp_Fwd_VM_Bool:
+      *XVM_BOOLVAR (valcontents) = !NILP (newval);
       break;
 
     case Lisp_Fwd_Obj:
