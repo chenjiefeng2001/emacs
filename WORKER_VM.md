@@ -107,23 +107,38 @@ Other facts:
 - JSON: allocation goes through the normal Lisp allocator; once
   stage 2 exists it needs no separate work.
 
-## 6. Recommended next increment (smallest complete slice)
+## 6. Progress and next increment
 
-The mechanism slice of stage 2, in this order, each with a green
-build before the next:
+Done (eaa72d1): steps 1-3 of the original slice.  `struct emacs_vm_ctx`,
+`main_vm_ctx` and `current_vm` exist; make-docfile emits
+`#define Vxxx current_vm->globals.f_Vxxx` for all 615 DEFVAR globals;
+targeted ERT suites are green (alloc, buffer, undo, eval, thread,
+lread), undo-limit round-trips, and the 4-thread MPS smoke passes.
 
-1. Add `struct emacs_vm_ctx { struct emacs_globals globals; ... }`
-   plus `_Thread_local struct emacs_vm_ctx *current_vm`, initialize it
-   for the main thread before any DEFVAR.
-2. Teach make-docfile to emit `#define Vxxx current_vm->globals.f_Vxxx`
-   and change DEFVAR_* to register per-VM fwd objects.
-3. Prove it with the existing test suite (single VM must behave
-   identically) before any second VM exists.
-4. Only then: a second VM with its own globals/obarray/specpdl and a
-   channel.
+Design finding from the next step (why per-VM fwd alone is not the
+answer): a symbol's value cell holds ONE `Lisp_Fwd` pointer, and
+symbols are shared between VMs, so per-VM fwd objects would have to be
+selected per VM anyway.  The cleaner mechanism is a new fwd kind,
+`Lisp_Fwd_VM_Obj`, whose payload is an OFFSET into `struct
+emacs_globals` rather than an address.  One fwd object then serves
+every VM: the value accessors resolve
+`(char *)&current_vm->globals + offset`.  That removes the per-VM fwd
+duplication entirely, and each VM's globals block becomes a GC root
+registered when the VM is created (igc already has root and
+allocation-point machinery per thread).
 
-Do not start the second VM before step 3 is green -- with exact GC a
-half-migrated global is a crash, not a slowdown.
+Cost of that refactor: Lisp_Fwd_Type consumers (symbol value get/set,
+print, pdumper), the DEFVAR macros and make-docfile emission, and igc
+root registration.  It is a multi-hour, exact-GC-sensitive change and
+must not be landed half-way -- with MPS a missed slot is a
+use-after-free.  That is the next code increment; this branch stops
+at the green mechanism slice until it can be done completely.
+
+After it: a second VM (own globals/obarray/specpdl) and the channel
+primitive, then stages 3-4.
+
+Do not start the second VM before the full test suite is green on the
+single VM -- the rule from the plan stands.
 
 ## 7. Measurement gate (after implementation)
 
