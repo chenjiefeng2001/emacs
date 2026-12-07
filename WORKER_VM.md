@@ -109,6 +109,26 @@ Other facts:
 
 ## 6. Progress and next increment
 
+Landed since the audit (all green builds, MPS + threads):
+
+- eaa72d1  VM ctx + current_vm accessor; globals.h emits
+           current_vm->globals.f_X for all 615 DEFVAR globals.
+- 5e7c417  Lisp_Fwd_VM_Obj: one offset-based fwd serves every VM.
+- a6cf6c4  second-VM demo: make-thread ISOLATED; a worker's globals
+           are a private copy registered as an MPS ambiguous root;
+           current_vm is _Thread_local and the switch code selects
+           the VM by specpdl ownership.  ERT: thread-tests 39/39.
+- de18361  Lisp_Fwd_VM_Int / Lisp_Fwd_VM_Bool: all three DEFVAR kinds
+           are VM-relative.
+
+Remaining on this axis (recorded, not hidden): registry entries and
+VM roots are never released (leak); plain Lisp defvars live in the
+shared symbol cell; the obarray is shared.  The next increments are
+(a) VM lifetime cleanup (mps_root_destroy + registry removal at thread
+death), (b) the channel primitive, (c) per-VM symbol value tables --
+the last one is the real stage-2 crux and needs its own design pass.
+
+
 Done (eaa72d1): steps 1-3 of the original slice.  `struct emacs_vm_ctx`,
 `main_vm_ctx` and `current_vm` exist; make-docfile emits
 `#define Vxxx current_vm->globals.f_Vxxx` for all 615 DEFVAR globals;
