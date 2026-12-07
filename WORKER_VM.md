@@ -1,0 +1,133 @@
+# Worker-VM program -- stage 1 landed, static audit of stages 2-5
+# Branch: feature/worker-vm (from master eb29993 + feature/igc3).
+# Written 2026-12-07.  This is the audit half of the requested
+# "implement, then audit, then measure" loop; stages 2-5 are a
+# multi-week program and are NOT implemented here.  Nothing in this
+# document authorizes a runtime change without its own measurement.
+
+## 1. Stage 1 -- DONE and verified
+
+Merge commit 289e2bb (feature/igc3 into the fork), three conflicts:
+
+- src/emacs.c: both sides added a syms_of call -- kept both
+  (syms_of_enca under HAVE_ENCA, syms_of_gc_handles).
+- src/nsterm.m: EV_TRAILER -- kept the bug#81510 freeze guard
+  (902f8eb, ours) AND the explicit frame parameter (igc3).
+- src/xfns.c: took igc3's XtNemacsFrame=framep -- the frame pointer
+  cell must be GC visible under MPS.
+
+Build tree: ~/emacs-worker (a copy; the measured trees
+enca-p0-a/b/c/p11 were not touched), configured as the corpus is
+(--without-x --without-all --disable-build-details CFLAGS=-O2) plus
+--with-threads --with-mps.  Builds green twice (without threads,
+then with).
+
+Verification on the built binary:
+
+    HAVE_MPS 1, THREADS_ENABLED 1
+    4 worker threads x 20000 mutex-protected increments
+      -> counter 80000 (expect 80000), done 4 (expect 4)
+    garbage-collect after the threads -> clean
+
+Also observed, and worth knowing for stage 2: a `let` binding is
+thread-local -- a worker's `setq` of a let-bound variable does not
+reach the parent thread's binding (counter stayed 0 in the first
+smoke).  Only a DEFVAR global was shared.  That is exactly the
+semantics stage 2 has to make explicit and cheap.
+
+## 2. Audit -- stage 2 (VM context isolation)
+
+What exists:
+
+- src/globals.h is GENERATED at build time by lib-src/make-docfile
+  (-g mode): ~4476 fields in one `struct emacs_globals`, each with a
+  `#define Vxxx globals.f_Vxxx` alias (8952 lines in the build tree).
+- `struct emacs_globals globals;` lives in BSS (alloc.c:285), zero
+  initialized; values are installed at startup by DEFVAR_* calls.
+
+The coupling the plan understates (audit finding A1):
+
+- DEFVAR_LISP/BOOL/INT (lisp.h:3865-3889) build STATIC `Lisp_Fwd`
+  objects whose `.u.objvar` is `&globals.f_##vname` -- the main
+  thread's address, baked in at startup -- and register them as GC
+  roots.  A per-VM globals struct therefore needs per-VM fwd
+  registration (or an indirection layer inside Lisp_Fwd), not just
+  a TLS accessor macro.  Ignoring this silently leaves worker globals
+  unmarked -- with an exact GC like MPS that is a use-after-free,
+  not a leak.
+
+Other facts:
+
+- specpdl is already per-thread (thread.c m_specpdl, thread_state),
+  and the thread switch still runs the unwind/rewind hack
+  (thread.c:89-102) -- stage 5's target.
+- obarray, catchlist, handlerlist are process globals (eval.c).
+- pdumper restores the dumped globals into the template; a worker VM
+  would need a documented copy-on-init path from that template.
+
+## 3. Audit -- stage 3 (buffer snapshots)
+
+- struct buffer_text is a gap buffer (src/buffer.h: beg, gpt, z,
+  gap_size) with a markers chain and an itree of intervals, all owned
+  by the buffer.  A snapshot must flatten [beg,gpt) + (gpt+gap,z) --
+  two copies -- and carry chars_modiff for optimistic commit.
+- Under MPS this is friendly in one respect: an immutable snapshot is
+  just a Lisp string/vector allocated in a worker's own allocation
+  point (igc.c already creates per-thread aps, including a leaf ap),
+  so the snapshot object itself needs no new GC machinery.
+- The open design question is the Chunked CoW view for large buffers:
+  MPS does not expose a page-protection CoW primitive for Lisp
+  objects; the practical option is a chunk table of immutable strings
+  with a per-chunk generation, updated on write.  That is a design
+  item, not a code item yet.
+
+## 4. Audit -- stage 4 (event loop + channels)
+
+- keyboard.c/process.c already funnel blocking through
+  wait_reading_process_output over select/poll; adding an eventfd (or
+  pipe) wakeup fd to that set is contained.
+- A `channel` Lisp object is a new pseudovector type: it must be
+  registered with MPS (igc.c asserts on struct-layout hashes, so a
+  new type touches igc.c's type table), printed, and marked.  This is
+  the first place where the MPS integration cost of a new primitive
+  becomes visible.
+- emacs-module ABI: the env-per-thread rule is already documented in
+  the module header; an async event handle would be an ABI addition
+  (v2), not a change to v1.
+
+## 5. Audit -- stage 5 (thread fixes and migrations)
+
+- The unwind/rewind hack (thread.c:89-102) is the fragile core; a
+  proper fix means thread-local dynamic bindings, which interacts
+  with stage 2's specpdl ownership.
+- Regex: already largely reentrant -- the fail stack and regstart/
+  regend are locals of re_match_2_internal; the only file-scope
+  mutable is emacs_re_max_failures (a tunable).  This plan item is
+  mostly done upstream.
+- JSON: allocation goes through the normal Lisp allocator; once
+  stage 2 exists it needs no separate work.
+
+## 6. Recommended next increment (smallest complete slice)
+
+The mechanism slice of stage 2, in this order, each with a green
+build before the next:
+
+1. Add `struct emacs_vm_ctx { struct emacs_globals globals; ... }`
+   plus `_Thread_local struct emacs_vm_ctx *current_vm`, initialize it
+   for the main thread before any DEFVAR.
+2. Teach make-docfile to emit `#define Vxxx current_vm->globals.f_Vxxx`
+   and change DEFVAR_* to register per-VM fwd objects.
+3. Prove it with the existing test suite (single VM must behave
+   identically) before any second VM exists.
+4. Only then: a second VM with its own globals/obarray/specpdl and a
+   channel.
+
+Do not start the second VM before step 3 is green -- with exact GC a
+half-migrated global is a crash, not a slowdown.
+
+## 7. Measurement gate (after implementation)
+
+Reuse the existing corpus: the EIPB harness already measures what a
+VM split must not regress (typing latency, GC share).  Any claim of
+parallel speedup needs the P99 < 16 ms idle-latency stress described
+in the plan, run on this branch, with the same percentile discipline.
