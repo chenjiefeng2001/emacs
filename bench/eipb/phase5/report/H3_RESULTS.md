@@ -26,8 +26,10 @@ use of the Treatment arm in this report.
   dee7 (bench/results/eipb_h3_A_control.log)
 - Treatment: 1R2 replacement arm, 2026-12-07 11:10:39-12:43 CST
   (epoch 1796613039), attached-session launch, status CLEAN rc=0,
-  teardown exit-clean
-- Runner log bench/results/eipb_h3_replacement2.log:
+  teardown exit-clean, sha256 ed4d60540772110b49af7fc8b00ac3612e068bbc
+  31e005ca0f8f7626e1921246 (bench/results/eipb_h3_A_treatment.log)
+- Runner log bench/results/eipb_h3_replacement2.log (sha256
+  9472bcea06263a9e66d5a56f72aea91897dfb90355dc8c75846f35434b75dfef):
   git_head 7adc6fed82739dd880288c2462218928f3aceee7, core_sha256
   987f0c28..., pair_sha256 f71a907d... (corrected judge, commit
   3f26657), control_sha256 d88383ef..., loadavg_at_start
