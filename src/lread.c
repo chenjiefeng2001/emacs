@@ -5215,12 +5215,20 @@ defvar_bool (struct Lisp_Fwd const *b_fwd, char const *namestring)
 void
 defvar_lisp (struct Lisp_Fwd const *o_fwd, char const *namestring)
 {
-  eassert (o_fwd->type == Lisp_Fwd_Obj);
+  eassert (o_fwd->type == Lisp_Fwd_Obj
+	   || o_fwd->type == Lisp_Fwd_VM_Obj);
   Lisp_Object sym = intern_c_string (namestring);
   XBARE_SYMBOL (sym)->u.s.declared_special = true;
   XBARE_SYMBOL (sym)->u.s.redirect = SYMBOL_FORWARDED;
   SET_SYMBOL_FWD (XBARE_SYMBOL (sym), o_fwd);
-  staticpro (o_fwd->u.objvar);
+  /* The GC root is a concrete slot address.  For a VM-relative fwd it
+     is the MAIN VM's slot; worker VMs register their own globals block
+     as a root when they are created (WORKER_VM.md section 6).  */
+  if (o_fwd->type == Lisp_Fwd_VM_Obj)
+    staticpro ((Lisp_Object *) ((char *) &main_vm_ctx.globals
+				+ o_fwd->u.vmoffset));
+  else
+    staticpro (o_fwd->u.objvar);
 }
 
 /* Similar but define a variable whose value is the Lisp Object stored

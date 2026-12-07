@@ -565,7 +565,12 @@ enum Lisp_Fwd_Type
     Lisp_Fwd_Bool,		/* Fwd to a C boolean var.  */
     Lisp_Fwd_Obj,		/* Fwd to a C Lisp_Object variable.  */
     Lisp_Fwd_Buffer_Obj,	/* Fwd to a Lisp_Object field of buffers.  */
-    Lisp_Fwd_Kboard_Obj		/* Fwd to a Lisp_Object field of kboards.  */
+    Lisp_Fwd_Kboard_Obj,	/* Fwd to a Lisp_Object field of kboards.  */
+    /* Fwd to a Lisp_Object slot of the CURRENT VM's globals, by
+       offset.  One fwd object serves every VM: the slot is
+       (char *)&current_vm->globals + u.vmoffset.  Added for the
+       worker-VM program (WORKER_VM.md section 6).  */
+    Lisp_Fwd_VM_Obj
   };
 
 /* If you want to define a new Lisp data type, here are some
@@ -3491,6 +3496,7 @@ struct Lisp_Fwd
     intmax_t *intvar;		/* when type == Lisp_Fwd_Int */
     bool *boolvar;		/* when type == Lisp_Fwd_Bool */
     Lisp_Object *objvar;	/* when type == Lisp_Fwd_Obj */
+    ptrdiff_t vmoffset;		/* when type == Lisp_Fwd_VM_Obj */
     struct
     {
       uint16_t offset;
@@ -3879,7 +3885,8 @@ extern void defvar_kboard (struct Lisp_Fwd const *, char const *);
 #define DEFVAR_LISP(lname, vname, doc)				\
   do {								\
     static struct Lisp_Fwd const o_fwd				\
-      = {Lisp_Fwd_Obj, .u.objvar = &main_vm_ctx.globals.f_##vname}; \
+      = {Lisp_Fwd_VM_Obj,					\
+	 .u.vmoffset = offsetof (struct emacs_globals, f_##vname)}; \
     defvar_lisp (&o_fwd, lname);				\
   } while (false)
 #define DEFVAR_BOOL(lname, vname, doc)					\

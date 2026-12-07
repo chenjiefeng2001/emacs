@@ -53,6 +53,11 @@ OBJFWDP (lispfwd a)
 {
   return XFWDTYPE (a) == Lisp_Fwd_Obj;
 }
+static bool
+VM_OBJFWDP (lispfwd a)
+{
+  return XFWDTYPE (a) == Lisp_Fwd_VM_Obj;
+}
 
 static bool *
 XBOOLVAR (lispfwd a)
@@ -77,6 +82,13 @@ XOBJVAR (lispfwd a)
 {
   eassert (OBJFWDP (a));
   return a->u.objvar;
+}
+/* The slot of the CURRENT VM's globals this fwd refers to.  */
+static Lisp_Object *
+XVM_OBJVAR (lispfwd a)
+{
+  eassert (VM_OBJFWDP (a));
+  return (Lisp_Object *) ((char *) &current_vm->globals + a->u.vmoffset);
 }
 
 static void
@@ -1353,6 +1365,9 @@ do_symval_forwarding (lispfwd valcontents)
     case Lisp_Fwd_Obj:
       return *XOBJVAR (valcontents);
 
+    case Lisp_Fwd_VM_Obj:
+      return *XVM_OBJVAR (valcontents);
+
     case Lisp_Fwd_Buffer_Obj:
       return per_buffer_value (current_buffer,
 			       XBUFFER_OFFSET (valcontents));
@@ -1490,6 +1505,11 @@ store_symval_forwarding (lispfwd valcontents, Lisp_Object newval,
 
     case Lisp_Fwd_Bool:
       *XBOOLVAR (valcontents) = !NILP (newval);
+      break;
+
+    case Lisp_Fwd_VM_Obj:
+      /* A global of the current VM; never a buffer default.  */
+      *XVM_OBJVAR (valcontents) = newval;
       break;
 
     case Lisp_Fwd_Obj:

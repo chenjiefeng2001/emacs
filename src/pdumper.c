@@ -2452,8 +2452,13 @@ dump_field_fwd (struct dump_context *ctx, void *out, const void *in_start,
       }
       return;
     case Lisp_Fwd_Obj:
+    case Lisp_Fwd_VM_Obj:
       {
-	const Lisp_Object *objvar =  (*in_field)->u.objvar;
+	const Lisp_Object *objvar
+	  = (XFWDTYPE (*in_field) == Lisp_Fwd_VM_Obj
+	     ? (Lisp_Object *) ((char *) &main_vm_ctx.globals
+				+ (*in_field)->u.vmoffset)
+	     : (*in_field)->u.objvar);
 	if (NILP (Fgethash (dump_off_to_lisp (emacs_offset (objvar)),
 			    ctx->staticpro_table, Qnil)))
 	  dump_emacs_reloc_to_lv (ctx, objvar, *objvar);
