@@ -93,25 +93,41 @@ percentage tuning was measured to have NO effect on the drift.
 
 ### F6 [INFO] try_window_id has many other bail-outs
 
-After F1 is fixed, try_window_id can still give up on
+After the bidi condition, try_window_id can still give up on
 overlay modification (22636), window_end_valid (22667),
-clip_changed (22643), etc.  A follow-up diagnostic (not run
-here): build with GLYPH_DEBUG and read `debug_method_add`
-traces to count which GIVE_UP fires per op in the soak.  That
-would turn "which optimization is actually live" from
-speculation into a counter -- the same discipline as the
-profiler, applied to redisplay methods.
+clip_changed (22643), etc.  A GLYPH_DEBUG build would count
+which GIVE_UP fires per op, but that needs
+--enable-checking=glyphs and a full rebuild of a build tree, so
+a cheaper discriminator was run instead:
+
+Fast path live?  Insert at EOB reuses the most rows if
+try_window_id runs; a mid-window insert reuses fewer.  If the
+fast path were enabled by the bidi variable, the EOB/mid cost
+ratio should DROP when it is set.  Measured (50 ops per cell,
+fresh 50-line tty window, medians of 20 rounds):
+
+| bidi setting | mid ms/op | EOB ms/op | EOB/mid |
+|---|---:|---:|---:|
+| default | ~0.89 | ~0.78 | 0.88 |
+| left-to-right | ~0.86 | ~0.76 | 0.88 |
+
+The ratio is identical: re-enabling the bidi condition does NOT
+turn the fast path into a measurable win here -- either another
+bail-out still fires (e.g. window_end_valid) or its savings are
+negligible at this scale.  Conclusion: the static finding F1 is
+recorded as a code fact, the timing is NOT confirmed, and no
+further timing arms are justified on it.
 
 ## 2. Prioritized plan
 
 1. F1 timing is NOT confirmed (two runs disagree, both within
-   noise) -- do not recommend the variable change on this
-   evidence.
-2. Run the GLYPH_DEBUG GIVE_UP counter diagnostic (F6) to see
-   whether try_window_id and optimization 1 are even reached
-   in the typing case, and where they give up.  Only a
-   diagnostic that shows a fast path reachable-but-bailed
-   justifies further timing arms.
+   noise; the EOB/mid discriminator shows no change) -- do not
+   recommend the variable change on this evidence.  F6
+   diagnostic: DONE by the discriminator; no fast-path win to
+   chase here.
+2. Only if redisplay work resumes: the GLYPH_DEBUG GIVE_UP
+   counter (needs --enable-checking=glyphs + rebuild) is the
+   next instrument that could name the remaining bail-out.
 3. Re-check F2 with the same testbed if font-lock work is ever
    resumed.
 4. No GC tuning (F5, measured dead end).
