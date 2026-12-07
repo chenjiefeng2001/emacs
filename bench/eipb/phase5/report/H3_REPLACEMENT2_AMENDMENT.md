@@ -46,3 +46,17 @@ after the 1R VM reboot: QUIET_ENOUGH, host_busy worst
 0.0058 (first sample, VM-boot transient), mean 0.0015,
 spread 0.0053, load1 0.33 -> 0.03.  Advisory only; the
 3.3 gates judge the arm itself.
+
+## Launched (pair 1R2)
+
+2026-12-07 11:10:39 CST (epoch 1796613039), foreground
+attached wsl client running eipb_h3_replacement.sh with
+EIPB_H3R_LOG=bench/results/eipb_h3_replacement2.log.
+Recorded: git_head 7adc6fed..., pair_sha256 f71a907d...
+(corrected judge), control_sha256 d88383ef... (sealed
+pair-1 control).  ETA ~13:12 CST including judging.
+The attached session is held by a background shell
+process for the whole arm; a third VM/server death
+aborts H3 finally (above).  On completion:
+`python3 bench/eipb/phase5/eipb_h3_finish.py
+--runner-log bench/results/eipb_h3_replacement2.log`.
