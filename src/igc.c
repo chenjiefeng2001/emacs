@@ -4040,6 +4040,17 @@ igc_grow_rdstack (struct read_stack *rs)
   rs->stack = new_stack;
 }
 
+/* Register a VM's globals block as an ambiguous GC root.  A worker
+   VM's struct emacs_globals mixes Lisp_Objects with plain integers and
+   booleans, so ambiguous scanning is the correct (conservative) rank;
+   the main VM's slots are staticpro'd individually instead.  */
+void
+igc_register_globals_root (struct emacs_globals *globals, const char *label)
+{
+  root_create_ambig (global_igc, globals,
+		     (char *) globals + sizeof *globals, label);
+}
+
 Lisp_Object *
 igc_xalloc_lisp (size_t n, const char *label)
 {

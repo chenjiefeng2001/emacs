@@ -963,7 +963,11 @@ struct emacs_vm_ctx
 };
 
 extern struct emacs_vm_ctx main_vm_ctx;
-extern struct emacs_vm_ctx *current_vm;
+/* The VM of the calling OS thread.  _Thread_local (C11) so a worker can
+   run without a data race on the pointer itself; the switch code sets
+   it to the VM that owns the specpdl being (un)bound.  MSVC needs
+   /std:c11 or __declspec(thread); MinGW, clang and gcc accept this.  */
+extern _Thread_local struct emacs_vm_ctx *current_vm;
 
 /* Header of vector-like objects.  This documents the layout constraints on
    vectors and pseudovectors (objects of PVEC_xxx subtype).  It also prevents

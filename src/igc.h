@@ -37,6 +37,9 @@ void igc_on_pdump_loaded (void *dump_base,
 			  void *cold_user_data_start,
 			  void *heap_end);
 void igc_on_face_cache_change (void *face_cache);
+struct emacs_globals;
+void igc_register_globals_root (struct emacs_globals *globals,
+			       const char *label);
 
 void igc_process_messages (void);
 Lisp_Object igc_make_cons (Lisp_Object car, Lisp_Object cdr);

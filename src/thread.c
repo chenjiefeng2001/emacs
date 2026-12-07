@@ -86,6 +86,64 @@ release_global_lock (void)
   sys_mutex_unlock (&global_lock);
 }
 
+/* ---- VM registry (worker-VM stage 2 demo) ----------------------
+   Which VM each Emacs thread runs in.  Plain threads share the main
+   VM; a thread created with an isolated VM gets its own globals block
+   (a copy at creation, registered as an MPS root).  Accessed under
+   the global lock, except in run_thread at thread start where the
+   entry was written before the OS thread was created.  Entries are
+   never removed (the aborted/ended thread's VM stays rooted): a
+   documented leak of the demo, not a correctness issue.  */
+
+#define VM_SLOTS 64
+static struct
+{
+  struct thread_state *ts;
+  struct emacs_vm_ctx *vm;
+} vm_slots[VM_SLOTS];
+
+static struct emacs_vm_ctx *
+vm_for_thread (struct thread_state *ts)
+{
+  for (int i = 0; i < VM_SLOTS; i++)
+    if (vm_slots[i].ts == ts && vm_slots[i].vm)
+      return vm_slots[i].vm;
+  return &main_vm_ctx;
+}
+
+static void
+vm_set_thread (struct thread_state *ts, struct emacs_vm_ctx *vm)
+{
+  for (int i = 0; i < VM_SLOTS; i++)
+    if (vm_slots[i].ts == ts)
+      {
+	vm_slots[i].vm = vm;
+	return;
+      }
+  for (int i = 0; i < VM_SLOTS; i++)
+    if (!vm_slots[i].ts)
+      {
+	vm_slots[i].ts = ts;
+	vm_slots[i].vm = vm;
+	return;
+      }
+  emacs_abort ();		/* registry exhausted */
+}
+
+static struct emacs_vm_ctx *
+vm_create_isolated (void)
+{
+  struct emacs_vm_ctx *vm = xzalloc (sizeof *vm);
+  /* Start from the creating VM's values.  The copy shares the objects
+     they point to; the obarray itself stays shared, so isolation is of
+     the globals slots, not of the symbol table (WORKER_VM.md).  */
+  vm->globals = current_vm->globals;
+#ifdef HAVE_MPS
+  igc_register_globals_root (&vm->globals, "worker-vm-globals");
+#endif
+  return vm;
+}
+
 static void
 rebind_for_thread_switch (void)
 {
@@ -126,7 +184,15 @@ post_acquire_global_lock (struct thread_state *self)
 	 exited.  In this case, there is no reason to unbind, and
 	 trying will crash.  */
       if (prev_thread != NULL)
-	unbind_for_thread_switch (prev_thread);
+	{
+	  /* The unwind actions run while the OUTGOING thread's specpdl
+	     is being torn down; they write global variables back
+	     through current_vm, so the outgoing VM must be current
+	     here, not the incoming one.  */
+	  current_vm = vm_for_thread (prev_thread);
+	  unbind_for_thread_switch (prev_thread);
+	}
+      current_vm = vm_for_thread (self);
       rebind_for_thread_switch ();
 
        /* Set the new thread's current buffer.  This needs to be done
@@ -177,6 +243,7 @@ maybe_reacquire_global_lock (void)
      deliver_process_signal, so reflect that in our thread-tracking
      variables.  */
   current_thread = &main_thread.s;
+  current_vm = vm_for_thread (current_thread);
 
   if (current_thread->not_holding_lock)
     {
@@ -818,6 +885,11 @@ run_thread (void *state)
   if (self->thread_name)
     sys_thread_set_name (self->thread_name);
 
+  /* Enter this thread's VM before touching any global variable.  The
+     registry entry was written before this OS thread was created, so
+     the read needs no lock.  */
+  current_vm = vm_for_thread (self);
+
   acquire_global_lock (self);
 
   /* Put a dummy catcher at top-level so that handlerlist is never NULL.
@@ -915,7 +987,7 @@ finalize_one_thread (struct thread_state *state)
   free_bc_thread (state->bc);
 }
 
-DEFUN ("make-thread", Fmake_thread, Smake_thread, 1, 3, 0,
+DEFUN ("make-thread", Fmake_thread, Smake_thread, 1, 4, 0,
        doc: /* Start a new thread and run FUNCTION in it.
 When the function exits, the thread dies.
 If NAME is given, it must be a string; it names the new thread.
@@ -925,8 +997,15 @@ buffer.  If the value is t, that buffer can't be killed.  Any other
 value, including nil (the default), means that if its buffer is killed,
 the thread is switched to another buffer and receives an error signal
 `thread-buffer-killed'.  But if the value is symbol `silently', no error
-will be signaled.  */)
-  (Lisp_Object function, Lisp_Object name, Lisp_Object buffer_disposition)
+will be signaled.
+
+If ISOLATED is non-nil, the thread runs in its own VM context: it gets
+a private copy of the global variable slots, so `setq' of a global
+variable inside the thread does not change the value seen by other
+threads.  Symbols (the obarray) are still shared.  This is an
+experimental worker-VM facility; see WORKER_VM.md.  */)
+  (Lisp_Object function, Lisp_Object name, Lisp_Object buffer_disposition,
+   Lisp_Object isolated)
 {
   /* Can't start a thread in temacs.  */
   if (!initialized)
@@ -958,6 +1037,11 @@ will be signaled.  */)
   init_bc_thread (new_thread->bc);
   sys_cond_init (new_thread->thread_condvar);
 
+  /* Give the thread its own VM context if requested, before the OS
+     thread exists (run_thread reads the registry entry lock-free).  */
+  if (!NILP (isolated))
+    vm_set_thread (new_thread, vm_create_isolated ());
+
   /* We'll need locking here eventually.  */
   new_thread->next_thread = all_threads;
   all_threads = new_thread;
@@ -985,6 +1069,13 @@ will be signaled.  */)
   Lisp_Object result;
   XSETTHREAD (result, new_thread);
   return result;
+}
+
+DEFUN ("vm-main-p", Fvm_main_p, Svm_main_p, 0, 0, 0,
+       doc: /* Debug helper: non-nil if the current VM is the main VM.  */)
+  (void)
+{
+  return current_vm == &main_vm_ctx ? Qt : Qnil;
 }
 
 DEFUN ("current-thread", Fcurrent_thread, Scurrent_thread, 0, 0, 0,
@@ -1312,6 +1403,7 @@ syms_of_threads (void)
     {
       defsubr (&Sthread_yield);
       defsubr (&Smake_thread);
+      defsubr (&Svm_main_p);
       defsubr (&Scurrent_thread);
       defsubr (&Sthread_name);
       defsubr (&Sthread_signal);

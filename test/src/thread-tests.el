@@ -489,4 +489,43 @@
         (should (eq threads-test--var 'local2)))
       (should (eq threads-test--var 'global)))))
 
+;; Worker-VM demo (WORKER_VM.md): an isolated thread has private global
+;; slots for C-defined variables, while an ordinary thread shares them.
+;; print-length is a DEFVAR_LISP global, so it goes through the
+;; Lisp_Fwd_VM_Obj indirection.
+(ert-deftest threads-test-isolated-vm-globals ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  ;; NOT let-bound: a let binding on a forwarded variable is re-applied
+  ;; by the thread switch on resume and would mask the worker's write.
+  (let ((saved print-length))
+    (unwind-protect
+        (progn
+          ;; ordinary thread shares
+          (setq print-length nil)
+          (thread-join (make-thread (lambda () (setq print-length 7))))
+          (should (equal print-length 7))
+          ;; isolated thread has its own copy
+          (setq print-length nil)
+          (let ((inside
+                 (thread-join
+                  (make-thread (lambda ()
+                                 (setq print-length 5)
+                                 (garbage-collect)
+                                 print-length)
+                               nil nil t))))
+            (should (equal inside 5))
+            (should (equal print-length nil)))
+          ;; several isolated threads, each private
+          (let ((ts (mapcar (lambda (i)
+                              (make-thread (lambda ()
+                                             (setq print-length i)
+                                             (garbage-collect)
+                                             print-length)
+                                           nil nil t))
+                            '(10 11 12 13))))
+            (should (equal (mapcar #'thread-join ts) '(10 11 12 13)))
+            (should (equal print-length nil))))
+      (setq print-length saved))))
+
 ;;; thread-tests.el ends here

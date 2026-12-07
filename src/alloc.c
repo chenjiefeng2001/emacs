@@ -286,7 +286,7 @@ voidfuncptr __MALLOC_HOOK_VOLATILE __malloc_initialize_hook EXTERNALLY_VISIBLE
    goes through.  With one VM they are never changed.  See WORKER_VM.md
    stage 2 and audit note A1.  */
 struct emacs_vm_ctx main_vm_ctx;
-struct emacs_vm_ctx *current_vm = &main_vm_ctx;
+_Thread_local struct emacs_vm_ctx *current_vm = &main_vm_ctx;
 
 /* maybe_gc collects garbage if this goes negative.  */
 
