@@ -2,17 +2,21 @@
 # Contract: ./H3_PREREGISTRATION.md (frozen 2026-09-17, v1.1).
 # Pair 1 aborted by VM death; pair 1R = sealed control +
 # replacement treatment (./H3_REPLACEMENT_AMENDMENT.md).
-# PARTIAL PREFILL 2026-12-07: sealed-control values filled from
-# the completed arm; every treatment-dependent cell and the
-# verdict remain PENDING until the replacement arm finishes.
+# PARTIAL PREFILL 2026-12-07 (updated after 1R abort): sealed-
+# control values filled from the completed arm; treatment-
+# dependent cells remain PENDING -- both treatment attempts
+# died with the VM (./H3_ABORTED_PAIR1.md, ./H3_ABORTED_PAIR1R.md).
 # Fill completion via: python3 ../eipb_h3_finish.py
 #   --runner-log bench/results/eipb_h3_replacement.log
 # Raw logs are never edited.
 
 ## 0. Verdict
 
-PENDING -- replacement treatment arm in flight (launched
-2026-12-07 10:27:58 CST, ETA ~12:30 CST).
+ABORTED -- pair 1R replacement arm died with the WSL VM
+mid-win11 on 2026-12-07 (report/H3_ABORTED_PAIR1R.md).
+Per the 1R amendment stop rule the experiment now stands
+UNRESOLVED-infrastructure unless the owner authorizes a
+further replacement.  No section-5 decision exists.
 Verdict vocabulary is the contract's: SUPPORTED / DISCONFIRMED /
 UNRESOLVED, decided by eipb_h3_analyze.py under section 5.
 
@@ -51,9 +55,10 @@ Control arm (complete):
   FATAL absent
 - meta ops 54607 == ops_recorded 54607, ops_consistency 1.0
 
-Treatment arm: PENDING (arm in flight; win01 so far:
-undo_len 0/NIL, measure 0.1633 ms, type-c p50 4.3290 ms --
-observation only, not an integrity or decision input).
+Treatment arm (1R attempt, aborted): 10 windows closed,
+died mid-win11; win01 undo_len 0/NIL, measure 0.1633 ms,
+type-c p50 4.3290 ms -- observations only, not decision
+inputs.  Full aborted log archived (sha256 9beab932...).
 
 ## 3. Rule 1 -- mechanism (undo_len, w1 -> w40)
 
