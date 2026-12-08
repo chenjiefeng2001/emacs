@@ -981,6 +981,11 @@ extern _Thread_local struct emacs_vm_ctx *current_vm;
    call at a safe allocation point (data.c).  */
 extern void vm_symbol_set_override (Lisp_Object symbol, Lisp_Object value);
 
+/* Note that a thread switch skipped the specpdl swap for a binding
+   that lives in this VM's own override table (debug counter, exposed
+   as `worker-vm-switch-skips'; stage 5).  */
+extern void vm_note_switch_skip (void);
+
 /* Header of vector-like objects.  This documents the layout constraints on
    vectors and pseudovectors (objects of PVEC_xxx subtype).  It also prevents
    compilers from being fooled by Emacs's type punning: XSETPSEUDOVECTOR
@@ -2404,9 +2409,14 @@ typedef jmp_buf sys_jmp_buf;
    symbol_overrides.  The main VM never does, so the common path is one
    TLS load and a pointer compare.  These helpers never allocate:
    overrides are created only at safe points (data.c
-   vm_symbol_set_override).  */
-INLINE Lisp_Object
-vm_symbol_override (struct Lisp_Symbol *sym)
+   vm_symbol_set_override).
+
+   vm_symbol_override returns true and stores the value in *VALUE when
+   this VM has an override for SYM.  A separate boolean is needed
+   because Qunbound is a legitimate value (a worker can make a symbol
+   void), so it cannot double as the "absent" marker.  */
+INLINE bool
+vm_symbol_override (struct Lisp_Symbol *sym, Lisp_Object *value)
 {
   Lisp_Object key = make_lisp_symbol (sym);
   for (Lisp_Object tail = current_vm->symbol_overrides;
@@ -2414,9 +2424,12 @@ vm_symbol_override (struct Lisp_Symbol *sym)
     {
       Lisp_Object entry = XCAR (tail);
       if (EQ (XCAR (entry), key))
-	return XCDR (entry);
+	{
+	  *value = XCDR (entry);
+	  return true;
+	}
     }
-  return Qunbound;
+  return false;
 }
 
 INLINE Lisp_Object
@@ -2425,8 +2438,8 @@ SYMBOL_VAL (struct Lisp_Symbol *sym)
   eassert (sym->u.s.redirect == SYMBOL_PLAINVAL);
   if (current_vm != &main_vm_ctx)
     {
-      Lisp_Object v = vm_symbol_override (sym);
-      if (!EQ (v, Qunbound))
+      Lisp_Object v;
+      if (vm_symbol_override (sym, &v))
 	return v;
     }
   return sym->u.s.val.value;

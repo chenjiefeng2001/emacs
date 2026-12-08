@@ -3660,7 +3660,13 @@ do_specbind (struct Lisp_Symbol *sym, union specbinding *bind,
   switch (sym->u.s.redirect)
     {
     case SYMBOL_PLAINVAL:
-      if (!sym->u.s.trapped_write)
+      /* The fast path writes the shared symbol cell, which is correct
+	 only for the main VM.  An isolated VM must go through
+	 set_internal, which materialises the binding in the VM's own
+	 override table (allocating at this safe point); otherwise a
+	 worker's `let' would leak into every other VM's view and the
+	 thread-switch hack would have to hide it (stage 5).  */
+      if (!sym->u.s.trapped_write && current_vm == &main_vm_ctx)
 	SET_SYMBOL_VAL (sym, value);
       else
         set_internal (specpdl_symbol (bind), value, Qnil, bindflag);
@@ -4259,6 +4265,23 @@ specpdl_unrewind (union specbinding *pdl, int distance, bool vars_only)
 	    if (SYMBOLP (sym)
 		&& XSYMBOL (sym)->u.s.redirect == SYMBOL_PLAINVAL)
 	      {
+		/* Worker-VM stage 5: when this thread runs in an isolated
+		   VM and the binding was materialised in that VM's own
+		   override table, no other VM can observe it, so a thread
+		   switch has nothing to hide or restore.  Skipping the
+		   swap is safe because the override (and the binding's
+		   recorded old value) live as long as the VM.  Only the
+		   thread-switch callers pass VARS_ONLY; `backtrace-eval'
+		   passes false and still swaps, since it genuinely
+		   needs to unwind the current VM's bindings.  */
+		Lisp_Object ignored;
+		if (vars_only
+		    && current_vm != &main_vm_ctx
+		    && vm_symbol_override (XSYMBOL (sym), &ignored))
+		  {
+		    vm_note_switch_skip ();
+		    break;
+		  }
 		Lisp_Object old_value = specpdl_old_value (tmp);
 		set_specpdl_old_value (tmp, SYMBOL_VAL (XSYMBOL (sym)));
 		SET_SYMBOL_VAL (XSYMBOL (sym), old_value);

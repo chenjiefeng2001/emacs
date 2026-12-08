@@ -42,6 +42,13 @@
 (declare-function thread-yield "thread.c" ())
 (declare-function thread-set-buffer-disposition "thread.c" (thread value))
 (declare-function thread-buffer-disposition "thread.c" (thread))
+(declare-function vm-main-p "thread.c" ())
+(declare-function worker-vm-switch-skips "thread.c" ())
+(declare-function make-channel "thread.c" ())
+(declare-function channel-send "thread.c" (channel value))
+(declare-function channel-receive "thread.c" (channel))
+(declare-function channel-pending-p "thread.c" (channel))
+(declare-function channelp "thread.c" (object))
 (defvar main-thread)
 
 (ert-deftest threads-is-one ()
@@ -603,6 +610,72 @@
                                      threads-test--plain))
                                  nil nil t))
                    10))
+          (should (equal threads-test--plain 1)))
+      (setq threads-test--plain saved))))
+
+;; Stage 5: an isolated VM's dynamic binding survives a real thread
+;; switch without the unbind/rebind swap, while the main VM keeps its
+;; own value in the shared symbol cell.  The debug counter proves the
+;; skip path actually ran.
+(ert-deftest threads-test-isolated-vm-let-across-switch ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'worker-vm-switch-skips))
+  (let ((saved threads-test--plain)
+        (before (worker-vm-switch-skips))
+        ;; Two one-way channels: a single channel would race, because a
+        ;; worker that runs before the main thread receives could
+        ;; consume its own "ready" message (the queue is FIFO and
+        ;; shared).
+        (ready (make-channel))
+        (go (make-channel)))
+    (unwind-protect
+        (progn
+          (setq threads-test--plain 1)
+          (let ((worker
+                 (make-thread
+                  (lambda ()
+                    (let ((threads-test--plain 10))
+                      (channel-send ready 'ready)
+                      ;; Blocking receive releases the global lock: a
+                      ;; genuine switch happens while the let is live.
+                      (channel-receive go)
+                      (garbage-collect)
+                      threads-test--plain))
+                  nil nil t)))
+            (should (eq (channel-receive ready) 'ready))
+            ;; The main VM writes its own (shared) cell while the worker
+            ;; is suspended inside the let.
+            (setq threads-test--plain 99)
+            (channel-send go 'go)
+            (should (equal (thread-join worker) 10)))
+          ;; Main's value was not clobbered by the worker's binding.
+          (should (equal threads-test--plain 99))
+          ;; And the skip path ran at least once.
+          (should (> (worker-vm-switch-skips) before)))
+      (setq threads-test--plain saved))))
+
+;; A worker making a plain symbol void must shadow the shared cell for
+;; itself only.  This exercises the "Qunbound is a real value" case of
+;; the override lookup (the sentinel is a separate boolean).
+(ert-deftest threads-test-isolated-vm-makunbound ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (let ((saved threads-test--plain))
+    (unwind-protect
+        (progn
+          (setq threads-test--plain 1)
+          (should (equal
+                   (thread-join
+                    (make-thread (lambda ()
+                                   (makunbound 'threads-test--plain)
+                                   (list (boundp 'threads-test--plain)
+                                         (progn (garbage-collect)
+                                                (boundp 'threads-test--plain))))
+                                 nil nil t))
+                   '(nil nil)))
+          ;; the worker's void-ness never reached the shared cell
+          (should (boundp 'threads-test--plain))
           (should (equal threads-test--plain 1)))
       (setq threads-test--plain saved))))
 

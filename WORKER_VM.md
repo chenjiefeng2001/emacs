@@ -136,6 +136,40 @@ main VM carries one TLS compare per symbol access.  Next: chunked CoW
 snapshots (stage 3 second form) and the event-loop wakeup (needs a
 genuinely interactive test setup).
 
+Update (2026-12-08, stage 5): the claim above that `let` goes through
+the override table was NOT yet true.  `do_specbind` has a fast path
+that writes the shared symbol cell directly with `SET_SYMBOL_VAL`, and
+`SET_SYMBOL_VAL` only diverts to an override that already exists.  A
+worker's `let` on a never-overridden symbol therefore still leaked into
+the shared cell; the thread-switch hack happened to hide it from other
+threads, so the earlier `let` ERT passed for the wrong reason.
+
+Two fixes landed together:
+
+- `do_specbind` (eval.c) now takes the shared-cell fast path only in
+  the main VM.  An isolated VM routes plainval binds/unbinds through
+  `set_internal`, which materialises the binding in the VM's own
+  override table at this safe point.
+- `vm_symbol_override` (lisp.h) now returns a boolean and an out
+  value instead of using `Qunbound` as the "absent" marker.  `Qunbound`
+  is a legitimate value: a worker can `makunbound' a symbol, and the
+  old sentinel made such a worker fall back to the main VM's value.
+
+With the override really present, `specpdl_unrewind` can now skip the
+thread-switch swap for a VM-local plainval binding: no other VM reads
+that table, and the override (plus the recorded old value) lives as
+long as the VM.  `backtrace-eval` still swaps (it passes
+vars_only=false and must unwind the current VM's bindings).  The
+skip is counted by `worker-vm-switch-skips` (a debug helper like
+`vm-main-p`) so the stage-5 ERT proves the branch ran.
+
+Verified (MPS + threads): thread-tests 44/44 (new: let across a real
+thread switch with main changing its own value, and worker makunbound
+shadowing), alloc 4/4, buffer 413 (412+1 skip), undo 19/19, eval
+27/27, lread 55/55.  Remaining stage-5 work: buffer-local/forwarded
+bindings still live in shared state and still use the swap; removing
+that needs buffer isolation, which is stage 3's chunked snapshot.
+
 Update (2026-12-08): VM lifetime cleanup landed (1e339c9) and so did
 the channel core (19750b2); the isolation ERT case also covers Int/Bool
 (de18361).  Stage 3's first form is in as well (c78fb35):

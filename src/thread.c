@@ -148,7 +148,9 @@ vm_remove_thread (struct thread_state *ts)
 	       thread still points here until the thread exits.  */
 	    current_vm = &main_vm_ctx;
 #ifdef HAVE_MPS
-	    igc_destroy_root_with_start (&vm->globals);
+	    /* The root was registered with START = VM (the whole
+	       context, including the override table).  */
+	    igc_destroy_root_with_start (vm);
 #endif
 	    xfree (vm);
 	  }
@@ -1218,6 +1220,26 @@ DEFUN ("vm-main-p", Fvm_main_p, Svm_main_p, 0, 0, 0,
   return current_vm == &main_vm_ctx ? Qt : Qnil;
 }
 
+/* Debug counter for stage 5: specpdl entries skipped at a thread
+   switch because the binding already lives in this VM's own override
+   table.  Monotonic and never reset.  */
+static uint64_t vm_switch_skips;
+
+void
+vm_note_switch_skip (void)
+{
+  vm_switch_skips++;
+}
+
+DEFUN ("worker-vm-switch-skips", Fworker_vm_switch_skips,
+       Sworker_vm_switch_skips, 0, 0, 0,
+       doc: /* Debug helper: count of thread-switch bindings skipped as
+already VM-local (worker-VM stage 5).  */)
+  (void)
+{
+  return make_fixnum (vm_switch_skips);
+}
+
 DEFUN ("current-thread", Fcurrent_thread, Scurrent_thread, 0, 0, 0,
        doc: /* Return the current thread.  */)
   (void)
@@ -1544,6 +1566,7 @@ syms_of_threads (void)
       defsubr (&Sthread_yield);
       defsubr (&Smake_thread);
       defsubr (&Svm_main_p);
+      defsubr (&Sworker_vm_switch_skips);
       defsubr (&Scurrent_thread);
       defsubr (&Sthread_name);
       defsubr (&Sthread_signal);
