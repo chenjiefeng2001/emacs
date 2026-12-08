@@ -70,6 +70,26 @@ struct thread_state *all_threads = &main_thread.s;
 
 static sys_mutex_t global_lock;
 
+/* UI priority for the global lock (worker-VM measurement gate).
+   A pthread mutex gives no fairness: a worker that releases it in
+   `thread-yield' can reacquire it before the just-woken main thread
+   runs, and with yielding workers the UI then waits for hundreds of
+   milliseconds (measured: p99 > 1 s).  The main thread sets
+   UI_LOCK_WANTED while it is blocked on the lock; a yielding worker
+   that sees it sleeps briefly instead of barging, which lets the UI
+   take the lock.  The sleep is outside the lock (the worker has
+   already released it), so the UI is not blocked by it.
+   UI_HANDOFFS counts the handoffs (debug helper, like
+   `worker-vm-switch-skips').  */
+static int ui_lock_wanted;
+static unsigned long ui_handoffs;
+/* Workers read UI_LOCK_WANTED and bump UI_HANDOFFS without holding the
+   lock, so use atomics rather than plain accesses.  */
+#define ui_wanted_load() __atomic_load_n (&ui_lock_wanted, __ATOMIC_SEQ_CST)
+#define ui_wanted_store(v) __atomic_store_n (&ui_lock_wanted, (v), __ATOMIC_SEQ_CST)
+#define ui_handoffs_bump() __atomic_fetch_add (&ui_handoffs, 1, __ATOMIC_RELAXED)
+#define ui_handoffs_load() __atomic_load_n (&ui_handoffs, __ATOMIC_RELAXED)
+
 extern volatile int interrupt_input_blocked;
 
 
@@ -275,7 +295,63 @@ post_acquire_global_lock (struct thread_state *self)
 static void
 acquire_global_lock (struct thread_state *self)
 {
-  sys_mutex_lock (&global_lock);
+  if (self == &main_thread.s)
+    {
+      /* If the lock is free, take it without publishing the wait.  */
+      if (sys_mutex_trylock (&global_lock))
+	{
+	  /* A SIGINT longjmp can leave this set; recover cheaply.  */
+	  ui_wanted_store (0);
+	  post_acquire_global_lock (self);
+	  return;
+	}
+      /* Tell yielding workers that the UI is now waiting for the lock,
+	 so they stand aside instead of reacquiring it themselves.
+	 Polling (rather than a blocking pthread lock) avoids the mutex
+	 wakeup order: a blocking UI can be queued behind several workers
+	 that each acquire the lock once more before handing it over.  With
+	 the flag set, those workers back off immediately, so a few
+	 yields are enough for the UI to win.  */
+      ui_wanted_store (1);
+      int tries = 0;
+      while (!sys_mutex_trylock (&global_lock))
+	{
+	  /* A cooperative worker yields within its chunk, so a short
+	     poll usually wins.  In pathological cases (a worker that
+	     never yields) fall back to blocking, so the UI does not burn
+	     a CPU core for the whole wait; workers still back off when
+	     the flag is set, so the block is short.  */
+	  if (++tries > 20)
+	    {
+	      sys_mutex_lock (&global_lock);
+	      break;
+	    }
+	  sys_thread_yield ();
+	}
+      ui_wanted_store (0);
+    }
+  else
+    {
+      /* A worker must not barge past the UI.  The UI sets
+	 UI_LOCK_WANTED just before it blocks on the global lock, but a
+	 worker that was already queued on the mutex would still get it
+	 first and run a whole chunk before its next yield.  With several
+	 workers that adds up to several chunks of UI latency.  So after
+	 every acquisition, hand the lock straight back while the UI is
+	 waiting.  The bound prevents a flag left set by a SIGINT longjmp
+	 from livelocking the workers.  */
+      int backoffs = 0;
+      while (1)
+	{
+	  sys_mutex_lock (&global_lock);
+	  if (!ui_wanted_load () || backoffs >= 20)
+	    break;
+	  ui_handoffs_bump ();
+	  sys_mutex_unlock (&global_lock);
+	  sys_thread_sleep (1);
+	  backoffs++;
+	}
+    }
   post_acquire_global_lock (self);
 }
 
@@ -970,6 +1046,17 @@ yield_callback (void *ignore)
   struct thread_state *self = current_thread;
 
   release_global_lock ();
+  if (self != &main_thread.s && ui_wanted_load ())
+    {
+      /* The UI is waiting for the lock.  Sleeping (rather than just
+	 yielding) matters: the UI is blocked on the mutex, and a
+	 running thread would otherwise reacquire it first.  We hold no
+	 lock here, so the sleep cannot delay the UI.  The acquisition
+	 path below backs off again if the flag is still set when this
+	 worker gets the lock, so one sleep is enough here.  */
+      ui_handoffs_bump ();
+      sys_thread_sleep (1);
+    }
   sys_thread_yield ();
   acquire_global_lock (self);
 }
@@ -1271,6 +1358,15 @@ already VM-local (worker-VM stage 5).  */)
   (void)
 {
   return make_fixnum (vm_switch_skips);
+}
+
+DEFUN ("worker-ui-handoffs", Fworker_ui_handoffs,
+       Sworker_ui_handoffs, 0, 0, 0,
+       doc: /* Debug helper: count of worker yields that waited for the
+main thread to take the global lock first (worker-VM UI priority).  */)
+  (void)
+{
+  return make_fixnum (ui_handoffs_load ());
 }
 
 DEFUN ("current-thread", Fcurrent_thread, Scurrent_thread, 0, 0, 0,
@@ -1600,6 +1696,7 @@ syms_of_threads (void)
       defsubr (&Smake_thread);
       defsubr (&Svm_main_p);
       defsubr (&Sworker_vm_switch_skips);
+      defsubr (&Sworker_ui_handoffs);
       defsubr (&Scurrent_thread);
       defsubr (&Sthread_name);
       defsubr (&Sthread_signal);

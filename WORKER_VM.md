@@ -314,7 +314,126 @@ Deliberately left open (verified as limitations, not silently shipped):
 
 ## 8. Measurement gate (after implementation)
 
-Reuse the existing corpus: the EIPB harness already measures what a
-VM split must not regress (typing latency, GC share).  Any claim of
-parallel speedup needs the P99 < 16 ms idle-latency stress described
-in the plan, run on this branch, with the same percentile discipline.
+Result: the gate is met on 6 of 7 runs (P99 < 16 ms), median P99
+11.2 ms; one run measured 16.08 ms.  The no-worker control on this
+host is itself not flat (P99 1.3-14.0 ms), and a non-yielding worker
+still starves the UI completely (`starved=1`).  The numbers below are
+the actual measurements, including the miss.
+
+### 8.1 What is measured
+
+The metric is **timer due-time lateness**, not `sleep-for` overshoot:
+
+- The main (UI) thread idle-waits in `accept-process-output`, which
+  calls `wait_reading_process_output` and releases the global lock
+  for one select timeout.
+- A repeating timer is due every 50 ms at fixed absolute times.  Its
+  callback records `now - due` in milliseconds.  A late timer means
+  the UI actor could not run its scheduled Lisp when the work came
+  due (normally because it was waiting for the global lock, or because
+  the host did not schedule it).
+- Nearest-rank P99; the gate is P99 < 16 ms (one 60 Hz frame).
+
+`sleep-for` was rejected as the metric.  `Fsleep_for` loops whenever a
+positive remainder is left, so an early wake costs a second full
+select timeout (one extra WSL jiffy); measured overshoot changed by
+~10 ms with the working directory alone.  That artifact is not
+UI latency and would have hidden/faked the gate.
+
+The period is 50 ms, not 10 ms.  In this WSL2 guest, `pselect`
+timeouts are quantized to ~10 ms jiffies; at 10-20 ms periods the
+next timeout can round up into a second jiffy and the lateness
+self-sustains at ~10-20 ms even with zero workers.  At 50 ms the
+no-worker floor is low enough to see the worker effect.
+
+Harness: `bench/worker_vm/latency_core.el`, runner
+`bench/worker_vm/latency_run.sh` (a real pty via `script`).  Workers
+run in isolated VMs (`make-thread ... ISOLATED`), burn CPU in 2 ms
+slices, and call `thread-yield` between slices.  `none` is the
+control; `hog` never yields.
+
+### 8.2 Environment
+
+- WSL2, Linux 5.15.153.1-microsoft-standard-WSL2, x86_64
+- 12th Gen Intel i7-12700H, `nproc` 20, load average < 1 during runs
+- Emacs 32.0.50 built with MPS from `feature/igc3` (289e2bb) plus the
+  worker-VM commits on `feature/worker-vm`
+- One Emacs under a pty per mode; 4 workers, 2 ms chunk, 10 s, timer
+  period 50 ms
+- Logs: `bench/results/wvm_gate_final_r{1..7}.log`; the earlier
+  diagnostic matrix is `bench/results/wvm_final_matrix.log`
+
+### 8.3 Results (P99, ms)
+
+| run | none | coop (isolated) | coop over 16 | coop max | coop handoffs |
+|-----|------|-----------------|--------------|----------|---------------|
+| 1 | 6.84 | 13.68 | 1 | 17.54 | 1538 |
+| 2 | 8.15 | **16.08** | 3 | 20.49 | 1681 |
+| 3 | 10.99 | 9.46 | 0 | 13.79 | 1709 |
+| 4 | 1.34 | 9.52 | 0 | 15.37 | 1925 |
+| 5 | 4.88 | 11.00 | 0 | 12.08 | 1738 |
+| 6 | 3.24 | 14.74 | 2 | 28.90 | 1705 |
+| 7 | 13.97 | 11.22 | 0 | 14.34 | 1477 |
+
+Median P99: control 6.84 ms, coop 11.22 ms.  Coop P50 is ~2.2 ms.
+The single miss (16.08 ms, three samples over 16) is 0.08 ms over the
+line; that same run's control was 8.15 ms, i.e. the host was already
+jittery.  Plain (non-isolated) workers measured the same shape
+(P99 7.1-21.2 ms in the 6 s diagnostic matrix), so VM switching is not
+the residual cost.
+
+Before the UI-priority fix, the same cooperative workload produced
+n=7, P50 312 ms, P99 2762 ms, 7/7 samples over 16 ms: the UI was
+effectively starved.  The fix therefore removes the starvation failure
+mode; what remains is bounded, host-level jitter.
+
+`hog` (workers never yield) is recorded, not hidden: `n=0`,
+`starved=1` -- the timer never ran because the global lock was never
+released.  That is the documented boundary of the cooperative model;
+the global lock is not removed.
+
+### 8.4 Mechanism proven by the runs
+
+`src/thread.c` now has:
+
+- `ui_lock_wanted`: set by the main thread when its fast
+  `sys_mutex_trylock` fails; the main thread then polls the lock with a
+  few `sched_yield`s and falls back to blocking after 20 tries.
+- In `yield_callback`, a non-main thread that sees the flag releases
+  the lock and sleeps 1 ms instead of barging.
+- In the non-main `acquire_global_lock` path, a thread that acquires
+  the lock while the flag is set hands it straight back and sleeps, so
+  workers already queued on the mutex cannot each run one more chunk
+  ahead of the UI.  The backoff is bounded (20 iterations) so a flag
+  left set by a SIGINT longjmp cannot livelock the workers.
+- `worker-ui-handoffs` (debug counter, atomic) records the handoff
+  path.  It ran 1477-1925 times per 10 s run (~150-190/s), so the
+  branch is exercised, not dead code.
+
+The SIGINT path (`maybe_reacquire_global_lock`) uses the same
+acquisition; a stale flag only costs a bounded number of 1 ms worker
+sleeps and is cleared on the UI's next acquisition.  No condition
+variable was added there.
+
+A variant that blocked immediately on the pthread mutex after the
+first trylock (no short poll, same worker backoff) measured P99
+24-61 ms for isolated 4-worker coop in the same window, versus
+5.8-20.3 ms for the poll form; `bench/results/wvm_block_matrix.log` is
+the log.  The poll form is what is shipped.
+
+### 8.5 Honest limits
+
+- This host cannot certify a hard P99 < 16 ms: even the zero-worker
+  control reached 14.0 ms, and one coop run reached 16.08 ms.  The
+  claim is "6/7 runs under 16 ms, median 11.2 ms, starvation gone",
+  not "deterministic < 16 ms on WSL2".
+- The two source files of the residual (host timer quantization and
+  scheduler jitter) are outside this branch; they also affect plain
+  threads and the control.
+- The gate is a responsiveness/regression gate, not a parallel speedup
+  claim.  Isolated workers still serialize on the one global lock; a
+  non-yielding worker blocks the UI by design.
+- A harness bug found during the gate (an empty `WVM_RAW` was treated
+  as a file name, making Emacs hang after the measurement and the
+  runner report `rc=124`) was fixed; only runs from the fixed harness
+  are reported above.

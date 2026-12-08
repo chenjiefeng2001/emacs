@@ -1,0 +1,19 @@
+--- round 1
+00:40:51 r1 none :: RC=0 n=119.0000 p50_ms=0.5019 p95_ms=13.9682 p99_ms=15.5628 max_ms=15.9855 over16=0.0000 ui_handoffs=0.0000
+00:40:57 r1 coop4c2 :: RC=0 n=120.0000 p50_ms=2.0275 p95_ms=20.3202 p99_ms=24.3189 max_ms=25.6088 over16=9.0000 ui_handoffs=878.0000
+00:41:03 r1 coop4yield :: RC=0 n=120.0000 p50_ms=0.7763 p95_ms=2.0037 p99_ms=8.1336 max_ms=8.9540 over16=0.0000 ui_handoffs=2088.0000
+00:41:09 r1 plain4c2 :: RC=0 n=120.0000 p50_ms=1.6932 p95_ms=5.0709 p99_ms=9.7904 max_ms=12.4550 over16=0.0000 ui_handoffs=1120.0000
+00:41:15 r1 hog4 :: RC=0 n=0.0000 starved=1.0000 ui_handoffs=3.0000
+--- round 2
+00:41:21 r2 none :: RC=0 n=120.0000 p50_ms=0.2854 p95_ms=0.6280 p99_ms=1.7583 max_ms=2.4879 over16=0.0000 ui_handoffs=0.0000
+00:41:27 r2 coop4c2 :: RC=0 n=119.0000 p50_ms=14.6554 p95_ms=50.2167 p99_ms=61.4214 max_ms=61.7242 over16=57.0000 ui_handoffs=498.0000
+00:41:34 r2 coop4yield :: RC=0 n=120.0000 p50_ms=7.3512 p95_ms=34.0395 p99_ms=48.3408 max_ms=52.7067 over16=26.0000 ui_handoffs=855.0000
+00:41:40 r2 plain4c2 :: RC=0 n=120.0000 p50_ms=2.9852 p95_ms=13.1562 p99_ms=19.9928 max_ms=21.7345 over16=3.0000 ui_handoffs=888.0000
+00:41:46 r2 hog4 :: RC=0 n=0.0000 starved=1.0000 ui_handoffs=3.0000
+--- round 3
+00:41:52 r3 none :: RC=0 n=119.0000 p50_ms=0.2198 p95_ms=0.6680 p99_ms=0.9074 max_ms=1.4007 over16=0.0000 ui_handoffs=0.0000
+00:41:59 r3 coop4c2 :: RC=0 n=120.0000 p50_ms=3.4213 p95_ms=28.2083 p99_ms=52.7606 max_ms=54.0600 over16=16.0000 ui_handoffs=695.0000
+00:42:05 r3 coop4yield :: RC=0 n=120.0000 p50_ms=0.9730 p95_ms=4.9970 p99_ms=9.0792 max_ms=9.5096 over16=0.0000 ui_handoffs=1285.0000
+00:42:11 r3 plain4c2 :: RC=0 n=120.0000 p50_ms=1.8556 p95_ms=6.1753 p99_ms=10.0365 max_ms=11.9035 over16=0.0000 ui_handoffs=1141.0000
+00:42:17 r3 hog4 :: RC=0 n=0.0000 starved=1.0000 ui_handoffs=3.0000
+--- loadavg 1.14 0.94 0.44 1/298 1030

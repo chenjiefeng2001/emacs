@@ -1,0 +1,22 @@
+--- round 1
+00:38:04 r1 none :: RC=0 n=120.0000 p50_ms=0.3312 p95_ms=0.9289 p99_ms=1.8377 max_ms=2.0196 over16=0.0000 ui_handoffs=0.0000
+00:38:10 r1 coop4c2 :: RC=0 n=120.0000 p50_ms=1.5061 p95_ms=4.2436 p99_ms=5.8246 max_ms=11.2596 over16=0.0000 ui_handoffs=891.0000
+00:38:16 r1 coop4yield :: RC=0 n=120.0000 p50_ms=0.8988 p95_ms=9.4657 p99_ms=12.1293 max_ms=13.0739 over16=0.0000 ui_handoffs=1049.0000
+00:38:22 r1 plain4c2 :: RC=0 n=119.0000 p50_ms=1.9078 p95_ms=14.1926 p99_ms=21.2145 max_ms=22.4760 over16=4.0000 ui_handoffs=945.0000
+00:38:28 r1 coop1c2 :: RC=0 n=121.0000 p50_ms=1.5242 p95_ms=3.4785 p99_ms=8.3833 max_ms=10.2785 over16=0.0000 ui_handoffs=336.0000
+00:38:35 r1 hog4 :: RC=0 n=0.0000 starved=1.0000 ui_handoffs=3.0000
+--- round 2
+00:38:41 r2 none :: RC=0 n=120.0000 p50_ms=0.2995 p95_ms=1.7254 p99_ms=4.2114 max_ms=4.6642 over16=0.0000 ui_handoffs=0.0000
+00:38:47 r2 coop4c2 :: RC=0 n=120.0000 p50_ms=2.0738 p95_ms=9.6350 p99_ms=20.3085 max_ms=21.7159 over16=4.0000 ui_handoffs=879.0000
+00:38:53 r2 coop4yield :: RC=0 n=120.0000 p50_ms=0.8984 p95_ms=7.3018 p99_ms=13.3424 max_ms=14.1199 over16=0.0000 ui_handoffs=1063.0000
+00:38:59 r2 plain4c2 :: RC=0 n=120.0000 p50_ms=2.3019 p95_ms=12.8710 p99_ms=17.0290 max_ms=18.7736 over16=2.0000 ui_handoffs=901.0000
+00:39:05 r2 coop1c2 :: RC=0 n=120.0000 p50_ms=1.4937 p95_ms=5.6839 p99_ms=14.7452 max_ms=17.2715 over16=1.0000 ui_handoffs=233.0000
+00:39:11 r2 hog4 :: RC=0 n=0.0000 starved=1.0000 ui_handoffs=3.0000
+--- round 3
+00:39:17 r3 none :: RC=0 n=120.0000 p50_ms=0.2086 p95_ms=0.5078 p99_ms=0.8497 max_ms=1.0374 over16=0.0000 ui_handoffs=0.0000
+00:39:23 r3 coop4c2 :: RC=0 n=120.0000 p50_ms=1.7903 p95_ms=10.0605 p99_ms=13.6096 max_ms=16.0398 over16=1.0000 ui_handoffs=864.0000
+00:39:29 r3 coop4yield :: RC=0 n=120.0000 p50_ms=0.8750 p95_ms=4.1225 p99_ms=9.3975 max_ms=10.1755 over16=0.0000 ui_handoffs=1308.0000
+00:39:36 r3 plain4c2 :: RC=0 n=119.0000 p50_ms=1.4932 p95_ms=4.4637 p99_ms=7.0634 max_ms=11.7769 over16=0.0000 ui_handoffs=1250.0000
+00:39:42 r3 coop1c2 :: RC=0 n=120.0000 p50_ms=2.4681 p95_ms=14.8468 p99_ms=23.7536 max_ms=24.7588 over16=5.0000 ui_handoffs=196.0000
+00:39:48 r3 hog4 :: RC=0 n=0.0000 starved=1.0000 ui_handoffs=3.0000
+--- loadavg 0.93 0.58 0.24 2/330 590

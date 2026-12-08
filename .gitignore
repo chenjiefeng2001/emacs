@@ -165,6 +165,10 @@ deps/
 
 # Logs and temporaries.
 *.log
+!bench/results/wvm_gate_final_r*.log
+!bench/results/wvm_latency.log
+!bench/results/wvm_final_matrix.log
+!bench/results/wvm_block_matrix.log
 *.tmp
 
 # Time stamps.

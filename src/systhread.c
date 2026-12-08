@@ -17,6 +17,7 @@ You should have received a copy of the GNU General Public License
 along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 
 #include <config.h>
+#include <errno.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +42,12 @@ sys_mutex_init (sys_mutex_t *m)
 void
 sys_mutex_lock (sys_mutex_t *m)
 {
+}
+
+bool
+sys_mutex_trylock (sys_mutex_t *m)
+{
+  return true;
 }
 
 void
@@ -101,9 +108,16 @@ sys_thread_yield (void)
 {
 }
 
+void
+sys_thread_sleep (int ms)
+{
+  (void) ms;
+}
+
 #elif defined (HAVE_PTHREAD)
 
 #include <sched.h>
+#include <time.h>
 
 void
 sys_mutex_init (sys_mutex_t *sys_mutex)
@@ -141,6 +155,19 @@ sys_mutex_lock (sys_mutex_t *sys_mutex)
   pthread_mutex_t *mutex = SYSTHREAD_ALIGN_PTR (pthread_mutex_t, sys_mutex);
   int error = pthread_mutex_lock (mutex);
   eassert (error == 0);
+}
+
+bool
+sys_mutex_trylock (sys_mutex_t *sys_mutex)
+{
+  pthread_mutex_t *mutex = SYSTHREAD_ALIGN_PTR (pthread_mutex_t, sys_mutex);
+  int error = pthread_mutex_trylock (mutex);
+  if (error != 0 && error != EBUSY)
+    {
+      fprintf (stderr, "\npthread_mutex_trylock failed: %s\n", strerror (error));
+      emacs_abort ();
+    }
+  return error == 0;
 }
 
 void
@@ -277,6 +304,14 @@ sys_thread_yield (void)
   sched_yield ();
 }
 
+void
+sys_thread_sleep (int ms)
+{
+  struct timespec delay = { ms / 1000, (ms % 1000) * 1000000L };
+  while (nanosleep (&delay, &delay) != 0 && errno == EINTR)
+    ;
+}
+
 #elif defined (WINDOWSNT)
 
 #include <mbctype.h>
@@ -308,6 +343,12 @@ void
 sys_mutex_unlock (sys_mutex_t *mutex)
 {
   LeaveCriticalSection ((LPCRITICAL_SECTION)mutex);
+}
+
+bool
+sys_mutex_trylock (sys_mutex_t *mutex)
+{
+  return TryEnterCriticalSection ((LPCRITICAL_SECTION)mutex) != 0;
 }
 
 void
@@ -544,6 +585,12 @@ void
 sys_thread_yield (void)
 {
   Sleep (0);
+}
+
+void
+sys_thread_sleep (int ms)
+{
+  Sleep (ms > 0 ? ms : 0);
 }
 
 #else

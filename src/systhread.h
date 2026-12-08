@@ -140,6 +140,7 @@ typedef void *(thread_creation_function) (void *);
 
 extern void sys_mutex_init (sys_mutex_t *);
 extern void sys_mutex_lock (sys_mutex_t *);
+NODISCARD extern bool sys_mutex_trylock (sys_mutex_t *);
 extern void sys_mutex_unlock (sys_mutex_t *);
 
 extern void sys_cond_init (sys_cond_t *);
@@ -155,6 +156,7 @@ NODISCARD extern bool sys_thread_create (sys_thread_t *,
 					 thread_creation_function *, void *);
 
 extern void sys_thread_yield (void);
+extern void sys_thread_sleep (int);
 extern void sys_thread_set_name (const char *);
 
 #endif /* SYSTHREAD_H */

@@ -44,6 +44,7 @@
 (declare-function thread-buffer-disposition "thread.c" (thread))
 (declare-function vm-main-p "thread.c" ())
 (declare-function worker-vm-switch-skips "thread.c" ())
+(declare-function worker-ui-handoffs "thread.c" ())
 (declare-function make-channel "thread.c" ())
 (declare-function channel-send "thread.c" (channel value))
 (declare-function channel-receive "thread.c" (channel))
@@ -760,5 +761,29 @@
                       'outer))
           (should (eq threads-test--plain 'main)))
       (setq threads-test--plain saved))))
+
+;; The measurement gate found that a worker calling `thread-yield' could
+;; reacquire the global lock before the just-woken main thread, so the
+;; UI waited for hundreds of milliseconds (p99 > 1 s).  The fix makes a
+;; yielding worker wait for the UI when the UI is blocked on the lock.
+;; This test proves the wait branch runs: the main thread sleeps (which
+;; releases the lock) while an isolated worker holds it in slices and
+;; yields; at least one yield has to observe the UI waiting.
+(ert-deftest threads-test-ui-priority-handoff ()
+  (skip-unless (featurep 'threads))
+  (let ((before (worker-ui-handoffs))
+        (end (+ (float-time) 0.2)))
+    (let ((worker
+           (make-thread
+            (lambda ()
+              (while (< (float-time) end)
+                (let ((slice-end (+ (float-time) 0.002)))
+                  (while (< (float-time) slice-end))
+                  (thread-yield))))
+            nil nil t)))
+      (while (< (float-time) end)
+        (sleep-for 0.01))
+      (thread-join worker)
+      (should (> (worker-ui-handoffs) before)))))
 
 ;;; thread-tests.el ends here
