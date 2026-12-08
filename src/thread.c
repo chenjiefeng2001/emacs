@@ -723,7 +723,7 @@ finalize_one_channel (struct Lisp_Channel *channel)
 DEFUN ("make-channel", Fmake_channel, Smake_channel, 0, 0, 0,
        doc: /* Create a message channel between threads.
 Messages sent with `channel-send' are received in order with
-`channel-receive'.  A channel carries no state beyond its queue.  */)
+`channel-receive'.  */)
   (void)
 {
   struct Lisp_Channel *channel
@@ -1578,6 +1578,7 @@ syms_of_threads (void)
   DEFSYM (Qmutexp, "mutexp");
   DEFSYM (Qcondition_variable_p, "condition-variable-p");
   DEFSYM (Qchannelp, "channelp");
+  DEFSYM (Qchannel, "channel");
 
   DEFSYM (Qthread_buffer_killed, "thread-buffer-killed");
   Fput (Qthread_buffer_killed, Qerror_conditions,

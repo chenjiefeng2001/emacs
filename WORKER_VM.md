@@ -121,12 +121,28 @@ Landed since the audit (all green builds, MPS + threads):
 - de18361  Lisp_Fwd_VM_Int / Lisp_Fwd_VM_Bool: all three DEFVAR kinds
            are VM-relative.
 
-Remaining on this axis (recorded, not hidden): registry entries and
-VM roots are never released (leak); plain Lisp defvars live in the
-shared symbol cell; the obarray is shared.  The next increments are
-(a) VM lifetime cleanup (mps_root_destroy + registry removal at thread
-death), (b) the channel primitive, (c) per-VM symbol value tables --
-the last one is the real stage-2 crux and needs its own design pass.
+Remaining on this axis (recorded, not hidden): plain Lisp defvars live
+in the shared symbol cell; the obarray is shared.  The next increments
+are (a) per-VM symbol value tables -- the real stage-2 crux, needing
+its own design pass -- then stage 3 (buffer snapshots).
+
+Update (2026-12-08): VM lifetime cleanup landed (1e339c9) and so did
+the channel core (19750b2); the isolation ERT case also covers Int/Bool
+(de18361).  Two things were learned while wiring the channel:
+
+- A new pseudovector type must be registered EVERYWHERE, not just in
+  the GC: print.c and cl-type-of (data.c) both abort on an unknown
+  PVEC_CHANNEL.  ERT printing a channel in a failure backtrace found
+  it; both cases are in 19750b2.
+- The event-loop wakeup fd could NOT be verified in this environment:
+  wait_reading_process_output skips fd callbacks entirely while stdin
+  is readable (`no_avail', process.c:5683-5700), and every
+  non-interactive run here has a readable/EOF stdin, so the callback
+  never ran even when a timer sent during sit-for.  Rather than ship
+  an unverified mechanism, the wakeup was removed; the channel keeps
+  its verified semantics (FIFO, blocking receive, cross-thread,
+  GC-safe queue).  Re-attempting it needs a genuinely interactive
+  test setup first.
 
 
 Done (eaa72d1): steps 1-3 of the original slice.  `struct emacs_vm_ctx`,

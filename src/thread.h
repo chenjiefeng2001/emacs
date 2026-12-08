@@ -349,9 +349,9 @@ XCONDVAR (Lisp_Object a)
 /* A message channel between threads (stage 4 of the worker-VM plan).
    The queue is a Lisp list of messages, oldest first; access to it is
    serialized by the global lock, as for all Lisp execution.  Receivers
-   block on COND, which is signaled by a sender.  The wakeup fd for the
-   main event loop is not part of this first version (documented in
-   WORKER_VM.md).  */
+   block on COND, which is signaled by a sender.  The event-loop wakeup
+   fd of the full design is NOT part of this version: its dispatch could
+   not be verified here (see WORKER_VM.md).  */
 struct Lisp_Channel
 {
   struct vectorlike_header header;
