@@ -56,6 +56,20 @@ static Lisp_Object combine_after_change_list;
 /* Buffer which combine_after_change_list is about.  */
 static Lisp_Object combine_after_change_buffer;
 
+/* True while Fcombine_after_change_execute replays the merged range
+   through signal_after_change.  The rope has already followed each
+   individual edit, so the merged (synthetic) range must not be applied
+   a second time.  */
+static bool replaying_combined_change;
+
+/* Restore REPLAYING_COMBINED_CHANGE if an after-change hook signals
+   while the merged range is being replayed.  */
+static void
+restore_replaying_combined_change (void *arg)
+{
+  replaying_combined_change = *(bool *) arg;
+}
+
 static void signal_before_change (ptrdiff_t, ptrdiff_t, ptrdiff_t *);
 
 /* Also used in marker.c to enable expensive marker checks.  */
@@ -2369,6 +2383,12 @@ signal_before_change (ptrdiff_t start_int, ptrdiff_t end_int,
   RESTORE_VALUE;
 
   unbind_to (count, Qnil);
+
+  /* Worker-VM v2.0: the gap buffer is about to change; record that the
+     rope was up to date so signal_after_change can update it.  This
+     runs after the user's before-change hooks, so a hook that itself
+     modifies the buffer has already been accounted for.  */
+  buffer_rope_before_change (current_buffer);
 }
 
 /* Signal a change immediately after it happens.
@@ -2384,6 +2404,14 @@ signal_after_change (ptrdiff_t charpos, ptrdiff_t lendel, ptrdiff_t lenins)
   specpdl_ref count = SPECPDL_INDEX ();
   struct rvoe_arg rvoe_arg;
   Lisp_Object tmp, save_insert_behind_hooks, save_insert_in_from_hooks;
+
+  /* Worker-VM v2.0: keep the persistent rope in sync.  Do this before
+     any early return (including the deferred after-change path) and
+     before user hooks can run.  Skip the synthetic merged range that
+     combine-after-change-execute replays: every individual edit has
+     already updated the rope.  */
+  if (!replaying_combined_change)
+    buffer_rope_after_change (current_buffer, charpos, lendel, lenins);
 
   if (inhibit_modification_hooks)
     return;
@@ -2482,6 +2510,7 @@ DEFUN ("combine-after-change-execute", Fcombine_after_change_execute,
   ptrdiff_t beg, end, change;
   ptrdiff_t begpos, endpos;
   Lisp_Object tail;
+  bool saved_replaying_combined_change;
 
   if (NILP (combine_after_change_list))
     return Qnil;
@@ -2552,7 +2581,16 @@ DEFUN ("combine-after-change-execute", Fcombine_after_change_execute,
      Turn off the flag that defers them.  */
   record_unwind_protect (Fcombine_after_change_execute_1,
 			 Vcombine_after_change_calls);
+  /* A hook signalled during the replay must not leave the flag set and
+     silently disable rope maintenance for later edits.  SAVED lives in
+     this function's frame until the final unbind_to runs the unwind.  */
+  saved_replaying_combined_change = replaying_combined_change;
+  record_unwind_protect_ptr (restore_replaying_combined_change,
+			     &saved_replaying_combined_change);
+  replaying_combined_change = true;
   signal_after_change (begpos, endpos - begpos - change, endpos - begpos);
+  replaying_combined_change = saved_replaying_combined_change;
+
   update_compositions (begpos, endpos, CHECK_ALL);
 
   return unbind_to (count, Qnil);

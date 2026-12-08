@@ -8687,27 +8687,27 @@ Finally, kill the buffer and its temporary file."
                         (funcall size-with-text (+ x y))
                         (funcall size-with-text (cons x y))))))))
 
-;;; buffer-snapshot (worker-VM stage 3, first form)
+;;; buffer-snapshot (worker-VM stage 3, now a persistent rope)
 
 (ert-deftest buffer-snapshot-basic ()
   (with-temp-buffer
     (insert "hello")
     (let ((snap (buffer-snapshot)))
       (should (eq (aref snap 0) (current-buffer)))
-      (should (equal (aref snap 1) "hello"))
+      (should (equal (buffer-snapshot-text snap) "hello"))
       (should (buffer-snapshot-valid-p snap))
       (goto-char (point-min))
       (insert "X")
       (should-not (buffer-snapshot-valid-p snap))
       ;; the snapshot text itself is immutable and unchanged
-      (should (equal (aref snap 1) "hello")))))
+      (should (equal (buffer-snapshot-text snap) "hello")))))
 
 (ert-deftest buffer-snapshot-multibyte ()
   (with-temp-buffer
     (insert "h飞llo")
     (let ((snap (buffer-snapshot)))
-      (should (equal (aref snap 1) "h飞llo"))
-      (should (= (length (aref snap 1)) 5)))))
+      (should (equal (buffer-snapshot-text snap) "h飞llo"))
+      (should (= (length (buffer-snapshot-text snap)) 5)))))
 
 (ert-deftest buffer-snapshot-other-buffer ()
   (let ((other (generate-new-buffer " *snap-other*")))
@@ -8716,7 +8716,7 @@ Finally, kill the buffer and its temporary file."
           (with-current-buffer other (insert "other-text"))
           (let ((snap (buffer-snapshot other)))
             (should (eq (aref snap 0) other))
-            (should (equal (aref snap 1) "other-text"))
+            (should (equal (buffer-snapshot-text snap) "other-text"))
             (should (buffer-snapshot-valid-p snap))))
       (kill-buffer other))))
 
@@ -8725,7 +8725,9 @@ Finally, kill the buffer and its temporary file."
          (snap (progn (with-current-buffer other (insert "x"))
                       (buffer-snapshot other))))
     (kill-buffer other)
-    (should-not (buffer-snapshot-valid-p snap))))
+    (should-not (buffer-snapshot-valid-p snap))
+    ;; the immutable text outlives the buffer
+    (should (equal (buffer-snapshot-text snap) "x"))))
 
 (ert-deftest buffer-snapshot-narrowing-ignored ()
   (with-temp-buffer
@@ -8733,6 +8735,226 @@ Finally, kill the buffer and its temporary file."
     (save-restriction
       (narrow-to-region 3 5)
       (let ((snap (buffer-snapshot)))
-        (should (equal (aref snap 1) "abcdef"))))))
+        (should (equal (buffer-snapshot-text snap) "abcdef"))))))
+
+(ert-deftest buffer-snapshot-persistent-old-revisions ()
+  "Snapshots keep their own revision across arbitrary later edits."
+  (with-temp-buffer
+    (insert (make-string 20000 ?a))
+    (let ((s1 (buffer-snapshot))
+          (expected1 (buffer-string)))
+      (goto-char 1)
+      (insert "HEAD")
+      (let ((s2 (buffer-snapshot))
+            (expected2 (buffer-string)))
+        (goto-char (point-max))
+        (insert "TAIL")
+        (delete-region 5000 9000)
+        (let ((s3 (buffer-snapshot)))
+          (should (equal (buffer-snapshot-text s1) expected1))
+          (should (equal (buffer-snapshot-text s2) expected2))
+          (should (equal (buffer-snapshot-text s3) (buffer-string))
+                  )
+          (should-not (buffer-snapshot-valid-p s1))
+          (should-not (buffer-snapshot-valid-p s2)))))))
+
+(ert-deftest buffer-snapshot-multibyte-boundaries ()
+  "Leaf splits must not cut a multibyte character."
+  (with-temp-buffer
+    (dotimes (i 9000)
+      (insert (if (zerop (% i 3)) "飞" "a")))
+    (let* ((snap (buffer-snapshot))
+           (text (buffer-snapshot-text snap))
+           (expected (buffer-string)))
+      (should (equal text expected))
+      (should (= (length text) (length expected))))
+    ;; edit across a leaf boundary and check both revisions
+    (let ((s1 (buffer-snapshot))
+          (e1 (buffer-string)))
+      (goto-char 5000)
+      (insert "✈")
+      (delete-region 8000 9000)
+      (let ((s2 (buffer-snapshot)))
+        (should (equal (buffer-snapshot-text s1) e1))
+        (should (equal (buffer-snapshot-text s2) (buffer-string)))))))
+
+(ert-deftest buffer-snapshot-survives-gc ()
+  (with-temp-buffer
+    (insert (make-string 30000 ?x))
+    (let ((snap (buffer-snapshot)))
+      (garbage-collect)
+      (should (equal (buffer-snapshot-text snap)
+                     (make-string 30000 ?x))))))
+
+(ert-deftest buffer-snapshot-o1-after-first ()
+  "Steady-state capture must not copy the text."
+  (require 'benchmark)
+  (with-temp-buffer
+    (insert (make-string 200000 ?y))
+    (let ((first (buffer-snapshot)))
+      (should (buffer-snapshot-valid-p first))
+      ;; Warm up and then take many snapshots; each should be cheap.
+      (let ((start (float-time))
+            (n 1000))
+        (dotimes (_ n)
+          (buffer-snapshot))
+        (let ((per (/ (- (float-time) start) n)))
+          ;; Deliberately loose for slow batch runs; the point is that
+          ;; it is not O(buffer size).  A full copy of 200k chars would
+          ;; take far longer.
+          (should (< per 0.0002)))))))
+
+(ert-deftest buffer-snapshot-random-edits ()
+  "Every incremental rope update must agree with the gap buffer."
+  (with-temp-buffer
+    (dotimes (i 300)
+      (insert (format "line %d\n" i)))
+    (should (equal (buffer-snapshot-text (buffer-snapshot))
+                   (buffer-string)))
+    (dotimes (_ 60)
+      (let* ((n (buffer-size))
+             (a (1+ (random n)))
+             (b (1+ (random n))))
+        (when (> a b)
+          (let ((tmp a))
+            (setq a b b tmp)))
+        (if (zerop (random 2))
+            (progn
+              (goto-char a)
+              (insert (make-string (1+ (random 20)) ?z)))
+          (delete-region a b))
+        (let ((snap (buffer-snapshot)))
+          (should (equal (buffer-snapshot-text snap) (buffer-string)))))
+      ;; Take a snapshot, then insert in a way that still runs the normal
+      ;; modification hooks and check the next snapshot agrees.
+      (let ((snap (buffer-snapshot)))
+        (goto-char (1+ (random (buffer-size))))
+        (insert "q")
+        (should (equal (buffer-snapshot-text (buffer-snapshot))
+                       (buffer-string)))
+        (should-not (buffer-snapshot-valid-p snap))))))
+
+(ert-deftest buffer-snapshot-combine-after-change-calls ()
+  (with-temp-buffer
+    (insert (make-string 6000 ?a))
+    (let ((old (buffer-snapshot)))
+      (combine-after-change-calls
+        (goto-char 100)
+        (insert "XYZ")
+        (delete-region 2000 2100)
+        (goto-char (point-max))
+        (insert "TAIL"))
+      (combine-after-change-execute)
+      (should (equal (buffer-snapshot-text (buffer-snapshot))
+                     (buffer-string)))
+      (should-not (buffer-snapshot-valid-p old)))))
+
+(ert-deftest buffer-snapshot-indirect-buffer ()
+  (let* ((base (generate-new-buffer " *rope-base*"))
+         (ind (make-indirect-buffer base " *rope-ind*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer base
+            (insert "hello world")
+            (let ((s (buffer-snapshot)))
+              (with-current-buffer ind
+                (goto-char 6)
+                (insert "big "))
+              (should-not (buffer-snapshot-valid-p s))
+              (should (equal (buffer-snapshot-text (buffer-snapshot base))
+                             (buffer-string))))
+            (with-current-buffer ind
+              (goto-char (point-max))
+              (insert "!"))
+            (should (equal (buffer-snapshot-text (buffer-snapshot base))
+                           (buffer-string))))
+          (should (equal (buffer-snapshot-text (buffer-snapshot ind))
+                         (with-current-buffer base (buffer-string))))
+          (with-current-buffer base
+            (should (equal (buffer-snapshot-text (buffer-snapshot))
+                           (buffer-string))))
+          (with-current-buffer ind
+            (let ((s (buffer-snapshot)))
+              (with-current-buffer base
+                (goto-char (point-min))
+                (insert "PREFIX "))
+              (should-not (buffer-snapshot-valid-p s))
+              (should (equal (buffer-snapshot-text (buffer-snapshot ind))
+                             (with-current-buffer base (buffer-string)))))))
+      (kill-buffer ind)
+      (kill-buffer base))))
+
+(ert-deftest buffer-snapshot-unibyte ()
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert (make-string 5000 ?\x80))
+    (let ((expected (buffer-string))
+          (s1 (buffer-snapshot)))
+      (should (equal (buffer-snapshot-text s1) expected))
+      (goto-char 2000)
+      (insert "\x81\x82")
+      (delete-region 3000 3500)
+      (let ((s2 (buffer-snapshot)))
+        (should (equal (buffer-snapshot-text s2) (buffer-string))))
+      (should (equal (buffer-snapshot-text s1) expected)))))
+
+(ert-deftest buffer-snapshot-erase-and-refill ()
+  (with-temp-buffer
+    (insert (make-string 9000 ?m))
+    (let ((s (buffer-snapshot)))
+      (erase-buffer)
+      (should (equal (buffer-snapshot-text (buffer-snapshot)) ""))
+      (insert (make-string 100 ?n))
+      (should (equal (buffer-snapshot-text (buffer-snapshot))
+                     (make-string 100 ?n)))
+      (should-not (buffer-snapshot-valid-p s)))))
+
+(ert-deftest buffer-snapshot-buffer-swap-text ()
+  "Swapping text must swap the rope with it and invalidate old snapshots."
+  (let ((a (generate-new-buffer " *rope-swap-a*"))
+        (b (generate-new-buffer " *rope-swap-b*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer a
+            (insert (make-string 3000 ?a)))
+          (with-current-buffer b
+            (insert (make-string 3000 ?b)))
+          (let ((sa (with-current-buffer a (buffer-snapshot)))
+                (sb (with-current-buffer b (buffer-snapshot))))
+            (with-current-buffer b
+              (buffer-swap-text a))
+            ;; Each buffer now holds the other's text.
+            (with-current-buffer a
+              (should (equal (buffer-string) (make-string 3000 ?b)))
+              (should (equal (buffer-snapshot-text (buffer-snapshot))
+                             (make-string 3000 ?b))))
+            (with-current-buffer b
+              (should (equal (buffer-string) (make-string 3000 ?a)))
+              (should (equal (buffer-snapshot-text (buffer-snapshot))
+                             (make-string 3000 ?a))))
+            ;; Snapshots keep the text they were taken from.
+            (should (equal (buffer-snapshot-text sa) (make-string 3000 ?a)))
+            (should (equal (buffer-snapshot-text sb) (make-string 3000 ?b)))
+            (should-not (buffer-snapshot-valid-p sa))
+            (should-not (buffer-snapshot-valid-p sb))))
+      (kill-buffer a)
+      (kill-buffer b))))
+
+(ert-deftest buffer-snapshot-rope-reused-across-edits ()
+  "Ordinary edits must update the rope, not force a rebuild per snapshot."
+  (with-temp-buffer
+    (insert (make-string 80000 ?a))
+    (buffer-snapshot)                   ; build the rope once
+    (let ((rebuilds (buffer-snapshot-rope-rebuilds)))
+      (dotimes (i 40)
+        (goto-char (+ 1000 (* i 1000)))
+        (insert "XYZ")
+        (should (equal (buffer-snapshot-text (buffer-snapshot))
+                       (buffer-string)))
+        (should (= (buffer-snapshot-rope-rebuilds) rebuilds))
+        (delete-region (+ 500 (* i 500)) (+ 510 (* i 500)))
+        (should (equal (buffer-snapshot-text (buffer-snapshot))
+                       (buffer-string)))
+        (should (= (buffer-snapshot-rope-rebuilds) rebuilds))))))
 
 ;;; buffer-tests.el ends here

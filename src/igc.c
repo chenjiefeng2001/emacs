@@ -169,7 +169,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Weak_Hash_Table_Weak_Part_23119F9924
 #  error "struct Lisp_Weak_Hash_Table_Weak_Part changed"
 # endif
-# ifndef HASH_buffer_text_07D802E2D4
+# ifndef HASH_buffer_text_1C0C734C65
 #  error "struct buffer changed"
 # endif
 # ifndef HASH_glyph_pool_FE89FC9050
@@ -2782,6 +2782,7 @@ fix_buffer (mps_ss_t ss, struct buffer *b)
     IGC_FIX_CALL_FN (ss, b, fix_vectorlike);
     IGC_FIX12_HEADER (ss, &b->own_text.intervals);
     IGC_FIX12_OBJ (ss, &b->own_text.markers);
+    IGC_FIX12_OBJ (ss, &b->own_text.rope);
     IGC_FIX12_HEADER (ss, &b->overlays);
     IGC_FIX12_OBJ (ss, &b->undo_list_);
 

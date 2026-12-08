@@ -1125,6 +1125,15 @@ reset_buffer (register struct buffer *b)
   bset_ts_parser_list (b, Qnil);
 #endif
 
+  /* Clear the rope in B's own text.  For a base buffer this is the
+     active text; for an indirect buffer this field is unused and must
+     not disturb the base buffer's rope.  */
+  b->own_text.rope = Qnil;
+  b->own_text.rope_modiff = 0;
+  b->own_text.rope_pre_modiff = 0;
+  b->own_text.rope_valid = false;
+  b->own_text.rope_before_valid = false;
+
   b->display_error_modiff = 0;
 }
 
@@ -1678,36 +1687,483 @@ buffer as BUFFER.  */)
   return modiff_to_integer (BUF_CHARS_MODIFF (decode_buffer (buffer)));
 }
 
+/* Worker-VM v2.0: persistent chunked text.
+   The buffer keeps its gap buffer as the editing representation, but
+   snapshots do not copy it.  Instead a rope -- an immutable AVL tree of
+   immutable Lisp strings -- is maintained alongside the gap buffer.
+   A snapshot stores the current rope root, so taking a snapshot is O(1)
+   once the rope exists.  Every edit replaces the affected path with a
+   fresh root; old roots, and the strings they hold, stay valid and are
+   reclaimed by GC when no snapshot refers to them.
+
+   The rope is built lazily on the first snapshot.  From then on
+   signal_before_change/signal_after_change update it in place.  A
+   change that bypasses those hooks (or arrives in a shape we cannot
+   verify) clears the rope; the next snapshot rebuilds it from the gap
+   buffer, so a missed hook costs time, never correctness.  */
+
+#define ROPE_NODE_SIZE 6
+
+enum
+{
+  ROPE_LEFT,
+  ROPE_RIGHT,
+  ROPE_CHARS,
+  ROPE_BYTES,
+  ROPE_LINES,
+  ROPE_HEIGHT,
+};
+
+/* Leaves are strings (or nil for the empty rope); nodes are vectors of
+   ROPE_NODE_SIZE elements.  Nodes are never mutated after creation.  */
+static bool
+rope_node_p (Lisp_Object x)
+{
+  return VECTORP (x) && ASIZE (x) == ROPE_NODE_SIZE;
+}
+
+static ptrdiff_t
+rope_chars (Lisp_Object x)
+{
+  if (NILP (x))
+    return 0;
+  if (STRINGP (x))
+    return SCHARS (x);
+  eassert (rope_node_p (x));
+  return XFIXNUM (AREF (x, ROPE_CHARS));
+}
+
+static ptrdiff_t
+rope_bytes (Lisp_Object x)
+{
+  if (NILP (x))
+    return 0;
+  if (STRINGP (x))
+    return SBYTES (x);
+  eassert (rope_node_p (x));
+  return XFIXNUM (AREF (x, ROPE_BYTES));
+}
+
+static ptrdiff_t
+rope_lines (Lisp_Object x)
+{
+  if (NILP (x))
+    return 0;
+  if (STRINGP (x))
+    {
+      ptrdiff_t n = 0;
+      const unsigned char *p = SDATA (x);
+      for (ptrdiff_t i = 0; i < SBYTES (x); ++i)
+	if (p[i] == '\n')
+	  ++n;
+      return n;
+    }
+  eassert (rope_node_p (x));
+  return XFIXNUM (AREF (x, ROPE_LINES));
+}
+
+static int
+rope_height (Lisp_Object x)
+{
+  if (NILP (x))
+    return 0;
+  if (STRINGP (x))
+    return 1;
+  eassert (rope_node_p (x));
+  return XFIXNUM (AREF (x, ROPE_HEIGHT));
+}
+
+/* Build an immutable node.  Nil is the empty rope.  */
+static Lisp_Object
+rope_node (Lisp_Object left, Lisp_Object right)
+{
+  if (NILP (left))
+    return right;
+  if (NILP (right))
+    return left;
+  Lisp_Object v = make_uninit_vector (ROPE_NODE_SIZE);
+  ASET (v, ROPE_LEFT, left);
+  ASET (v, ROPE_RIGHT, right);
+  ASET (v, ROPE_CHARS,
+	make_fixnum (rope_chars (left) + rope_chars (right)));
+  ASET (v, ROPE_BYTES,
+	make_fixnum (rope_bytes (left) + rope_bytes (right)));
+  ASET (v, ROPE_LINES,
+	make_fixnum (rope_lines (left) + rope_lines (right)));
+  ASET (v, ROPE_HEIGHT,
+	make_fixnum (max (rope_height (left), rope_height (right)) + 1));
+  return v;
+}
+
+/* Restore the AVL invariant after a join.  LEFT and RIGHT differ in
+   height by at most 2.  */
+static Lisp_Object
+rope_balance (Lisp_Object left, Lisp_Object right)
+{
+  int lh = rope_height (left);
+  int rh = rope_height (right);
+
+  if (lh > rh + 1)
+    {
+      eassert (rope_node_p (left));
+      Lisp_Object ll = AREF (left, ROPE_LEFT);
+      Lisp_Object lr = AREF (left, ROPE_RIGHT);
+      if (rope_height (ll) >= rope_height (lr))
+	return rope_node (ll, rope_node (lr, right));
+      eassert (rope_node_p (lr));
+      return rope_node (rope_node (ll, AREF (lr, ROPE_LEFT)),
+			rope_node (AREF (lr, ROPE_RIGHT), right));
+    }
+  if (rh > lh + 1)
+    {
+      eassert (rope_node_p (right));
+      Lisp_Object rl = AREF (right, ROPE_LEFT);
+      Lisp_Object rr = AREF (right, ROPE_RIGHT);
+      if (rope_height (rr) >= rope_height (rl))
+	return rope_node (rope_node (left, rl), rr);
+      eassert (rope_node_p (rl));
+      return rope_node (rope_node (left, AREF (rl, ROPE_LEFT)),
+			rope_node (AREF (rl, ROPE_RIGHT), rr));
+    }
+  return rope_node (left, right);
+}
+
+/* Balanced concatenation.  */
+static Lisp_Object
+rope_join (Lisp_Object a, Lisp_Object b)
+{
+  if (NILP (a))
+    return b;
+  if (NILP (b))
+    return a;
+  int ha = rope_height (a);
+  int hb = rope_height (b);
+  if (ha > hb + 1)
+    {
+      eassert (rope_node_p (a));
+      return rope_balance (AREF (a, ROPE_LEFT),
+			   rope_join (AREF (a, ROPE_RIGHT), b));
+    }
+  if (hb > ha + 1)
+    {
+      eassert (rope_node_p (b));
+      return rope_balance (rope_join (a, AREF (b, ROPE_LEFT)),
+			   AREF (b, ROPE_RIGHT));
+    }
+  return rope_node (a, b);
+}
+
+/* Split a string into an immutable prefix and suffix at character K.  */
+static void
+rope_split_string (Lisp_Object s, ptrdiff_t k, Lisp_Object *left,
+		   Lisp_Object *right)
+{
+  ptrdiff_t chars = SCHARS (s);
+  ptrdiff_t bytes = SBYTES (s);
+  if (k <= 0)
+    {
+      *left = Qnil;
+      *right = s;
+      return;
+    }
+  if (k >= chars)
+    {
+      *left = s;
+      *right = Qnil;
+      return;
+    }
+
+  bool mb = STRING_MULTIBYTE (s);
+  ptrdiff_t kbyte = mb ? string_char_to_byte (s, k) : k;
+
+  Lisp_Object a = (mb ? make_uninit_multibyte_string (k, kbyte)
+		   : make_uninit_string (kbyte));
+  memcpy (SDATA (a), SDATA (s), kbyte);
+
+  ptrdiff_t rchars = chars - k;
+  ptrdiff_t rbytes = bytes - kbyte;
+  Lisp_Object b = (mb ? make_uninit_multibyte_string (rchars, rbytes)
+		   : make_uninit_string (rbytes));
+  memcpy (SDATA (b), SDATA (s) + kbyte, rbytes);
+
+  *left = a;
+  *right = b;
+}
+
+/* Split ROOT at character offset K (0 <= K <= length).  */
+static void
+rope_split (Lisp_Object root, ptrdiff_t k, Lisp_Object *left,
+	    Lisp_Object *right)
+{
+  ptrdiff_t n = rope_chars (root);
+  if (k <= 0)
+    {
+      *left = Qnil;
+      *right = root;
+      return;
+    }
+  if (k >= n)
+    {
+      *left = root;
+      *right = Qnil;
+      return;
+  }
+
+  if (STRINGP (root))
+    {
+      rope_split_string (root, k, left, right);
+      return;
+    }
+
+  eassert (rope_node_p (root));
+  Lisp_Object l = AREF (root, ROPE_LEFT);
+  Lisp_Object r = AREF (root, ROPE_RIGHT);
+  ptrdiff_t nl = rope_chars (l);
+  if (k < nl)
+    {
+      Lisp_Object ll, lr;
+      rope_split (l, k, &ll, &lr);
+      *left = ll;
+      *right = rope_join (lr, r);
+    }
+  else if (k == nl)
+    {
+      *left = l;
+      *right = r;
+    }
+  else
+    {
+      Lisp_Object rl, rr;
+      rope_split (r, k - nl, &rl, &rr);
+      *left = rope_join (l, rl);
+      *right = rr;
+    }
+}
+
+/* Copy the bytes [BP,BE) of B's text (gap buffer) to DST.  */
+static void
+rope_copy_buffer_bytes (struct buffer *b, ptrdiff_t bp, ptrdiff_t be,
+			unsigned char *dst)
+{
+  ptrdiff_t gpt = b->text->gpt_byte;
+  if (bp < gpt && gpt < be)
+    {
+      ptrdiff_t n1 = gpt - bp;
+      memcpy (dst, BUF_BYTE_ADDRESS (b, bp), n1);
+      memcpy (dst + n1, BUF_BYTE_ADDRESS (b, gpt), be - gpt);
+    }
+  else
+    memcpy (dst, BUF_BYTE_ADDRESS (b, bp), be - bp);
+}
+
+/* Copy characters [CS,CE) of B's text into an immutable string.  */
+static Lisp_Object
+rope_leaf_from_buffer (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
+{
+  ptrdiff_t bp = buf_charpos_to_bytepos (b, cs);
+  ptrdiff_t be = buf_charpos_to_bytepos (b, ce);
+  ptrdiff_t nchars = ce - cs;
+  ptrdiff_t nbytes = be - bp;
+  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
+  Lisp_Object s = (mb ? make_uninit_multibyte_string (nchars, nbytes)
+		    : make_uninit_string (nbytes));
+  rope_copy_buffer_bytes (b, bp, be, SDATA (s));
+  return s;
+}
+
+/* Build a balanced rope for characters [CS,CE) of B's text.  */
+enum { ROPE_LEAF_CHARS = 4096 };
+
+static Lisp_Object
+rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
+{
+  Lisp_Object root = Qnil;
+  for (ptrdiff_t p = cs; p < ce; )
+    {
+      ptrdiff_t e = min (ce, p + ROPE_LEAF_CHARS);
+      root = rope_join (root, rope_leaf_from_buffer (b, p, e));
+      p = e;
+    }
+  return root;
+}
+
+/* Diagnostic counter: how many times a snapshot had to rebuild the
+   rope from the gap buffer instead of reusing an incrementally updated
+   one.  Exposed to Lisp so tests can prove the fast path is taken.  */
+static uintmax_t rope_rebuild_count;
+
+/* Return the rope matching B's current text, rebuilding it if a change
+   was not applied incrementally.  */
+static Lisp_Object
+buffer_rope_sync (struct buffer *b)
+{
+  if (b->text->rope_valid
+      && b->text->rope_modiff == b->text->chars_modiff)
+    return b->text->rope;
+
+  rope_rebuild_count++;
+  Lisp_Object root = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
+  b->text->rope = root;
+  b->text->rope_modiff = b->text->chars_modiff;
+  b->text->rope_pre_modiff = 0;
+  b->text->rope_valid = true;
+  return root;
+}
+
+/* Record that the gap buffer is about to change.  Called by
+   signal_before_change after the user's before-change hooks ran.  */
+void
+buffer_rope_before_change (struct buffer *b)
+{
+  if (b->text->rope_valid)
+    {
+      b->text->rope_pre_modiff = b->text->chars_modiff;
+      b->text->rope_before_valid = true;
+    }
+}
+
+/* Invalidate a maintained rope whose relationship to the gap buffer is
+   no longer known; the next snapshot rebuilds it.  */
+static void
+buffer_rope_drop (struct buffer *b)
+{
+  b->text->rope = Qnil;
+  b->text->rope_modiff = 0;
+  b->text->rope_pre_modiff = 0;
+  b->text->rope_valid = false;
+  b->text->rope_before_valid = false;
+}
+
+/* Apply one completed change to the rope.  CHARPOS is the change start
+   in characters, LENDEL the number of characters deleted, LENINS the
+   number inserted.  Called by signal_after_change, before any Lisp
+   after-change hook can run.  */
+void
+buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
+			  ptrdiff_t lendel, ptrdiff_t lenins)
+{
+  bool had_before = b->text->rope_before_valid;
+  b->text->rope_before_valid = false;
+
+  /* Nothing to maintain until the first snapshot has built the rope.  */
+  if (!b->text->rope_valid)
+    return;
+
+  if (!had_before
+      || b->text->rope_pre_modiff != b->text->rope_modiff)
+    {
+      buffer_rope_drop (b);
+      return;
+    }
+
+  ptrdiff_t off = charpos - BUF_BEG (b);
+  if (off < 0 || lendel < 0 || lenins < 0
+      || rope_chars (b->text->rope) < off + lendel)
+    {
+      buffer_rope_drop (b);
+      return;
+    }
+
+  Lisp_Object left, rest, middle, right;
+  rope_split (b->text->rope, off, &left, &rest);
+  rope_split (rest, lendel, &middle, &right);
+  if (rope_chars (middle) != lendel)
+    {
+      buffer_rope_drop (b);
+      return;
+    }
+
+  Lisp_Object inserted
+    = rope_from_buffer_range (b, charpos, charpos + lenins);
+  Lisp_Object joined = rope_join (left, rope_join (inserted, right));
+
+  if (rope_chars (joined) != BUF_Z (b) - BUF_BEG (b)
+      || rope_bytes (joined) != BUF_Z_BYTE (b) - BUF_BEG_BYTE (b))
+    {
+      buffer_rope_drop (b);
+      return;
+    }
+
+  b->text->rope = joined;
+  b->text->rope_modiff = b->text->chars_modiff;
+}
+
+/* Append the bytes of ROOT to *P in text order.  */
+static void
+rope_write_bytes (Lisp_Object root, unsigned char **p)
+{
+  if (NILP (root))
+    return;
+  if (STRINGP (root))
+    {
+      ptrdiff_t n = SBYTES (root);
+      memcpy (*p, SDATA (root), n);
+      *p += n;
+      return;
+    }
+  eassert (rope_node_p (root));
+  rope_write_bytes (AREF (root, ROPE_LEFT), p);
+  rope_write_bytes (AREF (root, ROPE_RIGHT), p);
+}
+
 DEFUN ("buffer-snapshot", Fbuffer_snapshot, Sbuffer_snapshot, 0, 1, 0,
        doc: /* Return an immutable snapshot of BUFFER's text.
 BUFFER defaults to the current buffer.  The snapshot is a vector
-[SNAPSHOT-BUFFER TEXT MODIFF]: TEXT is a fresh string with the whole
-buffer text (narrowing is ignored) at the time of the call, and MODIFF
-is the buffer's character-change tick then.
-`buffer-snapshot-valid-p' tells whether the buffer has changed since.
+[SNAPSHOT-BUFFER ROPE MODIFF MULTIBYTE]: ROPE is an internal chunked
+text tree, MODIFF is the buffer's character-change tick then, and
+MULTIBYTE records the buffer's multibyteness.  Narrowing is ignored.
 
-This is worker-VM stage 3 in its first form: a worker thread can read
-TEXT without touching buffer internals, and an optimistic result is
-committed only if the snapshot is still valid.  */)
+ROPE is an implementation detail; do not inspect or mutate it with
+vector primitives (doing so would corrupt a live buffer's rope).  Use
+`buffer-snapshot-text' to obtain a flat string, or
+`buffer-snapshot-valid-p' to test optimistic validity.
+
+Taking the snapshot is O(1) once the buffer's rope exists (the first
+snapshot after a change that bypassed the modification hooks rebuilds
+it).  */)
   (Lisp_Object buffer)
 {
   struct buffer *b = decode_buffer (buffer);
-  ptrdiff_t n1 = b->text->gpt_byte - 1;
-  ptrdiff_t n2 = b->text->z_byte - b->text->gpt_byte;
-  ptrdiff_t chars = b->text->z - 1;
-  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
-  Lisp_Object text
-    = mb ? make_uninit_multibyte_string (chars, n1 + n2)
-    : make_uninit_string (n1 + n2);
-  unsigned char *dst = SDATA (text);
-  memcpy (dst, b->text->beg, n1);
-  memcpy (dst + n1,
-	  b->text->beg + b->text->gpt_byte + b->text->gap_size - 1, n2);
-  Lisp_Object snap = make_uninit_vector (3);
+  Lisp_Object root = buffer_rope_sync (b);
+  Lisp_Object snap = make_uninit_vector (4);
   ASET (snap, 0, BUFFERP (buffer) ? buffer : Fcurrent_buffer ());
-  ASET (snap, 1, text);
+  ASET (snap, 1, root);
   ASET (snap, 2, modiff_to_integer (b->text->chars_modiff));
+  ASET (snap, 3, NILP (BVAR (b, enable_multibyte_characters)) ? Qnil : Qt);
   return snap;
+}
+
+DEFUN ("buffer-snapshot-text", Fbuffer_snapshot_text,
+       Sbuffer_snapshot_text, 1, 1, 0,
+       doc: /* Return SNAPSHOT's text as a flat string.
+This copies the immutable rope; it does not touch the buffer.  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_VECTOR (snapshot);
+  if (ASIZE (snapshot) < 3 || !BUFFERP (AREF (snapshot, 0)))
+    error ("Not a buffer snapshot");
+
+  Lisp_Object root = AREF (snapshot, 1);
+  bool mb = ASIZE (snapshot) >= 4 && !NILP (AREF (snapshot, 3));
+  ptrdiff_t chars = rope_chars (root);
+  ptrdiff_t bytes = rope_bytes (root);
+  Lisp_Object text = (mb ? make_uninit_multibyte_string (chars, bytes)
+		     : make_uninit_string (bytes));
+  unsigned char *p = SDATA (text);
+  rope_write_bytes (root, &p);
+  eassert (p == SDATA (text) + bytes);
+  return text;
+}
+
+DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
+       Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
+       doc: /* Return how many times a snapshot rebuilt its rope from the text.
+A snapshot normally reuses the incrementally maintained immutable rope;
+this counts the fallbacks (first use, or a change that bypassed the
+modification hooks).  Intended for tests and diagnostics.  */)
+  (void)
+{
+  return make_fixnum (rope_rebuild_count);
 }
 
 DEFUN ("buffer-snapshot-valid-p", Fbuffer_snapshot_valid_p,
@@ -1718,9 +2174,8 @@ discard the result computed from it.  */)
   (Lisp_Object snapshot)
 {
   CHECK_VECTOR (snapshot);
-  if (ASIZE (snapshot) != 3
+  if ((ASIZE (snapshot) != 3 && ASIZE (snapshot) != 4)
       || !BUFFERP (AREF (snapshot, 0))
-      || !STRINGP (AREF (snapshot, 1))
       || !FIXNUMP (AREF (snapshot, 2)))
     error ("Not a buffer snapshot");
   struct buffer *b = XBUFFER (AREF (snapshot, 0));
@@ -2829,6 +3284,14 @@ current buffer is cleared.  */)
   /* Do nothing if nothing actually changes.  */
   if (NILP (flag) == NILP (BVAR (current_buffer, enable_multibyte_characters)))
     return flag;
+
+  /* The rope's leaves are byte images captured under the old
+     multibyteness; rebuild on the next snapshot.  */
+  current_buffer->text->rope = Qnil;
+  current_buffer->text->rope_modiff = 0;
+  current_buffer->text->rope_pre_modiff = 0;
+  current_buffer->text->rope_valid = false;
+  current_buffer->text->rope_before_valid = false;
 
   /* Don't record these buffer changes.  We will put a special undo entry
      instead.  */
@@ -6222,6 +6685,8 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sinternal__set_buffer_modified_tick);
   defsubr (&Sbuffer_chars_modified_tick);
   defsubr (&Sbuffer_snapshot);
+  defsubr (&Sbuffer_snapshot_text);
+  defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_valid_p);
   defsubr (&Srename_buffer);
   defsubr (&Sother_buffer);

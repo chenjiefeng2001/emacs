@@ -81,6 +81,11 @@ Other facts:
   with a per-chunk generation, updated on write.  That is a design
   item, not a code item yet.
 
+Update (2026-12-09): the chunk table did land, as an immutable AVL
+rope of Lisp strings maintained next to the gap buffer; see section 9
+for the mechanism, the verified behaviour, and the one thing that is
+still not implemented (a lazy write barrier).
+
 ## 4. Audit -- stage 4 (event loop + channels)
 
 - keyboard.c/process.c already funnel blocking through
@@ -437,3 +442,119 @@ the log.  The poll form is what is shipped.
   as a file name, making Emacs hang after the measurement and the
   runner report `rc=124`) was fixed; only runs from the fixed harness
   are reported above.
+
+## 9. Persistent rope (stage 3, second form, 2026-12-09)
+
+The buffer still edits through its gap buffer.  Next to it, a persistent
+rope holds the same text as an immutable AVL tree; taking a snapshot
+stores the current root, so it is O(1) with no copying.  This is the
+"chunk table with a per-chunk generation" option from section 3, not a
+page-protection CoW.
+
+Representation (src/buffer.c):
+
+- a leaf is an immutable Lisp string of up to 4096 characters;
+- an internal node is a 6-element immutable vector holding
+  [LEFT RIGHT CHARS BYTES LINES HEIGHT];
+- nil is the empty rope; nodes are never mutated after creation;
+- the buffer keeps `rope', `rope_modiff', `rope_pre_modiff',
+  `rope_valid', `rope_before_valid' at the end of `struct buffer_text'.
+
+Snapshot surface:
+
+- `buffer-snapshot' now returns `[BUFFER ROPE MODIFF MULTIBYTE]'.
+  MODIFF is `chars_modiff' at snapshot time; MULTIBYTE is the buffer's
+  multibyteness then.  Narrowing is still ignored.
+- `buffer-snapshot-text' walks the rope into a fresh flat string
+  (always a copy, so callers cannot mutate a snapshot leaf).
+- `buffer-snapshot-valid-p' is unchanged: live buffer and the same
+  `chars_modiff'.  Text-property-only changes bump `modiff' but not
+  `chars_modiff', so they do not invalidate a text snapshot.
+- `buffer-snapshot-rope-rebuilds' is a diagnostics/test counter of how
+  many snapshots had to rebuild the rope from the gap buffer.
+
+Incremental maintenance:
+
+- The first snapshot builds the rope from the gap buffer (O(buffer)).
+- `signal_before_change' records `rope_pre_modiff = chars_modiff' if the
+  rope was valid; `signal_after_change' then splits the rope at the
+  change start, replaces the deleted range with a rope of the inserted
+  range, and checks the new character and byte lengths against the gap
+  buffer.  Any mismatch drops the rope; the next snapshot rebuilds it.
+- This runs before the `inhibit_modification_hooks' early return, so
+  suppressed-but-real edits still update or drop the rope.
+- `combine-after-change-calls' edits update the rope one by one; the
+  replay of the synthetic merged range through `signal_after_change' is
+  skipped (`replaying_combined_change'), because applying it again
+  would double-apply the change.
+- Changes that bypass the hooks (`signal_after_change' without a
+  matching before-change, C code that rewrites text directly) leave
+  `rope_modiff != chars_modiff'; the next snapshot sees that mismatch
+  and rebuilds.  A missed hook costs time, never correctness.
+- `set-buffer-multibyte' clears the rope (leaves are byte images of the
+  old representation); `reset_buffer' clears only the buffer's own
+  `own_text', so an indirect buffer cannot disturb its base's rope.
+- `buffer-swap-text' swaps the whole `own_text', so the rope moves with
+  the text; the mandatory `chars_modiff' bump then makes the next
+  snapshot rebuild the (already correct) rope.  Covered by ERT.
+
+GC and dump:
+
+- `mark_buffer' (alloc.c) marks `buffer->text->rope'; `fix_buffer'
+  (igc.c) fixes `b->own_text.rope'; indirect buffers share the base's
+  `text', so the rope is reached once through the base.
+- pdumper dumps `own_text.rope' for base buffers only, next to the
+  other `own_text' fields; the `struct buffer_text' layout hash was
+  updated to `HASH_buffer_text_1C0C734C65'.
+
+Verification (MPS + threads, WSL2, final binary):
+
+- buffer suite 424 tests, 423 expected, 0 unexpected, 1 skipped
+  (`test-line-spacing`); the 16 `buffer-snapshot*' ERT cover basic,
+  multibyte, unibyte, narrowing, indirect buffers, random edits,
+  persistent old revisions, GC survival, erase+refill, swap-text,
+  combine-after-change, and "no rebuild on ordinary edits".
+- alloc 4/4, undo 19/19, eval 27/27, thread 48/48, lread 55/55.
+- editfns 33/33, textprop 3/3, marker 4/4, indent 3/3, fileio 15/15
+  (4 skipped).
+- Negative check: patching `buffer_rope_after_change' in the build tree
+  to always drop the rope makes `buffer-snapshot-rope-reused-across-
+  edits' fail (1 unexpected); restoring the real code passes it again.
+  The test therefore exercises the incremental path, not just the
+  fallback.
+
+Measurement (1,000,000 characters, batch; five back-to-back runs of
+the same script; the very first cold run reached 13.3 ms / 2.1 ms and
+is excluded as an outlier):
+
+- first snapshot that builds the rope: 1.32-2.17 ms (median 1.45);
+- flat copy (`buffer-string'): 352-377 us;
+- steady-state `buffer-snapshot' (2000 calls): 0.20-0.24 us per call
+  (median 0.21) -- the 1 us acceptance target is met;
+- insert+snapshot+delete+snapshot cycle repeated 500 times near the
+  middle: 1.0-1.2 us per cycle, with 0 extra rope rebuilds.
+
+The script lives in the temp workspace, not the repo.  The rebuild
+count comes from `buffer-snapshot-rope-rebuilds`, so the 0 is a
+mechanism check, not a timing inference.
+
+Honest limits:
+
+- There is no lazy write barrier: MPS offers no page-protection CoW for
+  Lisp objects, so the first snapshot is O(buffer) and every change
+  copies only the touched O(log n) path but allocates fresh nodes.
+- A change that reaches `signal_after_change' without its before-change
+  hook (several callproc/coding/fileio paths do this) drops the rope and
+  makes the next snapshot O(buffer) again.  Correctness is unaffected;
+  the cost is unmeasured per call site.
+- `rope_lines' is maintained but not yet consumed; `buffer-snapshot-o1-
+  after-first' uses a deliberately loose 200 us threshold, so it proves
+  "not O(buffer)", not a hard constant.
+- Snapshot vectors keep the source buffer alive through AREF 0; the
+  optimistic-commit rule still requires checking `buffer-snapshot-valid-p'
+  before using a computed result.
+- The rope root is exposed as AREF 1 because Lisp has no immutable
+  vectors; the docstring now marks it opaque, but a caller that still
+  calls `aset' on it could corrupt the buffer's live rope.  Hiding it
+  would need a new pseudovector type (print.c, data.c cl-type-of, igc),
+  which is deliberately left out of this increment.

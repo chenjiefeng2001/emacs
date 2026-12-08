@@ -2997,7 +2997,7 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
 #if CHECK_STRUCTS && !defined HASH_buffer_46DA92A241
 # error "buffer changed. See CHECK_STRUCTS comment in config.h."
 #endif
-#if CHECK_STRUCTS && !defined HASH_buffer_text_07D802E2D4
+#if CHECK_STRUCTS && !defined HASH_buffer_text_1C0C734C65
 # error "buffer_text changed. See CHECK_STRUCTS comment in config.h."
 #endif
 
@@ -3076,6 +3076,11 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
       dump_field_lv_rawptr (ctx, out, buffer, &buffer->own_text.markers,
                             Lisp_Vectorlike, WEIGHT_NORMAL);
 #endif
+      dump_field_lv (ctx, out, buffer, &buffer->own_text.rope, WEIGHT_NORMAL);
+      DUMP_FIELD_COPY (out, buffer, own_text.rope_modiff);
+      DUMP_FIELD_COPY (out, buffer, own_text.rope_pre_modiff);
+      DUMP_FIELD_COPY (out, buffer, own_text.rope_valid);
+      DUMP_FIELD_COPY (out, buffer, own_text.rope_before_valid);
       DUMP_FIELD_COPY (out, buffer, own_text.inhibit_shrinking);
       DUMP_FIELD_COPY (out, buffer, own_text.redisplay);
     }

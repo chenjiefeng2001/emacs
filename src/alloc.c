@@ -6571,6 +6571,10 @@ mark_buffer (struct buffer *buffer)
 
   mark_interval_tree (buffer_intervals (buffer));
 
+  /* Worker-VM v2.0: the persistent rope is a graph of plain vectors and
+     strings reached from the text, not from the buffer's vector part.  */
+  mark_object (buffer->text->rope);
+
   /* For now, we just don't mark the undo_list.  It's done later in
      a special way just before the sweep phase, and after stripping
      some of its elements that are not needed any more.

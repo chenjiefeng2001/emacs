@@ -305,11 +305,34 @@ struct buffer_text
 
     /* True if it needs to be redisplayed.  */
     bool_bf redisplay : 1;
+
+    /* Worker-VM v2.0: persistent chunked text (a rope).  ROPE is an
+       immutable AVL tree of Lisp strings (see buffer.c); it is nil for
+       an empty buffer.  ROPE_VALID is true when ROPE corresponds to
+       ROPE_MODIFF, which in turn is the CHARS_MODIFF value at the last
+       successful sync.  A change that cannot be applied incrementally
+       (because it bypassed the before/after change hooks) clears
+       ROPE_VALID, and the next snapshot rebuilds from the gap buffer.
+       ROPE_PRE_MODIFF and ROPE_BEFORE_VALID record that
+       signal_before_change ran for the change about to complete, so
+       signal_after_change can update the rope only when it was in sync
+       before the change.  */
+    Lisp_Object rope;
+    modiff_count rope_modiff;
+    modiff_count rope_pre_modiff;
+    bool_bf rope_valid : 1;
+    bool_bf rope_before_valid : 1;
   };
 
 /* Most code should use this macro to access Lisp fields in struct buffer.  */
 
 #define BVAR(buf, field) ((buf)->field ## _)
+
+/* Worker-VM v2.0 rope maintenance hooks (implemented in buffer.c).
+   Called from insdel.c around every text change.  */
+extern void buffer_rope_before_change (struct buffer *);
+extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
+				      ptrdiff_t);
 
 /* Max number of builtin per-buffer variables.  */
 enum { MAX_PER_BUFFER_VARS = 50 };
