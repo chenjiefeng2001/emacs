@@ -1677,6 +1677,57 @@ buffer as BUFFER.  */)
 {
   return modiff_to_integer (BUF_CHARS_MODIFF (decode_buffer (buffer)));
 }
+
+DEFUN ("buffer-snapshot", Fbuffer_snapshot, Sbuffer_snapshot, 0, 1, 0,
+       doc: /* Return an immutable snapshot of BUFFER's text.
+BUFFER defaults to the current buffer.  The snapshot is a vector
+[SNAPSHOT-BUFFER TEXT MODIFF]: TEXT is a fresh string with the whole
+buffer text (narrowing is ignored) at the time of the call, and MODIFF
+is the buffer's character-change tick then.
+`buffer-snapshot-valid-p' tells whether the buffer has changed since.
+
+This is worker-VM stage 3 in its first form: a worker thread can read
+TEXT without touching buffer internals, and an optimistic result is
+committed only if the snapshot is still valid.  */)
+  (Lisp_Object buffer)
+{
+  struct buffer *b = decode_buffer (buffer);
+  ptrdiff_t n1 = b->text->gpt_byte - 1;
+  ptrdiff_t n2 = b->text->z_byte - b->text->gpt_byte;
+  ptrdiff_t chars = b->text->z - 1;
+  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
+  Lisp_Object text
+    = mb ? make_uninit_multibyte_string (chars, n1 + n2)
+    : make_uninit_string (n1 + n2);
+  unsigned char *dst = SDATA (text);
+  memcpy (dst, b->text->beg, n1);
+  memcpy (dst + n1,
+	  b->text->beg + b->text->gpt_byte + b->text->gap_size - 1, n2);
+  Lisp_Object snap = make_uninit_vector (3);
+  ASET (snap, 0, BUFFERP (buffer) ? buffer : Fcurrent_buffer ());
+  ASET (snap, 1, text);
+  ASET (snap, 2, modiff_to_integer (b->text->chars_modiff));
+  return snap;
+}
+
+DEFUN ("buffer-snapshot-valid-p", Fbuffer_snapshot_valid_p,
+       Sbuffer_snapshot_valid_p, 1, 1, 0,
+       doc: /* Non-nil if SNAPSHOT's buffer has not changed since the snapshot.
+A stale snapshot is not an error: the optimistic-commit rule is to
+discard the result computed from it.  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_VECTOR (snapshot);
+  if (ASIZE (snapshot) != 3
+      || !BUFFERP (AREF (snapshot, 0))
+      || !STRINGP (AREF (snapshot, 1))
+      || !FIXNUMP (AREF (snapshot, 2)))
+    error ("Not a buffer snapshot");
+  struct buffer *b = XBUFFER (AREF (snapshot, 0));
+  return (BUFFER_LIVE_P (b)
+	  && BUF_CHARS_MODIFF (b) == XFIXNUM (AREF (snapshot, 2)))
+    ? Qt : Qnil;
+}
 
 DEFUN ("rename-buffer", Frename_buffer, Srename_buffer, 1, 2,
        "(list (read-string \"Rename buffer (to new name): \" \
@@ -6170,6 +6221,8 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_modified_tick);
   defsubr (&Sinternal__set_buffer_modified_tick);
   defsubr (&Sbuffer_chars_modified_tick);
+  defsubr (&Sbuffer_snapshot);
+  defsubr (&Sbuffer_snapshot_valid_p);
   defsubr (&Srename_buffer);
   defsubr (&Sother_buffer);
   defsubr (&Sbuffer_enable_undo);

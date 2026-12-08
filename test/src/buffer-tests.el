@@ -8687,4 +8687,52 @@ Finally, kill the buffer and its temporary file."
                         (funcall size-with-text (+ x y))
                         (funcall size-with-text (cons x y))))))))
 
+;;; buffer-snapshot (worker-VM stage 3, first form)
+
+(ert-deftest buffer-snapshot-basic ()
+  (with-temp-buffer
+    (insert "hello")
+    (let ((snap (buffer-snapshot)))
+      (should (eq (aref snap 0) (current-buffer)))
+      (should (equal (aref snap 1) "hello"))
+      (should (buffer-snapshot-valid-p snap))
+      (goto-char (point-min))
+      (insert "X")
+      (should-not (buffer-snapshot-valid-p snap))
+      ;; the snapshot text itself is immutable and unchanged
+      (should (equal (aref snap 1) "hello")))))
+
+(ert-deftest buffer-snapshot-multibyte ()
+  (with-temp-buffer
+    (insert "h飞llo")
+    (let ((snap (buffer-snapshot)))
+      (should (equal (aref snap 1) "h飞llo"))
+      (should (= (length (aref snap 1)) 5)))))
+
+(ert-deftest buffer-snapshot-other-buffer ()
+  (let ((other (generate-new-buffer " *snap-other*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer other (insert "other-text"))
+          (let ((snap (buffer-snapshot other)))
+            (should (eq (aref snap 0) other))
+            (should (equal (aref snap 1) "other-text"))
+            (should (buffer-snapshot-valid-p snap))))
+      (kill-buffer other))))
+
+(ert-deftest buffer-snapshot-killed-buffer ()
+  (let* ((other (generate-new-buffer " *snap-kill*"))
+         (snap (progn (with-current-buffer other (insert "x"))
+                      (buffer-snapshot other))))
+    (kill-buffer other)
+    (should-not (buffer-snapshot-valid-p snap))))
+
+(ert-deftest buffer-snapshot-narrowing-ignored ()
+  (with-temp-buffer
+    (insert "abcdef")
+    (save-restriction
+      (narrow-to-region 3 5)
+      (let ((snap (buffer-snapshot)))
+        (should (equal (aref snap 1) "abcdef"))))))
+
 ;;; buffer-tests.el ends here
