@@ -138,6 +138,15 @@ still open.  Two things were learned while wiring the channel:
   the GC: print.c and cl-type-of (data.c) both abort on an unknown
   PVEC_CHANNEL.  ERT printing a channel in a failure backtrace found
   it; both cases are in 19750b2.
+- MPS vs old GC on the compressed-soak testbed (one protocol, arms
+  comparable only among themselves): old-GC baseline type-c p50
+  5.98 -> 55.19 ms (9.2x growth, one run); MPS worker build
+  11.97 -> 69.75 (5.8x) and 8.10 -> 46.36 (5.7x, two runs).  MPS
+  does NOT remove the aging, its w1 baseline is higher, and the
+  growth factor looks lower -- suggestive only: N=2 vs N=1 and
+  different builds, no controlled claim (doctrine 3).  What it does
+  show is that the drift survives a completely different GC, which
+  fits DRIFT_MICRO_PROBES.md's multi-carrier finding.
 - The event-loop wakeup fd could NOT be verified in this environment:
   wait_reading_process_output skips fd callbacks entirely while stdin
   is readable (`no_avail', process.c:5683-5700), and every
