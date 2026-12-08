@@ -128,7 +128,11 @@ its own design pass -- then stage 3 (buffer snapshots).
 
 Update (2026-12-08): VM lifetime cleanup landed (1e339c9) and so did
 the channel core (19750b2); the isolation ERT case also covers Int/Bool
-(de18361).  Two things were learned while wiring the channel:
+(de18361).  Stage 3's first form is in as well (c78fb35):
+`buffer-snapshot' returns [BUFFER TEXT MODIFF] with TEXT an immutable
+flat copy of the whole buffer text and `buffer-snapshot-valid-p' the
+optimistic-commit check.  Chunked copy-on-write for large buffers is
+still open.  Two things were learned while wiring the channel:
 
 - A new pseudovector type must be registered EVERYWHERE, not just in
   the GC: print.c and cl-type-of (data.c) both abort on an unknown
