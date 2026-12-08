@@ -121,10 +121,20 @@ Landed since the audit (all green builds, MPS + threads):
 - de18361  Lisp_Fwd_VM_Int / Lisp_Fwd_VM_Bool: all three DEFVAR kinds
            are VM-relative.
 
-Remaining on this axis (recorded, not hidden): plain Lisp defvars live
-in the shared symbol cell; the obarray is shared.  The next increments
-are (a) per-VM symbol value tables -- the real stage-2 crux, needing
-its own design pass -- then stage 3 (buffer snapshots).
+Update (2026-12-08, later): the stage-2 crux landed in a conservative
+first form (6cc4eb6): a non-main VM can hold its own values for plain
+Lisp symbols in an override alist inside the VM context (part of its
+ambiguous root).  SYMBOL_VAL / SET_SYMBOL_VAL only divert when an
+override already exists, overrides are created only at safe allocation
+points (set_internal), and let binds/unwinds through the same table
+with no new specpdl kind.  ERT proves setq and let isolation plus GC
+inside the worker (thread-tests 42/42).
+
+Remaining, recorded: the obarray is still shared; override lookup is
+O(n) per access in a worker; overrides live as long as the VM; and the
+main VM carries one TLS compare per symbol access.  Next: chunked CoW
+snapshots (stage 3 second form) and the event-loop wakeup (needs a
+genuinely interactive test setup).
 
 Update (2026-12-08): VM lifetime cleanup landed (1e339c9) and so did
 the channel core (19750b2); the isolation ERT case also covers Int/Bool
