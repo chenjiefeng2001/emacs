@@ -1743,6 +1743,25 @@ DEFUN ("set", Fset, Sset, 2, 2, 0,
    local.  If BINDFLAG is SET_INTERNAL_BIND or SET_INTERNAL_UNBIND, we
    don't do that.  */
 
+/* Create or update this VM's plain-variable override for SYMBOL.
+   Safe allocation point only: this conses.  Worker-VM stage 2.  */
+void
+vm_symbol_set_override (Lisp_Object symbol, Lisp_Object value)
+{
+  for (Lisp_Object tail = current_vm->symbol_overrides;
+       CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object entry = XCAR (tail);
+      if (EQ (XCAR (entry), symbol))
+	{
+	  XSETCDR (entry, value);
+	  return;
+	}
+    }
+  current_vm->symbol_overrides
+    = Fcons (Fcons (symbol, value), current_vm->symbol_overrides);
+}
+
 void
 set_internal (Lisp_Object symbol, Lisp_Object newval, Lisp_Object where,
               enum Set_Internal_Bind bindflag)
@@ -1786,7 +1805,15 @@ set_internal (Lisp_Object symbol, Lisp_Object newval, Lisp_Object where,
   switch (sym->u.s.redirect)
     {
     case SYMBOL_VARALIAS: sym = SYMBOL_ALIAS (sym); goto start;
-    case SYMBOL_PLAINVAL: SET_SYMBOL_VAL (sym , newval); return;
+    case SYMBOL_PLAINVAL:
+      /* In an isolated VM, keep the value in the VM's own table: the
+	 symbol cell belongs to the main VM.  This is a safe
+	 allocation point, so the override may be created here.  */
+      if (current_vm != &main_vm_ctx)
+	vm_symbol_set_override (symbol, newval);
+      else
+	SET_SYMBOL_VAL (sym, newval);
+      return;
     case SYMBOL_LOCALIZED:
       {
 	struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (sym);

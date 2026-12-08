@@ -728,8 +728,11 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 	  {
 	    Lisp_Object sym = vectorp[arg];
 	    Lisp_Object val = POP;
+	    /* An isolated VM must go through set_internal, which keeps
+	       the value in the VM's own table (worker-VM stage 2).  */
 	    if (XBARE_SYMBOL (sym)->u.s.redirect == SYMBOL_PLAINVAL
-		&& !XBARE_SYMBOL (sym)->u.s.trapped_write)
+		&& !XBARE_SYMBOL (sym)->u.s.trapped_write
+		&& current_vm == &main_vm_ctx)
 	      SET_SYMBOL_VAL (XBARE_SYMBOL (sym), val);
 	    else
               set_internal (sym, val, Qnil, SET_INTERNAL_SET);

@@ -962,6 +962,12 @@ typedef EMACS_UINT Lisp_Word_tag;
 struct emacs_vm_ctx
 {
   struct emacs_globals globals;
+
+  /* Alist (SYMBOL . VALUE) of this VM's plain-variable values.  Only
+     ever populated for non-main VMs; the main VM keeps using the
+     symbol cells themselves (worker-VM stage 2).  Scanned as part of
+     the VM's ambiguous GC root.  */
+  Lisp_Object symbol_overrides;
 };
 
 extern struct emacs_vm_ctx main_vm_ctx;
@@ -970,6 +976,10 @@ extern struct emacs_vm_ctx main_vm_ctx;
    it to the VM that owns the specpdl being (un)bound.  MSVC needs
    /std:c11 or __declspec(thread); MinGW, clang and gcc accept this.  */
 extern _Thread_local struct emacs_vm_ctx *current_vm;
+
+/* Create or update this VM's plain-variable override for SYMBOL.  Only
+   call at a safe allocation point (data.c).  */
+extern void vm_symbol_set_override (Lisp_Object symbol, Lisp_Object value);
 
 /* Header of vector-like objects.  This documents the layout constraints on
    vectors and pseudovectors (objects of PVEC_xxx subtype).  It also prevents
@@ -2389,10 +2399,36 @@ typedef jmp_buf sys_jmp_buf;
 
 /* Value is name of symbol.  */
 
+/* Worker-VM plain-variable indirection (stage 2): a non-main VM can
+   hold its own value for a plain symbol in current_vm->
+   symbol_overrides.  The main VM never does, so the common path is one
+   TLS load and a pointer compare.  These helpers never allocate:
+   overrides are created only at safe points (data.c
+   vm_symbol_set_override).  */
+INLINE Lisp_Object
+vm_symbol_override (struct Lisp_Symbol *sym)
+{
+  Lisp_Object key = make_lisp_symbol (sym);
+  for (Lisp_Object tail = current_vm->symbol_overrides;
+       CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object entry = XCAR (tail);
+      if (EQ (XCAR (entry), key))
+	return XCDR (entry);
+    }
+  return Qunbound;
+}
+
 INLINE Lisp_Object
 SYMBOL_VAL (struct Lisp_Symbol *sym)
 {
   eassert (sym->u.s.redirect == SYMBOL_PLAINVAL);
+  if (current_vm != &main_vm_ctx)
+    {
+      Lisp_Object v = vm_symbol_override (sym);
+      if (!EQ (v, Qunbound))
+	return v;
+    }
   return sym->u.s.val.value;
 }
 
@@ -2419,6 +2455,20 @@ INLINE void
 SET_SYMBOL_VAL (struct Lisp_Symbol *sym, Lisp_Object v)
 {
   eassert (sym->u.s.redirect == SYMBOL_PLAINVAL);
+  if (current_vm != &main_vm_ctx)
+    {
+      Lisp_Object key = make_lisp_symbol (sym);
+      for (Lisp_Object tail = current_vm->symbol_overrides;
+	   CONSP (tail); tail = XCDR (tail))
+	{
+	  Lisp_Object entry = XCAR (tail);
+	  if (EQ (XCAR (entry), key))
+	    {
+	      XSETCDR (entry, v);
+	      return;
+	    }
+	}
+    }
   sym->u.s.val.value = v;
 }
 

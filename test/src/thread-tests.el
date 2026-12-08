@@ -575,4 +575,35 @@
     (should (equal (channel-receive ch) '(1 2 3)))
     (should (eq (channel-receive ch) 'x))))
 
+(defvar threads-test--plain 1)
+
+(ert-deftest threads-test-isolated-vm-plain-symbol ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (let ((saved threads-test--plain))
+    (unwind-protect
+        (progn
+          (setq threads-test--plain 1)
+          ;; an isolated setq stays private
+          (should (equal
+                   (thread-join
+                    (make-thread (lambda ()
+                                   (setq threads-test--plain 2)
+                                   (garbage-collect)
+                                   threads-test--plain)
+                                 nil nil t))
+                   2))
+          (should (equal threads-test--plain 1))
+          ;; an isolated let is private too
+          (should (equal
+                   (thread-join
+                    (make-thread (lambda ()
+                                   (let ((threads-test--plain 10))
+                                     (garbage-collect)
+                                     threads-test--plain))
+                                 nil nil t))
+                   10))
+          (should (equal threads-test--plain 1)))
+      (setq threads-test--plain saved))))
+
 ;;; thread-tests.el ends here

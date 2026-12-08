@@ -164,8 +164,9 @@ vm_create_isolated (void)
      they point to; the obarray itself stays shared, so isolation is of
      the globals slots, not of the symbol table (WORKER_VM.md).  */
   vm->globals = current_vm->globals;
+  vm->symbol_overrides = Qnil;
 #ifdef HAVE_MPS
-  igc_register_globals_root (&vm->globals, "worker-vm-globals");
+  igc_register_vm_root (vm, sizeof *vm, "worker-vm");
 #endif
   return vm;
 }
