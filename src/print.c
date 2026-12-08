@@ -2046,6 +2046,16 @@ print_vectorlike_unreadable (Lisp_Object obj, bool escapeflag, char *buf,
       printchar ('>', printcharfun);
       return;
 
+    case PVEC_CHANNEL:
+      print_c_string ("#<channel ", printcharfun);
+      {
+	void *p = XCHANNEL (obj);
+	int len = sprintf (buf, "%p", p);
+	strout (buf, len, len, printcharfun);
+      }
+      printchar ('>', printcharfun);
+      return;
+
     case PVEC_MODULE_FUNCTION:
 #ifdef HAVE_MODULES
       {

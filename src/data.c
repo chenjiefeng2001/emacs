@@ -304,6 +304,7 @@ a fixed set of types.  */)
         case PVEC_THREAD: return Qthread;
         case PVEC_MUTEX: return Qmutex;
         case PVEC_CONDVAR: return Qcondition_variable;
+        case PVEC_CHANNEL: return Qchannel;
         case PVEC_TERMINAL: return Qterminal;
         case PVEC_RECORD:
           {
