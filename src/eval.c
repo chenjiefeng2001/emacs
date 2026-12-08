@@ -4287,6 +4287,23 @@ specpdl_unrewind (union specbinding *pdl, int distance, bool vars_only)
 		SET_SYMBOL_VAL (XSYMBOL (sym), old_value);
 		break;
 	      }
+	    /* A forwarded C variable that lives in current_vm->globals
+	       instead of a process-global slot is VM-local too, so the
+	       same stage-5 argument applies.  Buffer-local and kboard
+	       values remain shared state and still take the swap below.  */
+	    if (vars_only
+		&& current_vm != &main_vm_ctx
+		&& SYMBOLP (sym)
+		&& XSYMBOL (sym)->u.s.redirect == SYMBOL_FORWARDED)
+	      {
+		enum Lisp_Fwd_Type ft = XFWDTYPE (SYMBOL_FWD (XSYMBOL (sym)));
+		if (ft == Lisp_Fwd_VM_Obj || ft == Lisp_Fwd_VM_Int
+		    || ft == Lisp_Fwd_VM_Bool)
+		  {
+		    vm_note_switch_skip ();
+		    break;
+		  }
+	      }
 	  }
 	  /* Come here only if make_local_foo was used for the first
 	     time on this var within this let or the symbol is forwarded.  */

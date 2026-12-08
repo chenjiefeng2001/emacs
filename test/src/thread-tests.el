@@ -679,4 +679,35 @@
           (should (equal threads-test--plain 1)))
       (setq threads-test--plain saved))))
 
+;; A forwarded C variable (print-length) is stored in current_vm->globals
+;; for an isolated VM, so its `let' is VM-local and the stage-5 switch
+;; skip must cover it too.
+(ert-deftest threads-test-isolated-vm-forwarded-let-across-switch ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'worker-vm-switch-skips))
+  (let ((saved print-length)
+        (before (worker-vm-switch-skips))
+        (ready (make-channel))
+        (go (make-channel)))
+    (unwind-protect
+        (progn
+          (setq print-length nil)
+          (let ((worker
+                 (make-thread
+                  (lambda ()
+                    (let ((print-length 3))
+                      (channel-send ready 'ready)
+                      (channel-receive go)
+                      (garbage-collect)
+                      print-length))
+                  nil nil t)))
+            (should (eq (channel-receive ready) 'ready))
+            (setq print-length 9)
+            (channel-send go 'go)
+            (should (equal (thread-join worker) 3)))
+          (should (equal print-length 9))
+          (should (> (worker-vm-switch-skips) before)))
+      (setq print-length saved))))
+
 ;;; thread-tests.el ends here

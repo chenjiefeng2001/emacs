@@ -166,9 +166,16 @@ skip is counted by `worker-vm-switch-skips` (a debug helper like
 Verified (MPS + threads): thread-tests 44/44 (new: let across a real
 thread switch with main changing its own value, and worker makunbound
 shadowing), alloc 4/4, buffer 413 (412+1 skip), undo 19/19, eval
-27/27, lread 55/55.  Remaining stage-5 work: buffer-local/forwarded
-bindings still live in shared state and still use the swap; removing
-that needs buffer isolation, which is stage 3's chunked snapshot.
+27/27, lread 55/55.
+
+Follow-up: the skip also covers forwarded C variables whose fwd is a
+VM-kind fwd (Lisp_Fwd_VM_Obj/Int/Bool), because their slot is
+current_vm->globals -- no other VM reads it.  ERT adds a worker `let'
+on print-length across a switch (thread-tests 45/45).  Remaining
+stage-5 work: buffer-local values (SYMBOL_LOCALIZED and
+BUFFER_OBJFWDP) and kboard values still live in shared state and still
+take the swap; removing that needs buffer isolation, which is stage 3's
+chunked snapshot.
 
 Update (2026-12-08): VM lifetime cleanup landed (1e339c9) and so did
 the channel core (19750b2); the isolation ERT case also covers Int/Bool
