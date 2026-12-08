@@ -955,10 +955,10 @@ typedef EMACS_UINT Lisp_Word_tag;
 
 /* One Emacs VM's context -- stage 2 of the worker-VM program
    (WORKER_VM.md): Vxxx accessors go through current_vm, so a second
-   isolated VM can own its own globals.  For now there is a single VM
-   and current_vm always points at main_vm_ctx; DEFVAR_* deliberately
-   keeps using the constant address &main_vm_ctx.globals.f_X because
-   Lisp_Fwd initializers must be constant expressions (audit A1).  */
+   isolated VM can own its own globals.  DEFVAR_* registers a
+   Lisp_Fwd_VM_* whose payload is a constant offsetof into
+   struct emacs_globals, because Lisp_Fwd initializers must be constant
+   expressions (audit A1).  */
 struct emacs_vm_ctx
 {
   struct emacs_globals globals;
@@ -3946,7 +3946,7 @@ extern void defvar_kboard (struct Lisp_Fwd const *, char const *);
    E.g., the global "cons_cells_consed" is declared as "int
    f_cons_cells_consed" in globals.h, but there is a define:
 
-      #define cons_cells_consed globals.f_cons_cells_consed
+      #define cons_cells_consed current_vm->globals.f_cons_cells_consed
 
    All C code uses the `cons_cells_consed' name.  This is all done
    this way to support indirection for multi-threaded Emacs.

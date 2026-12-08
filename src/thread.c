@@ -92,8 +92,8 @@ release_global_lock (void)
    (a copy at creation, registered as an MPS root).  Accessed under
    the global lock, except in run_thread at thread start where the
    entry was written before the OS thread was created.  Entries are
-   never removed (the aborted/ended thread's VM stays rooted): a
-   documented leak of the demo, not a correctness issue.  */
+   removed by vm_remove_thread when the thread exits or when creation
+   fails.  */
 
 #define VM_SLOTS 64
 static struct
@@ -111,6 +111,7 @@ vm_for_thread (struct thread_state *ts)
   return &main_vm_ctx;
 }
 
+#ifdef HAVE_MPS
 static void
 vm_set_thread (struct thread_state *ts, struct emacs_vm_ctx *vm)
 {
@@ -129,12 +130,15 @@ vm_set_thread (struct thread_state *ts, struct emacs_vm_ctx *vm)
       }
   emacs_abort ();		/* registry exhausted */
 }
+#endif /* HAVE_MPS */
 
 /* Release a dead thread's VM, if it had one of its own, and forget the
-   registry entry.  Called by the thread itself at exit, still under the
-   global lock.  */
+   registry entry.  Called with the global lock held.  RESET_CURRENT is
+   true when the calling thread is the one exiting (its TLS pointer must
+   not outlive the freed context); false when the caller is another
+   thread cleaning up a failed thread creation.  */
 static void
-vm_remove_thread (struct thread_state *ts)
+vm_remove_thread (struct thread_state *ts, bool reset_current)
 {
   for (int i = 0; i < VM_SLOTS; i++)
     if (vm_slots[i].ts == ts)
@@ -144,9 +148,9 @@ vm_remove_thread (struct thread_state *ts)
 	vm_slots[i].vm = NULL;
 	if (vm && vm != &main_vm_ctx)
 	  {
-	    /* Stop using it before it is freed: the TLS slot of this OS
-	       thread still points here until the thread exits.  */
-	    current_vm = &main_vm_ctx;
+	    /* Stop using it before it is freed.  */
+	    if (reset_current && current_vm == vm)
+	      current_vm = &main_vm_ctx;
 #ifdef HAVE_MPS
 	    /* The root was registered with START = VM (the whole
 	       context, including the override table).  */
@@ -158,6 +162,7 @@ vm_remove_thread (struct thread_state *ts)
       }
 }
 
+#ifdef HAVE_MPS
 static struct emacs_vm_ctx *
 vm_create_isolated (void)
 {
@@ -170,8 +175,23 @@ vm_create_isolated (void)
 #ifdef HAVE_MPS
   igc_register_vm_root (vm, sizeof *vm, "worker-vm");
 #endif
+  /* Inherit the creating VM's plain-symbol overrides as a fresh copy:
+     mutating a shared alist later would leak values between VMs (which
+     matters when an isolated thread creates another isolated thread).
+     The root is registered first, so a GC triggered by Fcons sees the
+     partial list stored in the context.  The loop may pin the source
+     conses, which is harmless.  */
+  for (Lisp_Object tail = current_vm->symbol_overrides;
+       CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object entry = XCAR (tail);
+      vm->symbol_overrides
+	= Fcons (Fcons (XCAR (entry), XCDR (entry)),
+		 vm->symbol_overrides);
+    }
   return vm;
 }
+#endif /* HAVE_MPS */
 
 static void
 rebind_for_thread_switch (void)
@@ -1077,7 +1097,7 @@ run_thread (void *state)
   igc_thread_remove (&self->gc_info);
 #endif
 
-  vm_remove_thread (self);
+  vm_remove_thread (self, true);
 
   current_thread = NULL;
   sys_cond_broadcast (self->thread_condvar);
@@ -1182,7 +1202,16 @@ experimental worker-VM facility; see WORKER_VM.md.  */)
   /* Give the thread its own VM context if requested, before the OS
      thread exists (run_thread reads the registry entry lock-free).  */
   if (!NILP (isolated))
-    vm_set_thread (new_thread, vm_create_isolated ());
+    {
+#ifdef HAVE_MPS
+      vm_set_thread (new_thread, vm_create_isolated ());
+#else
+      /* Without MPS there is no way to root a VM's globals block, so
+	 the Lisp_Object slots would be collected under the worker's
+	 feet.  Refuse rather than corrupt memory.  */
+      error ("Isolated VMs require the MPS garbage collector");
+#endif
+    }
 
   /* We'll need locking here eventually.  */
   new_thread->next_thread = all_threads;
@@ -1198,6 +1227,10 @@ experimental worker-VM facility; see WORKER_VM.md.  */)
     {
       /* Restore the previous situation.  */
       all_threads = all_threads->next_thread;
+      /* The VM was created before the OS thread; the thread will never
+	 run its exit path, so release it here.  The caller's TLS still
+	 points at its own VM, so don't reset it.  */
+      vm_remove_thread (new_thread, false);
 #ifdef THREADS_ENABLED
       error ("Could not start a new thread");
 #else

@@ -710,4 +710,55 @@
           (should (> (worker-vm-switch-skips) before)))
       (setq print-length saved))))
 
+;; The bytecode interpreter has fast paths that read/write the shared
+;; symbol cell directly.  In an isolated VM both must go through the VM
+;; override table instead (stage 2 static-audit finding: Bvarref still
+;; read the shared cell).
+(ert-deftest threads-test-isolated-vm-bytecode ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (require 'bytecomp)
+  (let ((saved threads-test--plain)
+        (reader (byte-compile '(lambda () threads-test--plain)))
+        (writer (byte-compile '(lambda (v) (setq threads-test--plain v))))
+        (ready (make-channel)))
+    (unwind-protect
+        (progn
+          (setq threads-test--plain 'main)
+          (should (eq (thread-join
+                       (make-thread
+                        (lambda ()
+                          (funcall writer 'worker)
+                          (garbage-collect)
+                          (channel-send ready (funcall reader))
+                          (funcall reader))
+                        nil nil t))
+                      'worker))
+          (should (eq (channel-receive ready) 'worker))
+          ;; Bvarset must not have written the shared cell.
+          (should (eq threads-test--plain 'main)))
+      (setq threads-test--plain saved))))
+
+;; An isolated thread creating another isolated VM inherits the
+;; creator's plain-symbol overrides as a copy (values set in the outer
+;; VM are visible in the inner one, and neither leaks to main).
+(ert-deftest threads-test-isolated-vm-nested-inherit ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (let ((saved threads-test--plain))
+    (unwind-protect
+        (progn
+          (setq threads-test--plain 'main)
+          (should (eq (thread-join
+                       (make-thread
+                        (lambda ()
+                          (setq threads-test--plain 'outer)
+                          (thread-join
+                           (make-thread (lambda () threads-test--plain)
+                                        nil nil t)))
+                        nil nil t))
+                      'outer))
+          (should (eq threads-test--plain 'main)))
+      (setq threads-test--plain saved))))
+
 ;;; thread-tests.el ends here

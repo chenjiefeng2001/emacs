@@ -1,9 +1,9 @@
-# Worker-VM program -- stage 1 landed, static audit of stages 2-5
+# Worker-VM program -- implementation and static audit of stages 1-5
 # Branch: feature/worker-vm (from master eb29993 + feature/igc3).
-# Written 2026-12-07.  This is the audit half of the requested
-# "implement, then audit, then measure" loop; stages 2-5 are a
-# multi-week program and are NOT implemented here.  Nothing in this
-# document authorizes a runtime change without its own measurement.
+# Written 2026-12-07, audit updated 2026-12-08 after the implementation
+# slices landed.  This document is the authoritative record of what is
+# implemented, what was verified, and what remains open.  Nothing here
+# authorizes a runtime change without its own measurement.
 
 ## 1. Stage 1 -- DONE and verified
 
@@ -240,7 +240,79 @@ primitive, then stages 3-4.
 Do not start the second VM before the full test suite is green on the
 single VM -- the rule from the plan stands.
 
-## 7. Measurement gate (after implementation)
+## 7. Post-implementation static audit (2026-12-08)
+
+Scope: every file touched by 289e2bb..HEAD was re-read against the
+invariants of the plan (exact-GC rooting, VM-relative access, thread
+switch context, new-pseudovector registration, snapshot offsets), plus
+a search for fast paths that still touch process-shared state.
+
+Findings fixed in this audit pass:
+
+- **Bvarref read the shared symbol cell.**  The bytecode interpreter's
+  variable-reference fast path (`XBARE_SYMBOL (v1)->u.s.val.value`) bypassed
+  the VM override table, so a byte-compiled `foo` in an isolated thread
+  returned the main VM's value.  `current_vm == main` is now required for
+  the fast path; isolated VMs go through `Fsymbol_value`.  This mirrors
+  the earlier Bvarset fix.  The new ERT uses a real `byte-compile`d
+  reader and writer; reverting the bytecode.c hunk makes it fail
+  (negative check run, build green both ways).
+- **A failed `make-thread` leaked the VM.**  The VM context (and its MPS
+  root and registry slot) was created before `sys_thread_create`; on
+  failure the OS thread never runs its exit path.  The failure branch
+  now removes the slot and frees the context.
+- **`vm_remove_thread` unconditionally reset the TLS pointer.**  Correct
+  for the exiting thread, wrong for the creating thread on the failure
+  path.  It now takes a `reset_current` flag.
+- **Nested isolated VMs inherited nothing of the parent's plain-symbol
+  values.**  `vm_create_isolated` now copies the creator's override
+  alist into fresh conses (after registering the root, so a GC during
+  the copy is safe).  ERT: an inner isolated thread sees the value its
+  outer isolated parent set, and main stays untouched.
+- **Isolated VMs on a non-MPS build were unsound.**  A non-main VM's
+  globals block has no root without MPS, so its Lisp_Object slots would
+  be collected under the worker.  `make-thread` now signals an error for
+  ISOLATED when built without MPS instead of corrupting memory.
+
+Confirmed correct during the audit:
+
+- No remaining direct `globals.f_X` access: every `Vxxx` goes through
+  `current_vm->globals` via the generated globals.h.
+- All Lisp_Fwd consumers handle the three VM kinds: value get/set
+  (data.c), pdumper's `dump_field_fwd`, the `defvar_*` type assertions,
+  and the constant-expression `offsetof` initializers.
+- Main-VM GC rooting: `defvar_lisp` staticpro's the *main* slot of each
+  VM-kind fwd; a worker VM registers its whole context (globals +
+  override alist) as one ambiguous root and destroys it on exit.
+- Channel layout/allocation: `ALLOCATE_ZEROED_PSEUDOVECTOR` sizes the
+  object with `VECSIZE`, while the Lisp-slot prefix ends at
+  `queue_tail`; `count` and `cond` are non-Lisp memory, so GC never
+  scans them.  `fix_channel` marks both queue ends.  Finalizer frees the
+  condvar under MPS.
+- Buffer snapshot byte math: with BEG_BYTE = 1, the prefix is
+  `gpt_byte - 1` bytes and the suffix is `z_byte - gpt_byte` bytes
+  starting at `beg + gpt_byte + gap_size - 1` (Z_ADDR is
+  `beg + gap_size + z_byte - 1`).  Prefix + suffix = `z_byte - 1`
+  text bytes, and the string char count is `z - 1`.  Multibyte,
+  narrowing, other-buffer, and killed-buffer cases are covered by ERT.
+
+Deliberately left open (verified as limitations, not silently shipped):
+
+- Chunked copy-on-write snapshots: MPS has no page-protection CoW
+  primitive for Lisp objects; a chunk table + write barrier is a design
+  item.  The flat immutable snapshot remains the verified form.
+- Event-loop wakeup fd: cannot be exercised in this environment
+  (readable stdin makes `wait_reading_process_output` skip fd callbacks),
+  so it is absent rather than unverified.
+- Buffer-local (`SYMBOL_LOCALIZED`, `BUFFER_OBJFWDP`) and kboard bindings
+  are still process-shared and still use the thread-switch swap.
+- The obarray is shared; override lookup is O(n); overrides live as long
+  as the VM; a `let` on a never-overridden plain symbol pins its
+  pre-`let` value in that VM rather than restoring "shared view".
+- Main-VM symbol access pays one TLS load and pointer compare.
+- Isolated VMs require MPS; non-MPS builds refuse them.
+
+## 8. Measurement gate (after implementation)
 
 Reuse the existing corpus: the EIPB harness already measures what a
 VM split must not regress (typing latency, GC share).  Any claim of

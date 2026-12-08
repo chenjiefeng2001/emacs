@@ -656,7 +656,12 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 	varref:
 	  {
 	    Lisp_Object v1 = vectorp[arg], v2;
-	    if (XBARE_SYMBOL (v1)->u.s.redirect != SYMBOL_PLAINVAL
+	    /* The direct read of the shared symbol cell is only valid in
+	       the main VM.  An isolated VM may hold its own value in the
+	       VM override table, and SYMBOL_VAL (via Fsymbol_value) is the
+	       only accessor that consults it (worker-VM stage 2).  */
+	    if (current_vm != &main_vm_ctx
+		|| XBARE_SYMBOL (v1)->u.s.redirect != SYMBOL_PLAINVAL
 		|| (v2 = XBARE_SYMBOL (v1)->u.s.val.value,
 		    BASE_EQ (v2, Qunbound)))
 	      v2 = Fsymbol_value (v1);
