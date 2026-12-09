@@ -45,6 +45,8 @@
 (declare-function vm-main-p "thread.c" ())
 (declare-function worker-vm-switch-skips "thread.c" ())
 (declare-function worker-ui-handoffs "thread.c" ())
+(declare-function worker-ui-lock-waits "thread.c" ())
+(declare-function worker-ui-lock-wait-us "thread.c" ())
 (declare-function make-channel "thread.c" ())
 (declare-function channel-send "thread.c" (channel value))
 (declare-function channel-receive "thread.c" (channel))
@@ -621,6 +623,195 @@
                      "(a (b) \"str\" ; comment\n (c))\n"))
       (should (equal (thread-join worker) expected)))))
 
+;; Worker-VM service prototype: one isolated VM answers `syntax-ppss'
+;; queries about a snapshot (WORKER_VM.md section 11).  This lives in the
+;; test file on purpose: it is a verifiable prototype, not a stable
+;; public API.  The worker keeps the last snapshot's text in a buffer,
+;; keyed by the rope root and modiff, so repeated queries reuse both the
+;; inserted text and the `syntax-ppss' cache.  A result is only published
+;; while `buffer-snapshot-valid-p' still holds; otherwise the caller
+;; retakes the snapshot and retries.
+
+(defvar worker-vm-service--conn nil)
+(defvar worker-vm-service--next-id 0)
+(defvar worker-vm-service--retries 0)
+(defvar worker-vm-service--rebuilds 0)
+(defvar worker-vm-service-after-reply-hook nil)
+
+(defun worker-vm-service--worker (req out)
+  (let ((cache-root nil)
+        (cache-modiff nil)
+        (cache-buffer nil))
+    (catch 'worker-vm-service-stop
+      (condition-case err
+          (while t
+            (let ((msg (channel-receive req)))
+              (if (eq (car msg) 'stop)
+                  (progn
+                    (when (buffer-live-p cache-buffer)
+                      (kill-buffer cache-buffer))
+                    (channel-send out (list 'stopped))
+                    (throw 'worker-vm-service-stop nil))
+                (let* ((id (nth 1 msg))
+                       (snap (nth 2 msg))
+                       (pos (nth 3 msg))
+                       (root (aref snap 1))
+                       (modiff (aref snap 2))
+                       (rebuilt nil))
+                  (unless (and cache-buffer
+                               (eq cache-root root)
+                               (eql cache-modiff modiff))
+                    (when (buffer-live-p cache-buffer)
+                      (kill-buffer cache-buffer))
+                    (setq cache-buffer
+                          (generate-new-buffer " *worker-vm snapshot*")
+                          cache-root root
+                          cache-modiff modiff
+                          rebuilt t)
+                    (with-current-buffer cache-buffer
+                      (emacs-lisp-mode)
+                      (insert (buffer-snapshot-text snap))
+                      (set-buffer-modified-p nil)))
+                  (with-current-buffer cache-buffer
+                    (setq pos (min (max 1 pos) (point-max)))
+                    (let ((p (syntax-ppss pos)))
+                      (channel-send out
+                                    (list 'reply id
+                                          (nth 0 p) (nth 3 p)
+                                          (nth 4 p) (nth 9 p)
+                                          rebuilt))))))))
+        (error (channel-send out (list 'error err)))))))
+
+(defun worker-vm-service-start (&optional buffer)
+  (when worker-vm-service--conn
+    (worker-vm-service-stop))
+  (let* ((req (make-channel))
+         (out (make-channel))
+         (buf (or buffer (current-buffer)))
+         (thread (make-thread
+                  (lambda () (worker-vm-service--worker req out))
+                  "worker-vm-service" nil t)))
+    (setq worker-vm-service--conn
+          (list :req req :out out :thread thread :buffer buf)
+          worker-vm-service--next-id 0
+          worker-vm-service--retries 0
+          worker-vm-service--rebuilds 0
+          worker-vm-service-after-reply-hook nil)
+    worker-vm-service--conn))
+
+(defun worker-vm-service-stop ()
+  (let ((conn worker-vm-service--conn))
+    (when conn
+      (channel-send (plist-get conn :req) '(stop))
+      (thread-join (plist-get conn :thread))
+      (setq worker-vm-service--conn nil))))
+
+;; This client blocks in `channel-receive', which releases the global
+;; lock while waiting, so the worker runs.  A real integration should use
+;; an async reply channel instead of blocking the caller.
+(defun worker-vm-service--receive (id)
+  (let ((out (plist-get worker-vm-service--conn :out)))
+    (catch 'worker-vm-service-reply
+      (while t
+        (let ((msg (channel-receive out)))
+          (cond
+           ((null msg)
+            (error "Worker service stopped or was signaled"))
+           ((and (eq (car msg) 'reply) (eql (nth 1 msg) id))
+            (throw 'worker-vm-service-reply msg))
+           ((eq (car msg) 'error)
+            (throw 'worker-vm-service-reply msg))
+           ((eq (car msg) 'stopped)
+            (throw 'worker-vm-service-reply msg))))))))
+
+(defun worker-vm-service-query (pos &optional max-attempts)
+  (let ((conn worker-vm-service--conn)
+        (attempts 0)
+        (limit (or max-attempts 5))
+        result)
+    (unless conn (error "No worker service is running"))
+    (unless (thread-live-p (plist-get conn :thread))
+      (error "Worker service thread is not running: %S" (thread-last-error)))
+    (while (and (not result) (< attempts limit))
+      (setq attempts (1+ attempts))
+      (let* ((snap (buffer-snapshot (plist-get conn :buffer)))
+             (id (setq worker-vm-service--next-id
+                       (1+ worker-vm-service--next-id)))
+             (reply (progn
+                      (channel-send (plist-get conn :req)
+                                    (list 'query id snap pos))
+                      (worker-vm-service--receive id))))
+        (when (eq (car reply) 'error)
+          (error "Worker error: %S" (nth 1 reply)))
+        (when (nth 6 reply)
+          (setq worker-vm-service--rebuilds
+                (1+ worker-vm-service--rebuilds)))
+        (when worker-vm-service-after-reply-hook
+          (funcall worker-vm-service-after-reply-hook snap))
+        (if (buffer-snapshot-valid-p snap)
+            (setq result (list (nth 2 reply) (nth 3 reply)
+                               (nth 4 reply) (nth 5 reply)))
+          (setq worker-vm-service--retries
+                (1+ worker-vm-service--retries))))
+      (when (and (not result) (>= attempts limit))
+        (error "Snapshot stayed stale after %d attempts" attempts)))
+    result))
+
+(ert-deftest threads-worker-vm-service-query ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'buffer-snapshot))
+  (require 'syntax)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert "(a (b) \"str\" ; comment\n (c))\n")
+    (worker-vm-service-start (current-buffer))
+    (unwind-protect
+        (let* ((want (syntax-ppss (point-max)))
+               (first (worker-vm-service-query (point-max)))
+               (second (worker-vm-service-query (point-max))))
+          (should (equal first
+                         (list (nth 0 want) (nth 3 want)
+                               (nth 4 want) (nth 9 want))))
+          (should (equal second first))
+          ;; Two queries, one snapshot text: the worker reused its buffer.
+          (should (= worker-vm-service--rebuilds 1))
+          (should (= worker-vm-service--retries 0)))
+      (worker-vm-service-stop))))
+
+(ert-deftest threads-worker-vm-service-stale-retry ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'buffer-snapshot))
+  (require 'syntax)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert "(a (b) \"str\" ; comment\n (c))\n")
+    (goto-char (point-max))
+    (let ((edited nil))
+      (worker-vm-service-start (current-buffer))
+      (unwind-protect
+          (progn
+            (setq worker-vm-service-after-reply-hook
+                  (lambda (_snap)
+                    (unless edited
+                      (setq edited t)
+                      (save-excursion
+                        (goto-char (point-min))
+                        (insert "(")))))
+            (let* ((got (worker-vm-service-query (point-max)))
+                   (want (syntax-ppss (point-max))))
+              (should edited)
+              ;; The first reply was discarded; one retry committed a
+              ;; result computed from a fresh snapshot.
+              (should (= worker-vm-service--retries 1))
+              (should (= worker-vm-service--rebuilds 2))
+              (should (equal got
+                             (list (nth 0 want) (nth 3 want)
+                                   (nth 4 want) (nth 9 want))))))
+        (setq worker-vm-service-after-reply-hook nil)
+        (worker-vm-service-stop)))))
+
 (defvar threads-test--plain 1)
 
 (ert-deftest threads-test-isolated-vm-plain-symbol ()
@@ -810,6 +1001,8 @@
 (ert-deftest threads-test-ui-priority-handoff ()
   (skip-unless (featurep 'threads))
   (let ((before (worker-ui-handoffs))
+        (waits-before (worker-ui-lock-waits))
+        (wait-us-before (worker-ui-lock-wait-us))
         (end (+ (float-time) 0.2)))
     (let ((worker
            (make-thread
@@ -822,6 +1015,10 @@
       (while (< (float-time) end)
         (sleep-for 0.01))
       (thread-join worker)
-      (should (> (worker-ui-handoffs) before)))))
+      (should (> (worker-ui-handoffs) before))
+      ;; The handoff flag is only set after the main thread failed to
+      ;; take the lock, so the new wait counter must have advanced too.
+      (should (> (worker-ui-lock-waits) waits-before))
+      (should (> (worker-ui-lock-wait-us) wait-us-before)))))
 
 ;;; thread-tests.el ends here

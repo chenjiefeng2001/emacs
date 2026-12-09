@@ -36,6 +36,8 @@
 (defvar ss--samples nil)
 (defvar ss--next-due nil)
 (defvar ss--timer nil)
+(defvar ss--last-lock-wait-us 0)
+(defvar ss--tick-lock-waits nil)
 
 (defun ss--emit (metric value)
   (let ((row (format "WVM|%s|syntax-snapshot|%s|%.4f\n"
@@ -57,12 +59,21 @@
     (dolist (p '(50 95 99))
       (ss--emit (format "ui_p%d_ms" p) (ss--pct l p)))
     (ss--emit "ui_max_ms" (car (last (sort (copy-sequence l) #'<))))
-    (ss--emit "ui_over16" (float (cl-count-if (lambda (x) (> x 16.0)) l)))))
+    (ss--emit "ui_over16" (float (cl-count-if (lambda (x) (> x 16.0)) l))))
+  (let ((w ss--tick-lock-waits))
+    (ss--emit "ui_tick_lock_wait_max_ms" (if w (apply #'max w) 0.0))
+    (ss--emit "ui_tick_lock_wait_sum_ms" (if w (apply #'+ w) 0.0))))
 
 (defun ss--tick ()
   (let ((now (float-time)))
     (unless ss--next-due
       (setq ss--next-due (+ now ss--period)))
+    ;; Lock wait accumulated since the previous timer callback: this is
+    ;; the part of the callback lateness that is attributable to the
+    ;; global lock rather than to select/timer granularity.
+    (let ((cur (worker-ui-lock-wait-us)))
+      (push (/ (- cur ss--last-lock-wait-us) 1000.0) ss--tick-lock-waits)
+      (setq ss--last-lock-wait-us cur))
     (while (< ss--next-due (+ now 1e-6))
       (push (* 1000.0 (max 0.0 (- now ss--next-due))) ss--samples)
       (setq ss--next-due (+ ss--next-due ss--period)))
@@ -121,6 +132,13 @@
          (flatten-ms (* 1000 (- (float-time) t1)))
          (main-car (car (syntax-ppss (point-max))))
          (control (string= ss--mode "control"))
+         (handoffs0 (worker-ui-handoffs))
+         (lock-waits0 (worker-ui-lock-waits))
+         (lock-wait-us0 (worker-ui-lock-wait-us))
+         ;; `gcs-done' and `gc-elapsed' are variables (DEFVAR_INT /
+         ;; DEFVAR_LISP in alloc.c), not functions.
+         (gc0 gcs-done)
+         (gc-elapsed0 gc-elapsed)
          (req (make-channel))
          (out (make-channel))
          (th (unless control
@@ -128,6 +146,7 @@
                             "syntax-snapshot-worker" nil t))))
     (unless control (channel-send req snap))
     (setq ss--next-due (+ (float-time) ss--period))
+    (setq ss--last-lock-wait-us (worker-ui-lock-wait-us))
     (setq ss--timer (run-at-time ss--period nil #'ss--tick))
     (let ((deadline (+ (float-time) (if control 0.35 120))))
       (while (and (or control (not (channel-pending-p out)))
@@ -140,6 +159,12 @@
     (ss--emit "snapshot_first_us" first-us)
     (ss--emit "snapshot_steady_us" steady-us)
     (ss--emit "flatten_ms" flatten-ms)
+    (ss--emit "ui_handoffs" (float (- (worker-ui-handoffs) handoffs0)))
+    (ss--emit "ui_lock_waits" (float (- (worker-ui-lock-waits) lock-waits0)))
+    (ss--emit "ui_lock_wait_ms"
+              (/ (- (worker-ui-lock-wait-us) lock-wait-us0) 1000.0))
+    (ss--emit "gc_count" (float (- gcs-done gc0)))
+    (ss--emit "gc_elapsed_ms" (* 1000.0 (- gc-elapsed gc-elapsed0)))
     (unless control
       (let ((result (channel-receive out)))
         (thread-join th)

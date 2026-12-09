@@ -26,6 +26,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "process.h"
 #include "coding.h"
 #include "syssignal.h"
+#include "systime.h"
 #include "pdumper.h"
 #include "keyboard.h"
 
@@ -83,12 +84,24 @@ static sys_mutex_t global_lock;
    `worker-vm-switch-skips').  */
 static int ui_lock_wanted;
 static unsigned long ui_handoffs;
+/* Diagnostic: how often, and for how long, the main thread had to wait
+   for the global lock after it woke from select.  A UI timer callback
+   that runs late can then be attributed to lock contention rather than
+   to GC or select granularity.  */
+static unsigned long ui_lock_waits;
+static unsigned long long ui_lock_wait_ns;
 /* Workers read UI_LOCK_WANTED and bump UI_HANDOFFS without holding the
    lock, so use atomics rather than plain accesses.  */
 #define ui_wanted_load() __atomic_load_n (&ui_lock_wanted, __ATOMIC_SEQ_CST)
 #define ui_wanted_store(v) __atomic_store_n (&ui_lock_wanted, (v), __ATOMIC_SEQ_CST)
 #define ui_handoffs_bump() __atomic_fetch_add (&ui_handoffs, 1, __ATOMIC_RELAXED)
 #define ui_handoffs_load() __atomic_load_n (&ui_handoffs, __ATOMIC_RELAXED)
+#define ui_lock_waits_bump() __atomic_fetch_add (&ui_lock_waits, 1, __ATOMIC_RELAXED)
+#define ui_lock_waits_load() __atomic_load_n (&ui_lock_waits, __ATOMIC_RELAXED)
+#define ui_lock_wait_ns_add(v) \
+  __atomic_fetch_add (&ui_lock_wait_ns, (v), __ATOMIC_RELAXED)
+#define ui_lock_wait_ns_load() \
+  __atomic_load_n (&ui_lock_wait_ns, __ATOMIC_RELAXED)
 
 extern volatile int interrupt_input_blocked;
 
@@ -313,6 +326,7 @@ acquire_global_lock (struct thread_state *self)
 	 the flag set, those workers back off immediately, so a few
 	 yields are enough for the UI to win.  */
       ui_wanted_store (1);
+      struct timespec wait_start = current_timespec ();
       int tries = 0;
       while (!sys_mutex_trylock (&global_lock))
 	{
@@ -329,6 +343,10 @@ acquire_global_lock (struct thread_state *self)
 	  sys_thread_yield ();
 	}
       ui_wanted_store (0);
+      struct timespec waited = timespec_sub (current_timespec (), wait_start);
+      ui_lock_waits_bump ();
+      ui_lock_wait_ns_add ((unsigned long long) waited.tv_sec * 1000000000ULL
+			   + waited.tv_nsec);
     }
   else
     {
@@ -1369,6 +1387,24 @@ main thread to take the global lock first (worker-VM UI priority).  */)
   return make_fixnum (ui_handoffs_load ());
 }
 
+DEFUN ("worker-ui-lock-waits", Fworker_ui_lock_waits,
+       Sworker_ui_lock_waits, 0, 0, 0,
+       doc: /* Debug helper: count of main-thread global-lock waits since
+startup (worker-VM UI priority diagnostics).  */)
+  (void)
+{
+  return make_fixnum (ui_lock_waits_load ());
+}
+
+DEFUN ("worker-ui-lock-wait-us", Fworker_ui_lock_wait_us,
+       Sworker_ui_lock_wait_us, 0, 0, 0,
+       doc: /* Debug helper: cumulative microseconds the main thread spent
+waiting for the global lock (worker-VM UI priority diagnostics).  */)
+  (void)
+{
+  return make_fixnum (ui_lock_wait_ns_load () / 1000);
+}
+
 DEFUN ("current-thread", Fcurrent_thread, Scurrent_thread, 0, 0, 0,
        doc: /* Return the current thread.  */)
   (void)
@@ -1697,6 +1733,8 @@ syms_of_threads (void)
       defsubr (&Svm_main_p);
       defsubr (&Sworker_vm_switch_skips);
       defsubr (&Sworker_ui_handoffs);
+      defsubr (&Sworker_ui_lock_waits);
+      defsubr (&Sworker_ui_lock_wait_us);
       defsubr (&Scurrent_thread);
       defsubr (&Sthread_name);
       defsubr (&Sthread_signal);

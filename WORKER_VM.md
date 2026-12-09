@@ -634,6 +634,86 @@ not force a handoff while the main thread is idle in
 `accept-process-output'; the UI priority flag only becomes true after
 the main thread tries the lock, and a worker can reacquire first.
 
+### 10.1 Lock-wait diagnostic (2026-12-09)
+
+Section 10 attributed the UI stalls to the global lock but could not
+separate lock contention from GC pauses or select granularity.  Two
+new debug counters make that separation measurable:
+
+- `worker-ui-lock-waits' / `worker-ui-lock-wait-us' (thread.c): the
+  main thread counts every failed fast-path `trylock' in
+  `acquire_global_lock' and accumulates the wall time until it owns the
+  lock.  The accumulation happens only on the contended path, so an
+  uncontended acquire costs nothing.  `threads-test-ui-priority-handoff'
+  now also asserts that both counters advance when a worker contends.
+- The bench records per-run deltas (`ui_waits', `ui_lock_wait_ms') and
+  per-timer-callback deltas (`ui_tick_lock_wait_max_ms',
+  `ui_tick_lock_wait_sum_ms').  The per-callback delta is the part of
+  that callback's lateness that can be blamed on the lock.
+- `gc_count' / `gc_elapsed_ms' deltas (from the `gcs-done' and
+  `gc-elapsed' variables) are recorded in the same rows, so a GC pause
+  inside the window would be visible.
+
+Two sessions of 5 consumer + 3 control runs (default chunks, 50 ms
+period, 100k lines; raw logs `wvm_syntax_snapshot_lock_r*.log',
+`..._lockb_r*.log' and the matching `wvm_syntax_control_lock*_r*.log'):
+
+Session A:
+
+| run | ui p99 (ms) | samples >16 | handoffs | lock waits | wait total (ms) | per-interval max (ms) | gc |
+|-----|-------------|-------------|----------|------------|-----------------|-----------------------|----|
+| 1   | 24.93       | 4           | 10       | 10         | 28.30           | 14.69                 | 0  |
+| 2   | 24.52       | 5           | 7        | 8          | 30.15           | 20.00                 | 0  |
+| 3   | 26.94       | 1           | 16       | 16         | 61.26           | 26.81                 | 0  |
+| 4   | 7.58        | 0           | 13       | 13         | 103.96          | 32.85                 | 0  |
+| 5   | 25.37       | 2           | 12       | 13         | 118.22          | 35.95                 | 0  |
+
+Controls: p99 0.40, 0.20, 2.15 ms; 0 samples over 16; 0 lock waits;
+GC 0 in all three.
+
+Session B:
+
+| run | ui p99 (ms) | samples >16 | handoffs | lock waits | wait total (ms) | per-interval max (ms) | gc |
+|-----|-------------|-------------|----------|------------|-----------------|-----------------------|----|
+| 1   | 2.22        | 0           | 4        | 5          | 0.30            | 0.24                  | 0  |
+| 2   | 1.69        | 0           | 5        | 5          | 0.52            | 0.27                  | 0  |
+| 3   | 2.17        | 0           | 5        | 5          | 0.79            | 0.57                  | 0  |
+| 4   | 1.57        | 0           | 4        | 4          | 0.41            | 0.20                  | 0  |
+| 5   | 44.47       | 1           | 7        | 7          | 42.27           | 41.58                 | 0  |
+
+Controls: p99 3.00, 3.26, 2.15 ms; 0 over 16; 0 lock waits; GC 0.
+
+What the two sessions prove and what they do not:
+
+- GC is ruled out for these runs: 16 telemetry windows (10 consumer, 6
+  control) all report `gc_count' 0.  A GC pause cannot explain a
+  20-40 ms UI stall here.
+- Session B run 5 gives a direct, single-event correlation: its only
+  sample over 16 ms is 44.47 ms late and the same interval reports a
+  41.58 ms main-thread lock wait; the control baseline in that session
+  is about 3 ms.  The lateness is the lock wait plus the normal select
+  baseline.
+- Session A shows the same mechanism without a single dominating
+  event: p99 (7.6-26.9 ms) sits at or below the largest per-interval
+  lock wait.  It also shows why the per-interval number is an upper
+  bound, not a per-tick value: run 4 reports a 32.85 ms wait but a
+  p99 of only 7.58 ms, because the counter includes every wait between
+  two callbacks, including waits that delayed nothing.
+- Handoff count is not a predictor: session A run 4 has 13 handoffs and
+  is clean, while run 2 has 7 and is not.  A handoff is one worker
+  yielding once; a long wait can span several of them.
+- Session B is mostly clean while session A fails 4/5, with the same
+  binary and harness.  So the 16 ms gate is still not deterministic
+  across sessions; the new counters explain the *tail* when it happens
+  but do not remove the session variance.
+
+No mitigation was attempted in this increment: the diagnosis is the
+deliverable.  In particular, merely keeping `ui_lock_wanted' set while
+the main thread is idle in `select' is not a fix -- it would make every
+worker yield sleep 1 ms (and every contended worker acquisition back
+off up to 20 ms) even when no timer is due, collapsing worker
+throughput for no measured benefit.
+
 Attempted mitigation, recorded and rejected: adding a 1 ms `sleep-for'
 gap after every parse yield (5 runs) reduced some p99s but made the
 worker total 25.9-26.5 s, and 2/5 runs still exceeded 16 ms (22.5 and
@@ -660,12 +740,78 @@ Honest limits:
   default (2,000-char parse chunks) and the fine series (1,000-char)
   were not run in the same session, so the comparison is suggestive
   only.
-- No worker service, query protocol, cache eviction, or optimistic
-  commit was added.  A real integration must check
-  `buffer-snapshot-valid-p' before publishing a result, and must define
-  how a stale query is retried.
+- The query-service prototype (section 11) lives in the test file, not
+  in C: no cache eviction, optimistic commit, or incremental cache
+  update was added.  A real integration must check
+  `buffer-snapshot-valid-p' before publishing a result (the prototype
+  does) and must not block the UI thread on the reply channel (the
+  prototype does).
 - Random-access queries that miss the worker's parse cache are not
   measured; the query walk is monotonic.
 - The 1 ms gap experiment uses `sleep-for', which this project has
   already shown to be unsuitable for millisecond scheduling under WSL2;
   it is evidence that a naive gap does not solve the lock handoff.
+
+## 11. Worker query-service prototype (2026-12-09)
+
+Section 10 deliberately had no query protocol.  This increment adds one
+as ERT code in `test/src/thread-tests.el'
+(`threads-worker-vm-service-query' and
+`threads-worker-vm-service-stale-retry'), with no new C mechanism and
+no public API.  It exercises the two hard parts a real service needs:
+reusing the worker's parse state, and refusing to publish a result that
+went stale while the worker computed it.
+
+Protocol and state:
+
+- Two channels, `req' (main -> worker) and `out' (worker -> main).  A
+  single channel cannot work: `channel-pending-p' is true immediately
+  after `channel-send', so a main thread waiting for the reply on the
+  same channel steals its own request and deadlocks.  (The section 10
+  bench uses the same split for the same reason.)
+- Request: `(query ID SNAP POS)'.  Reply: `(reply ID DEPTH IN-STRING
+  IN-COMMENT LAST-CHANGE REBUILT)'.  Worker errors travel as
+  `(error ERR)', and `(stop)' ends the worker with `(stopped)'.
+- The worker owns one text buffer keyed by the pair (rope root,
+  modiff).  The first query for a key inserts
+  `buffer-snapshot-text' and enables `emacs-lisp-mode'; repeated
+  queries with the same key reuse that buffer and its `syntax-ppss'
+  cache.  A changed key kills the old buffer and inserts the new text
+  (reported as REBUILT).
+- The main thread publishes a reply only if
+  `buffer-snapshot-valid-p' still holds for the snapshot it sent;
+  otherwise it throws the answer away, retakes the snapshot and retries
+  (bounded at 5 attempts).  Counters `--retries' and `--rebuilds'
+  expose both paths.
+
+Tests:
+
+- `threads-worker-vm-service-query': two queries on a small
+  emacs-lisp buffer return the same tuple as the main thread's own
+  `syntax-ppss' for the same revision; the worker inserts the text once
+  (rebuild count 1) and never retries.
+- `threads-worker-vm-service-stale-retry': a test hook edits the buffer
+  after the first reply arrives.  The first answer is discarded, one
+  retry produces a second answer from a fresh snapshot, and the rebuild
+  count reaches 2.  The committed tuple equals the post-edit parse.
+  Both pass, and the thread suite is 51/51.
+
+Honest limits of the prototype:
+
+- The main thread blocks in `channel-receive' while waiting.  That
+  releases the global lock, so the worker makes progress, but the main
+  cannot run timers or read input meanwhile, so this is not a UI path.
+  A real integration needs the worker to wake the event loop; the
+  wakeup-fd design was removed earlier because it could not be verified
+  (section 4).
+- The cache is invalidated by comparing (rope root, modiff); the
+  worker never updates its text incrementally.  Every changed revision
+  costs a full re-insert.
+- The protocol always sends a whole snapshot.  A position query reuses
+  the cached parse state, but the service does not consume rope deltas
+  and cannot serve a sub-buffer edit cheaply.
+- There is no cancellation and no retry on a dead worker: `nil' from
+  `channel-receive' (or a signaled worker) is reported, not retried;
+  only the stale-snapshot path retries.
+- The service lives in the test file on purpose: it is a verifiable
+  prototype, not a stable API, and nothing in C depends on it.

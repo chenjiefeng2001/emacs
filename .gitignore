@@ -170,7 +170,11 @@ deps/
 !bench/results/wvm_syntax_snapshot_r*.log
 !bench/results/wvm_syntax_snapshot_gap1_r*.log
 !bench/results/wvm_syntax_snapshot_fine_r*.log
+!bench/results/wvm_syntax_snapshot_lock_r*.log
+!bench/results/wvm_syntax_snapshot_lockb_r*.log
 !bench/results/wvm_syntax_control_r*.log
+!bench/results/wvm_syntax_control_lock_r*.log
+!bench/results/wvm_syntax_control_lockb_r*.log
 !bench/results/wvm_syntax_query_r*.log
 !bench/results/wvm_final_matrix.log
 !bench/results/wvm_block_matrix.log
