@@ -588,6 +588,31 @@
     (should (equal (channel-receive ch) '(1 2 3)))
     (should (eq (channel-receive ch) 'x))))
 
+;; A worker's `channel-send' must wake the main thread out of `select'
+;; instead of waiting for the `accept-process-output' timeout.  The 1 s
+;; timeout makes the check discriminating: without the wakeup pipe the
+;; single accept below blocks for the full second and the 0.4 s elapsed
+;; gate fails.  A timer also has to run during that wait, proving that
+;; the main thread stays in its event loop rather than blocking in
+;; `channel-receive'.
+(ert-deftest threads-test-channel-wakes-select ()
+  (skip-unless (fboundp 'make-channel))
+  (skip-unless (fboundp 'make-thread))
+  (let* ((ch (make-channel))
+         (timer-fired nil)
+         (start (float-time))
+         (th (make-thread (lambda () (sleep-for 0.05) (channel-send ch 'woke))
+                          "channel-waker" nil t)))
+    (run-at-time 0.01 nil (lambda () (setq timer-fired t)))
+    (while (and (not (channel-pending-p ch))
+                (< (- (float-time) start) 2.0))
+      (accept-process-output nil 1.0))
+    (should timer-fired)
+    (should (channel-pending-p ch))
+    (should (< (- (float-time) start) 0.4))
+    (should (eq (channel-receive ch) 'woke))
+    (thread-join th)))
+
 ;; Worker-VM stage 3 consumer: a snapshot crosses into an isolated VM and
 ;; is parsed there.  The worker must read the immutable rope, not the main
 ;; buffer's live gap text, so the parse stays valid after a main edit.
@@ -709,13 +734,27 @@
       (thread-join (plist-get conn :thread))
       (setq worker-vm-service--conn nil))))
 
-;; This client blocks in `channel-receive', which releases the global
-;; lock while waiting, so the worker runs.  A real integration should use
-;; an async reply channel instead of blocking the caller.
+;; Wait for a reply without blocking the event loop.  A blocking
+;; `channel-receive' would freeze timers and input for the whole
+;; computation.  Instead, sleep in `accept-process-output', which the
+;; worker's `channel-send' wakes through the wakeup pipe
+;; (thread.c/process.c; see WORKER_VM.md section 11.1), then drain the
+;; now-nonempty channel.  The call still returns only when the reply
+;; arrives: this is cooperative waiting, not a callback API.
+(defun worker-vm-service--wait-for-reply (out)
+  (let ((deadline (+ (float-time) 5.0)))
+    (while (and (not (channel-pending-p out))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (when (and (not (channel-pending-p out))
+               (>= (float-time) deadline))
+      (error "Timed out waiting for worker reply"))))
+
 (defun worker-vm-service--receive (id)
   (let ((out (plist-get worker-vm-service--conn :out)))
     (catch 'worker-vm-service-reply
       (while t
+        (worker-vm-service--wait-for-reply out)
         (let ((msg (channel-receive out)))
           (cond
            ((null msg)

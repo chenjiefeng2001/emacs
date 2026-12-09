@@ -19,6 +19,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 
 #include <config.h>
 #include <setjmp.h>
+#include <fcntl.h>
 #include "lisp.h"
 #include "igc.h"
 #include "character.h"
@@ -860,9 +861,91 @@ finalize_one_condvar (struct Lisp_CondVar *condvar)
    A FIFO of Lisp values between threads.  The queue is only touched
    while the global lock is held (all Lisp execution), so it needs no
    mutex of its own; receivers wait on COND, which releases the global
-   lock while waiting -- the same pattern as `thread-join'.  The
-   event-loop wakeup fd of the full design is not part of this first
-   version (WORKER_VM.md).  */
+   lock while waiting -- the same pattern as `thread-join'.
+
+   A blocking `channel-receive' is fine for a worker, but the main
+   thread must not use it: the event loop would stop running timers and
+   reading input.  So a worker that queues a message also writes one
+   byte to a wakeup pipe that the main select set includes.  The pipe
+   callback drains it and sets WORKER_WAKEUP_PENDING; process.c breaks
+   out of `wait_reading_process_output' on the next iteration, so a
+   caller such as `accept-process-output' or `sleep-for' returns to
+   Lisp without waiting for the select timeout.  The pipe needs a
+   subprocess-style fd-wait loop; it is built on POSIX only, and other
+   configurations keep the polling path.  */
+
+#if defined (subprocesses) && !defined WINDOWSNT
+static int worker_wakeup_pipe[2] = { -1, -1 };
+static volatile int worker_wakeup_pending;
+
+static void
+worker_wakeup_callback (int fd, void *data)
+{
+  char buf[64];
+  /* Drain every byte, or the descriptor stays readable and select
+     returns immediately forever.  */
+  while (emacs_read (fd, buf, sizeof buf) > 0)
+    ;
+  worker_wakeup_pending = 1;
+}
+
+static void
+worker_wakeup_init (void)
+{
+  if (worker_wakeup_pipe[0] >= 0)
+    return;
+
+  int fds[2];
+  if (emacs_pipe (fds) < 0)
+    return;
+  if (fds[0] >= FD_SETSIZE || fds[1] >= FD_SETSIZE)
+    {
+      emacs_close (fds[0]);
+      emacs_close (fds[1]);
+      return;
+    }
+  /* A full pipe is already readable, so a failed write is harmless.  */
+  fcntl (fds[0], F_SETFL, O_NONBLOCK);
+  fcntl (fds[1], F_SETFL, O_NONBLOCK);
+  worker_wakeup_pipe[0] = fds[0];
+  worker_wakeup_pipe[1] = fds[1];
+  add_non_keyboard_read_fd (fds[0], worker_wakeup_callback, NULL);
+}
+
+static void
+worker_wakeup_main (void)
+{
+  if (worker_wakeup_pipe[1] < 0)
+    return;
+  char byte = 0;
+  emacs_write (worker_wakeup_pipe[1], &byte, 1);
+}
+
+bool
+threads_wakeup_pending_p (void)
+{
+  if (!worker_wakeup_pending)
+    return false;
+  worker_wakeup_pending = 0;
+  return true;
+}
+#else
+static void
+worker_wakeup_init (void)
+{
+}
+
+static void
+worker_wakeup_main (void)
+{
+}
+
+bool
+threads_wakeup_pending_p (void)
+{
+  return false;
+}
+#endif
 
 void
 finalize_one_channel (struct Lisp_Channel *channel)
@@ -885,6 +968,7 @@ Messages sent with `channel-send' are received in order with
   channel->queue_head = Qnil;
   channel->queue_tail = Qnil;
   channel->count = 0;
+  worker_wakeup_init ();
 #ifdef HAVE_MPS
   channel->cond = xzalloc (sizeof (*channel->cond));
 #endif
@@ -912,6 +996,10 @@ Never blocks: the queue is unbounded.  */)
   ch->count++;
 
   sys_cond_signal (ch->cond);
+  /* If the main thread may be blocked in select, get it out so it can
+     consume this message.  The main thread itself never needs this.  */
+  if (current_thread && current_thread != &main_thread.s)
+    worker_wakeup_main ();
   return value;
 }
 

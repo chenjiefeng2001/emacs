@@ -875,16 +875,18 @@ Tests:
   after the first reply arrives.  The first answer is discarded, one
   retry produces a second answer from a fresh snapshot, and the rebuild
   count reaches 2.  The committed tuple equals the post-edit parse.
-  Both pass, and the thread suite is 51/51.
+  Both pass, and the thread suite is 52/52.
 
 Honest limits of the prototype:
 
-- The main thread blocks in `channel-receive' while waiting.  That
-  releases the global lock, so the worker makes progress, but the main
-  cannot run timers or read input meanwhile, so this is not a UI path.
-  A real integration needs the worker to wake the event loop; the
-  wakeup-fd design was removed earlier because it could not be verified
-  (section 4).
+- The client no longer blocks in `channel-receive'.  It waits in
+  `accept-process-output', so timers keep running and the caller keeps
+  control between waits, and the worker's send wakes that wait through
+  the wakeup pipe (§11.1).  It is still *cooperative*:
+  `worker-vm-service-query' returns only when the reply arrives, so it
+  cannot be called where arbitrary timer re-entry is forbidden, and it
+  is not a callback API.  A true asynchronous service needs a dispatch
+  hook (idle timer or fd callback) that runs Lisp when a reply lands.
 - The cache is invalidated by comparing (rope root, modiff); the
   worker never updates its text incrementally.  Every changed revision
   costs a full re-insert.
@@ -896,3 +898,123 @@ Honest limits of the prototype:
   only the stale-snapshot path retries.
 - The service lives in the test file on purpose: it is a verifiable
   prototype, not a stable API, and nothing in C depends on it.
+
+### 11.1 Event-loop wakeup for worker replies (2026-12-09)
+
+Section 11's client could not be a UI path because the main thread
+blocked in `channel-receive'.  This adds the missing wakeup without
+making the main select poll faster.
+
+Mechanism (POSIX only):
+
+- The first `make-channel' creates a non-blocking, close-on-exec pipe.
+  Its read end is registered with `add_non_keyboard_read_fd', the same
+  fd-callback mechanism used for the SIGCHLD self-pipe and process
+  descriptors, so it is automatically included in the select set built
+  by `wait_reading_process_output'.
+- `channel-send' from any thread other than the main thread writes one
+  byte to the pipe after queueing the value.  The main thread's own
+  sends do not: the main thread cannot be in select while it runs Lisp.
+- The pipe callback drains every byte and sets `worker_wakeup_pending'.
+  At the top of its loop, the subprocesses `wait_reading_process_output'
+  (the one both POSIX and w32 use) calls `threads_wakeup_pending_p';
+  when true it breaks out of the wait without changing
+  `got_some_output', so a caller waiting for a specific process still
+  gets the right return value.  On w32 the predicate is a stub that
+  returns false, so only the fd-wait loop's *check* is shared, not the
+  mechanism.  Returning early is safe because callers such as
+  `sleep-for' recompute the remaining time and loop.
+- No change to `thread_select' was needed: adding the fd inside every
+  select caller would have been more invasive, and the fd-callback path
+  already exists for process and child-signal descriptors.
+
+One deliberate semantic change: a single `(accept-process-output nil N)`
+can now return `nil` early when a worker sends, instead of always
+sleeping out `N`.  The docstring already says the function "should not
+be expected to return before the timeout expires", so early return is
+permitted, and `sleep-for'/'sit-for' already loop; but code that abuses
+`accept-process-output` as an uninterruptible sleep must loop on time.
+
+Verification: `threads-test-channel-wakes-select' starts an isolated
+worker that sleeps 50 ms and then sends on a channel, while the main
+thread performs a single `(accept-process-output nil 1.0)' and also
+arms a 10 ms timer.  The test asserts that the timer ran, that the
+message is queued, and that the call returned in less than 0.4 s.
+
+- With the wakeup byte: 5/5 runs, 0.051-0.059 s.
+- Negative control: the same build with only the call that writes the
+  wakeup byte removed (pipe and fd registration left intact) fails at
+  1.0029 s, i.e. the full timeout.  This is the check that the test
+  measures the mechanism and not just the 50 ms worker sleep.  An
+  earlier draft used a 0.5 s timeout and a 0.6 s gate, which could not
+  distinguish 0.505 s from 0.051 s; that version was not a valid test
+  and was replaced.
+
+The query-service client now waits this way, so its replies no longer
+freeze timers or input.
+
+Limits and the open decision:
+
+- The pipe is POSIX-only.  On w32 `threads_wakeup_pending_p' returns
+  false and the client falls back to the 50 ms poll period.
+- The byte is a coalesced hint, not a counted semaphore.  Several sends
+  produce one wakeup; that is enough because Lisp drains the whole
+  channel queue when it runs.
+- Any worker send wakes the main thread, even if the message is for
+  another worker.  That is a spurious wake, not a correctness problem.
+- Scope: this wakes a thread waiting in `accept-process-output' or
+  `sleep-for'.  It does **not** make the interactive `read_char` input
+  wait run Lisp: that loop returns early once and then re-enters select.
+  The pipe is therefore necessary but not sufficient for a callback API.
+- The pipe is created lazily by the first `make-channel'.  In every
+  usable scenario the main thread creates that channel before a worker
+  exists; a worker cannot be the first creator and still have a
+  counterpart to send to.  Both pipe ends are close-on-exec, so child
+  processes do not inherit them.
+- The service is still cooperative: `worker-vm-service-query' waits
+  until the reply arrives.  Making it callback-based is a separate
+  decision: an idle timer or a registered fd callback would dispatch
+  the reply after `worker-vm-service-query' has already returned, which
+  changes the API from "returns the parse tuple" to "returns a request
+  id and later calls a function".
+
+### 11.2 Consumer re-run with the wakeup change (2026-12-09)
+
+The same stage-3 consumer bench (§10.2), working-tree binary, 100k
+lines, 50 ms period, 5 runs per parse chunk.  Columns: total measured global
+lock wait, blocked-mutex count, spin time, block time across the run;
+worker total; UI timer p99; callbacks over 16 ms.  Raw logs:
+`bench/results/wvm_syntax_snapshot_wake{2000,500}_r{1..5}.log`.
+
+| chunk | run | lock ms | blocks | spin ms | block ms | worker ms | ui p99 | >16 |
+|-------|-----|---------|--------|---------|----------|-----------|--------|-----|
+| 2000 | 1 | 8.12 | 6 | 0.05 | 8.06 | 354.9 | 13.08 | 0 |
+| 2000 | 2 | 67.24 | 7 | 0.14 | 67.10 | 334.1 | 60.62 | 1 |
+| 2000 | 3 | 11.41 | 5 | 0.04 | 11.36 | 319.7 | 13.64 | 0 |
+| 2000 | 4 | 0.60 | 6 | 0.04 | 0.56 | 236.9 | 1.81 | 0 |
+| 2000 | 5 | 18.03 | 8 | 0.06 | 17.97 | 334.4 | 19.66 | 1 |
+| 500 | 1 | 1.05 | 8 | 0.08 | 0.98 | 521.0 | 4.46 | 0 |
+| 500 | 2 | 1.80 | 12 | 0.11 | 1.69 | 649.9 | 7.25 | 0 |
+| 500 | 3 | 6.88 | 16 | 0.19 | 6.69 | 701.9 | 5.76 | 0 |
+| 500 | 4 | 43.42 | 26 | 0.26 | 43.16 | 1088.0 | 33.01 | 4 |
+| 500 | 5 | 110.06 | 31 | 0.30 | 109.76 | 742.7 | 11.08 | 0 |
+
+Control mode (no worker), 3 runs: p99 2.23, 1.87, 2.13 ms, with zero
+lock wait (raw logs:
+`bench/results/wvm_syntax_snapshot_wakecontrol_r{1..3}.log`).  Host
+timer jitter is therefore roughly 2-4 ms across sessions.
+
+Reading:
+
+- This change is not on the parse path.  The worker sends exactly one
+  channel message, after insert+parse finish; during the loop the main
+  thread performs no sends and the pipe stays empty.  So these runs
+  cannot attribute anything to the wakeup pipe.
+- The tail is unchanged in kind: chunk 2000 has 2/5 runs over 16 ms
+  (max 60.6), chunk 500 has 1/5 (max 33.0), versus 1/5 and 0/5 in the
+  §10.2 twenty-poll rows.  The spikes track measured lock wait
+  (67 ms and 43 ms), which §10.2 already leaves unresolved.  These runs
+  are neither evidence of regression nor of improvement.
+- `ui_n` is only 4-21, so "p99" is effectively the maximum of a handful
+  of timer callbacks.  Treat per-run p99 as a sample of the max, not a
+  stable percentile.  The 16 ms gate is still not met reliably.

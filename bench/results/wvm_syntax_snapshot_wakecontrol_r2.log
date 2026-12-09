@@ -1,0 +1,28 @@
+WVM_RUN_BEGIN|1796818570|kind=syntax-snapshot|mode=control|lines=100000|period=0.05|insert_chunk=10000|parse_chunk=2000|yield_gap_ms=0
+WVM_RUN_ENV|host=Linux 5.15.153.1-microsoft-standard-WSL2 x86_64
+WVM_RUN_ENV|cpu=12th Gen Intel(R) Core(TM) i7-12700H
+WVM_RUN_ENV|nproc=20
+WVM_RUN_ENV|git_head=9c00ce0b1239777efd9e6dc42fd133632cc1643f
+WVM_RUN_ENV|binary=/home/chenjiefeng/emacs-worker/src/emacs
+WVM_RUN_ENV|loadavg_at_start=0.35 0.08 0.03
+WVM|worker-vm|syntax-snapshot|control|1.0000
+WVM|worker-vm|syntax-snapshot|lines|100000.0000
+WVM|worker-vm|syntax-snapshot|chars|4266671.0000
+WVM|worker-vm|syntax-snapshot|snapshot_first_us|19042.9688
+WVM|worker-vm|syntax-snapshot|snapshot_steady_us|3.8147
+WVM|worker-vm|syntax-snapshot|flatten_ms|1.2717
+WVM|worker-vm|syntax-snapshot|ui_handoffs|0.0000
+WVM|worker-vm|syntax-snapshot|ui_lock_waits|0.0000
+WVM|worker-vm|syntax-snapshot|ui_lock_wait_ms|0.0000
+WVM|worker-vm|syntax-snapshot|ui_lock_blocks|0.0000
+WVM|worker-vm|syntax-snapshot|ui_lock_spin_ms|0.0000
+WVM|worker-vm|syntax-snapshot|ui_lock_block_ms|0.0000
+WVM|worker-vm|syntax-snapshot|ui_n|6.0000
+WVM|worker-vm|syntax-snapshot|ui_p50_ms|0.9065
+WVM|worker-vm|syntax-snapshot|ui_p95_ms|1.8740
+WVM|worker-vm|syntax-snapshot|ui_p99_ms|1.8740
+WVM|worker-vm|syntax-snapshot|ui_max_ms|1.8740
+WVM|worker-vm|syntax-snapshot|ui_over16|0.0000
+WVM|worker-vm|syntax-snapshot|ui_tick_lock_wait_max_ms|0.0000
+WVM|worker-vm|syntax-snapshot|ui_tick_lock_wait_sum_ms|0.0000
+WVM_RUN_DONE|rc=0|1796818571

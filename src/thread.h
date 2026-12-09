@@ -397,6 +397,7 @@ extern void finalize_one_mutex (struct Lisp_Mutex *);
 extern void finalize_one_condvar (struct Lisp_CondVar *);
 extern void finalize_one_channel (struct Lisp_Channel *);
 extern void maybe_reacquire_global_lock (void);
+extern bool threads_wakeup_pending_p (void);
 
 extern void init_threads (void);
 extern void syms_of_threads (void);

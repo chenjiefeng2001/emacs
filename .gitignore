@@ -181,6 +181,9 @@ deps/
 !bench/results/wvm_syntax_snapshot_handoffc_r*.log
 !bench/results/wvm_syntax_control_handoffc_r*.log
 !bench/results/wvm_syntax_snapshot_chunk500c_r*.log
+!bench/results/wvm_syntax_snapshot_wake2000_r*.log
+!bench/results/wvm_syntax_snapshot_wake500_r*.log
+!bench/results/wvm_syntax_snapshot_wakecontrol_r*.log
 !bench/results/wvm_syntax_query_r*.log
 !bench/results/wvm_final_matrix.log
 !bench/results/wvm_block_matrix.log

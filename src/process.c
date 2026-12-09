@@ -5421,6 +5421,15 @@ wait_reading_process_output (intmax_t time_limit, int nsecs, int read_kbd,
       else if (pending_signals)
 	process_pending_signals ();
 
+      /* A worker thread queued a channel message while we were in
+	 select.  Let a waiting `accept-process-output' or `sleep-for'
+	 return to Lisp now instead of waiting for the timeout, so the
+	 message can be consumed.  The flag is set by the fd callback
+	 below; breaking keeps `got_some_output' as it is, so a caller
+	 waiting for a specific process still sees the correct value.  */
+      if (threads_wakeup_pending_p ())
+	break;
+
       /* Exit now if the cell we're waiting for became non-nil.  */
       if (! NILP (wait_for_cell) && ! NILP (XCAR (wait_for_cell)))
 	break;
