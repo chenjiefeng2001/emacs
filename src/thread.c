@@ -97,6 +97,25 @@ static unsigned long long ui_lock_wait_ns;
 static unsigned long ui_lock_blocks;
 static unsigned long long ui_lock_spin_ns;
 static unsigned long long ui_lock_block_ns;
+/* Largest single wait / block in the current session.  Sums alone cannot
+   tell a 16 ms block apart from sixteen 1 ms blocks, which matters when
+   deciding whether to shrink the worker's chunk or to chase the mutex
+   wakeup.  Only the main thread updates these, but use an atomic max so
+   the diagnostic getters are safe from any thread.  */
+static unsigned long long ui_lock_wait_max_ns;
+static unsigned long long ui_lock_block_max_ns;
+
+static void
+ui_lock_max_update (unsigned long long *slot, unsigned long long value)
+{
+  unsigned long long current = __atomic_load_n (slot, __ATOMIC_RELAXED);
+  while (value > current
+	 && !__atomic_compare_exchange_n (slot, &current, value, false,
+					  __ATOMIC_RELAXED,
+					  __ATOMIC_RELAXED))
+    ;
+}
+
 /* Workers read UI_LOCK_WANTED and bump UI_HANDOFFS without holding the
    lock, so use atomics rather than plain accesses.  */
 #define ui_wanted_load() __atomic_load_n (&ui_lock_wanted, __ATOMIC_SEQ_CST)
@@ -372,20 +391,27 @@ acquire_global_lock (struct thread_state *self)
       if (!blocked)
 	spin_end = wait_end;
       struct timespec spin = timespec_sub (spin_end, wait_start);
-      ui_lock_spin_ns_add ((unsigned long long) spin.tv_sec * 1000000000ULL
-			   + spin.tv_nsec);
+      unsigned long long spin_ns
+	= (unsigned long long) spin.tv_sec * 1000000000ULL + spin.tv_nsec;
+      ui_lock_spin_ns_add (spin_ns);
       if (blocked)
 	{
 	  struct timespec block = timespec_sub (wait_end, spin_end);
-	  ui_lock_block_ns_add ((unsigned long long) block.tv_sec * 1000000000ULL
-				+ block.tv_nsec);
+	  unsigned long long block_ns
+	    = (unsigned long long) block.tv_sec * 1000000000ULL
+	      + block.tv_nsec;
+	  ui_lock_block_ns_add (block_ns);
+	  ui_lock_max_update (&ui_lock_block_max_ns, block_ns);
 	  ui_lock_blocks_bump ();
 	}
       ui_wanted_store (0);
       struct timespec waited = timespec_sub (wait_end, wait_start);
+      unsigned long long waited_ns
+	= (unsigned long long) waited.tv_sec * 1000000000ULL
+	  + waited.tv_nsec;
       ui_lock_waits_bump ();
-      ui_lock_wait_ns_add ((unsigned long long) waited.tv_sec * 1000000000ULL
-			   + waited.tv_nsec);
+      ui_lock_wait_ns_add (waited_ns);
+      ui_lock_max_update (&ui_lock_wait_max_ns, waited_ns);
     }
   else
     {
@@ -1556,6 +1582,26 @@ blocked on the mutex fallback (worker-VM diagnostics).  */)
   return make_fixnum (ui_lock_block_ns_load () / 1000);
 }
 
+DEFUN ("worker-ui-lock-wait-max-us", Fworker_ui_lock_wait_max_us,
+       Sworker_ui_lock_wait_max_us, 0, 0, 0,
+       doc: /* Debug helper: longest single global-lock wait of the main
+thread, in microseconds (worker-VM diagnostics).  */)
+  (void)
+{
+  return make_fixnum (__atomic_load_n (&ui_lock_wait_max_ns, __ATOMIC_RELAXED)
+		      / 1000);
+}
+
+DEFUN ("worker-ui-lock-block-max-us", Fworker_ui_lock_block_max_us,
+       Sworker_ui_lock_block_max_us, 0, 0, 0,
+       doc: /* Debug helper: longest single mutex-fallback block of the
+main thread, in microseconds (worker-VM diagnostics).  */)
+  (void)
+{
+  return make_fixnum (__atomic_load_n (&ui_lock_block_max_ns, __ATOMIC_RELAXED)
+		      / 1000);
+}
+
 DEFUN ("current-thread", Fcurrent_thread, Scurrent_thread, 0, 0, 0,
        doc: /* Return the current thread.  */)
   (void)
@@ -1889,6 +1935,8 @@ syms_of_threads (void)
       defsubr (&Sworker_ui_lock_blocks);
       defsubr (&Sworker_ui_lock_spin_us);
       defsubr (&Sworker_ui_lock_block_us);
+      defsubr (&Sworker_ui_lock_wait_max_us);
+      defsubr (&Sworker_ui_lock_block_max_us);
       defsubr (&Scurrent_thread);
       defsubr (&Sthread_name);
       defsubr (&Sthread_signal);

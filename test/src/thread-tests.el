@@ -50,6 +50,8 @@
 (declare-function worker-ui-lock-blocks "thread.c" ())
 (declare-function worker-ui-lock-spin-us "thread.c" ())
 (declare-function worker-ui-lock-block-us "thread.c" ())
+(declare-function worker-ui-lock-wait-max-us "thread.c" ())
+(declare-function worker-ui-lock-block-max-us "thread.c" ())
 (declare-function make-channel "thread.c" ())
 (declare-function channel-send "thread.c" (channel value))
 (declare-function channel-receive "thread.c" (channel))
@@ -1064,6 +1066,11 @@
       ;; take the lock, so the new wait counter must have advanced too.
       (should (> (worker-ui-lock-waits) waits-before))
       (should (> (worker-ui-lock-wait-us) wait-us-before))
+      ;; The max is a single wait, so it is positive once any wait
+      ;; happened and never exceeds the cumulative total.
+      (should (> (worker-ui-lock-wait-max-us) 0))
+      (should (<= (worker-ui-lock-wait-max-us) (worker-ui-lock-wait-us)))
+      (should (<= (worker-ui-lock-block-max-us) (worker-ui-lock-block-us)))
       ;; Spin and block are a split of the same wait, so their combined
       ;; delta must advance whenever the total wait does.  Which one
       ;; grows depends on whether the 20-try poll or the mutex fallback
