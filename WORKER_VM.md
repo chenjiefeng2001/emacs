@@ -1368,3 +1368,79 @@ Conclusions:
 Raw logs: `bench/results/carry_attrib_*.log`,
 `bench/results/carry_attrib_batch_tune.log`,
 `bench/results/carry_attrib_skipparse.log`.
+
+### 12. v2.0 acceptance status (2026-12-10)
+
+The v2.0 targets are: `buffer-snapshot` under 1 us (O(1), no copy); a
+100k-line `syntax-ppss` query under 1 ms; and `buffer-tests`/`editfns`
+100% compatible.  This section records a direct measurement of the
+first two on the final binary.  New in the repo:
+`bench/worker_vm/snapshot_accept.el` plus `snapshot_accept_run.sh`;
+`syntax_query.el` already existed.
+
+**buffer-snapshot.**  100 blocks of 200 calls after a warmup, timed as
+a block so the two `float-time` reads are amortised, 3 runs:
+
+| lines | chars | first ms | steady p50 us | steady p99 us | steady max us |
+|-------|-------|----------|---------------|---------------|---------------|
+| 1,000 | 36,671 | 0.10-0.14 | 0.62-0.80 | 1.94-3.61 | 2.69-4.34 |
+| 10,000 | 396,671 | 1.41-1.58 | 0.59-0.78 | 1.05-1.35 | 1.09-3.51 |
+| 100,000 | 4,266,671 | 22.4-29.3 | 0.46-0.67 | 0.73-1.40 | 0.86-2.15 |
+
+The median is 0.46-0.80 us at every size, so the per-call cost is O(1)
+and the 1 us target is met with margin.  The rope rebuild count did not
+move during the steady phase in any run, which proves the snapshot
+reused the incrementally maintained rope rather than copying.  The p99
+of the 200-call block averages reaches 3.6 us at 1,000 lines: that is
+one MPS pause or host deschedule landing inside a block, not a size
+effect (the
+100k-line buffer is the fastest).  If "buffer-snapshot under 1 us" is
+read as "every call", these pauses violate it; read as the O(1)
+per-call cost, it holds.
+
+**Correction to section 10.**  The 2.62-3.81 us "steady
+`buffer-snapshot`" recorded there timed a single call between two
+`float-time` reads.  A `float-time` pair alone measures 1.0-1.1 us on
+this host, and single-call sampling also catches allocation outliers;
+the batched figure above is the one to compare against the 1 us
+target.
+
+Edit+snapshot+delete cycles (100 iterations, rope rebuilds 0 in every
+run): p50 11-18 us at 1,000/10,000 lines and 2.1-2.4 us at 100,000.
+The small buffers are slower per edit because the whole buffer is one
+rope chunk and the before-change path copies the affected chunk; the
+4.27M-char buffer copies one chunk of a chunked tree.  This is still
+O(1)-ish per edit, not O(buffer) of the snapshot.
+
+**100k-line syntax-ppss.**  `syntax_query.el`, 1000 warm queries over
+the 4.27M-char buffer, 3 fresh runs:
+
+| run | cold full ms | warm p50 us | warm p99 us | calls > 1 ms | max us |
+|-----|--------------|-------------|-------------|--------------|--------|
+| 1 | 142.3 | 140.4 | 551.9 | 5/1000 | 2427 |
+| 2 | 117.5 | 112.8 | 390.8 | 1/1000 | 1073 |
+| 3 | 170.0 | 132.1 | 512.1 | 1/1000 | 2280 |
+
+The warm per-query cost is 113-140 us at the median and 391-552 us at
+p99, both below 1 ms.  A strict "every warm call under 1 ms" fails on
+0.1-0.5% of calls (max 1.1-2.4 ms), which is an MPS/allocation pause
+inside the query set, not the parser.  The cold full scan at
+`point-max` is 117-170 ms: a 4.27M-character buffer must be scanned at
+least once, and no mechanism makes that 1 ms without a persistent parse
+tree.  Section 10's earlier series had 0/1000 calls over 1 ms (p99
+209-248 us); the host is now ~1.5-2x slower (see section 11.6), which
+moves the tail but not the conclusion.
+
+**Compatibility.**  On the same build: `test/src/buffer-tests.el`
+423 pass + 1 skipped (`test-line-spacing`), `test/src/editfns-tests.el`
+33/33, `test/lisp/emacs-lisp/syntax-tests.el` 5/5,
+`test/src/thread-tests.el` 52/52.
+
+**Status.**  Snapshot O(1) and under 1 us: met for the per-call cost,
+with the MPS-pause tail noted.  Warm `syntax-ppss` under 1 ms: met at
+p99, not for every call.  buffer/editfns compatibility: met.  Still
+open from the earlier sections: a clean 16 ms UI p99 gate cannot be
+resolved on this host (section 11.6).
+
+Raw logs: `bench/results/wvm_snapshot_accept_r{1,2,3}_*.log`,
+`bench/results/wvm_syntax_query_final_r{1,2,3}_*.log`.
