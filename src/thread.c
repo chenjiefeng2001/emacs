@@ -90,6 +90,12 @@ static unsigned long ui_handoffs;
    to GC or select granularity.  */
 static unsigned long ui_lock_waits;
 static unsigned long long ui_lock_wait_ns;
+/* Split of UI_LOCK_WAIT_NS into the trylock spin and the blocking
+   fallback, plus a count of fallbacks.  This tells whether the tail is
+   the 20 sched_yield spins or the pthread mutex wakeup.  */
+static unsigned long ui_lock_blocks;
+static unsigned long long ui_lock_spin_ns;
+static unsigned long long ui_lock_block_ns;
 /* Workers read UI_LOCK_WANTED and bump UI_HANDOFFS without holding the
    lock, so use atomics rather than plain accesses.  */
 #define ui_wanted_load() __atomic_load_n (&ui_lock_wanted, __ATOMIC_SEQ_CST)
@@ -102,6 +108,18 @@ static unsigned long long ui_lock_wait_ns;
   __atomic_fetch_add (&ui_lock_wait_ns, (v), __ATOMIC_RELAXED)
 #define ui_lock_wait_ns_load() \
   __atomic_load_n (&ui_lock_wait_ns, __ATOMIC_RELAXED)
+#define ui_lock_blocks_bump() \
+  __atomic_fetch_add (&ui_lock_blocks, 1, __ATOMIC_RELAXED)
+#define ui_lock_blocks_load() \
+  __atomic_load_n (&ui_lock_blocks, __ATOMIC_RELAXED)
+#define ui_lock_spin_ns_add(v) \
+  __atomic_fetch_add (&ui_lock_spin_ns, (v), __ATOMIC_RELAXED)
+#define ui_lock_spin_ns_load() \
+  __atomic_load_n (&ui_lock_spin_ns, __ATOMIC_RELAXED)
+#define ui_lock_block_ns_add(v) \
+  __atomic_fetch_add (&ui_lock_block_ns, (v), __ATOMIC_RELAXED)
+#define ui_lock_block_ns_load() \
+  __atomic_load_n (&ui_lock_block_ns, __ATOMIC_RELAXED)
 
 extern volatile int interrupt_input_blocked;
 
@@ -327,23 +345,43 @@ acquire_global_lock (struct thread_state *self)
 	 yields are enough for the UI to win.  */
       ui_wanted_store (1);
       struct timespec wait_start = current_timespec ();
+      struct timespec spin_end = wait_start;
+      bool blocked = false;
       int tries = 0;
       while (!sys_mutex_trylock (&global_lock))
 	{
 	  /* A cooperative worker yields within its chunk, so a short
 	     poll usually wins.  In pathological cases (a worker that
-	     never yields) fall back to blocking, so the UI does not burn
-	     a CPU core for the whole wait; workers still back off when
-	     the flag is set, so the block is short.  */
+	     never yields) fall back to blocking, so the UI does not
+	     burn a CPU core for the whole wait; workers back off while
+	     the flag is set, so the block is short.  A 2 ms timed spin
+	     was tried (WORKER_VM.md section 10.2) and did not improve
+	     the tail: it burned UI CPU without removing the over-16 ms
+	     runs, so the cheaper 20-try poll is kept.  */
 	  if (++tries > 20)
 	    {
+	      spin_end = current_timespec ();
+	      blocked = true;
 	      sys_mutex_lock (&global_lock);
 	      break;
 	    }
 	  sys_thread_yield ();
 	}
+      struct timespec wait_end = current_timespec ();
+      if (!blocked)
+	spin_end = wait_end;
+      struct timespec spin = timespec_sub (spin_end, wait_start);
+      ui_lock_spin_ns_add ((unsigned long long) spin.tv_sec * 1000000000ULL
+			   + spin.tv_nsec);
+      if (blocked)
+	{
+	  struct timespec block = timespec_sub (wait_end, spin_end);
+	  ui_lock_block_ns_add ((unsigned long long) block.tv_sec * 1000000000ULL
+				+ block.tv_nsec);
+	  ui_lock_blocks_bump ();
+	}
       ui_wanted_store (0);
-      struct timespec waited = timespec_sub (current_timespec (), wait_start);
+      struct timespec waited = timespec_sub (wait_end, wait_start);
       ui_lock_waits_bump ();
       ui_lock_wait_ns_add ((unsigned long long) waited.tv_sec * 1000000000ULL
 			   + waited.tv_nsec);
@@ -351,24 +389,22 @@ acquire_global_lock (struct thread_state *self)
   else
     {
       /* A worker must not barge past the UI.  The UI sets
-	 UI_LOCK_WANTED just before it blocks on the global lock, but a
-	 worker that was already queued on the mutex would still get it
-	 first and run a whole chunk before its next yield.  With several
-	 workers that adds up to several chunks of UI latency.  So after
-	 every acquisition, hand the lock straight back while the UI is
-	 waiting.  The bound prevents a flag left set by a SIGINT longjmp
-	 from livelocking the workers.  */
+	 UI_LOCK_WANTED just before it blocks on the global lock.  A
+	 pthread mutex is not fair: a worker that calls `sys_mutex_lock'
+	 while the flag is set can reacquire the lock as soon as the UI's
+	 wakeup is pending, so the UI keeps losing the race.  Measured
+	 waits reached 41 ms (WORKER_VM.md section 10.1).  While the flag
+	 is set, therefore, wait without touching the mutex at all; the
+	 UI's trylock then has no competitor.  The bound prevents a flag
+	 left set by a SIGINT longjmp from livelocking the workers.  */
       int backoffs = 0;
-      while (1)
+      while (ui_wanted_load () && backoffs < 20)
 	{
-	  sys_mutex_lock (&global_lock);
-	  if (!ui_wanted_load () || backoffs >= 20)
-	    break;
 	  ui_handoffs_bump ();
-	  sys_mutex_unlock (&global_lock);
 	  sys_thread_sleep (1);
 	  backoffs++;
 	}
+      sys_mutex_lock (&global_lock);
     }
   post_acquire_global_lock (self);
 }
@@ -1405,6 +1441,33 @@ waiting for the global lock (worker-VM UI priority diagnostics).  */)
   return make_fixnum (ui_lock_wait_ns_load () / 1000);
 }
 
+DEFUN ("worker-ui-lock-blocks", Fworker_ui_lock_blocks,
+       Sworker_ui_lock_blocks, 0, 0, 0,
+       doc: /* Debug helper: count of main-thread lock waits that fell back
+to the blocking mutex after the trylock spin (worker-VM diagnostics).  */)
+  (void)
+{
+  return make_fixnum (ui_lock_blocks_load ());
+}
+
+DEFUN ("worker-ui-lock-spin-us", Fworker_ui_lock_spin_us,
+       Sworker_ui_lock_spin_us, 0, 0, 0,
+       doc: /* Debug helper: cumulative microseconds the main thread spent
+in the trylock spin (worker-VM diagnostics).  */)
+  (void)
+{
+  return make_fixnum (ui_lock_spin_ns_load () / 1000);
+}
+
+DEFUN ("worker-ui-lock-block-us", Fworker_ui_lock_block_us,
+       Sworker_ui_lock_block_us, 0, 0, 0,
+       doc: /* Debug helper: cumulative microseconds the main thread spent
+blocked on the mutex fallback (worker-VM diagnostics).  */)
+  (void)
+{
+  return make_fixnum (ui_lock_block_ns_load () / 1000);
+}
+
 DEFUN ("current-thread", Fcurrent_thread, Scurrent_thread, 0, 0, 0,
        doc: /* Return the current thread.  */)
   (void)
@@ -1735,6 +1798,9 @@ syms_of_threads (void)
       defsubr (&Sworker_ui_handoffs);
       defsubr (&Sworker_ui_lock_waits);
       defsubr (&Sworker_ui_lock_wait_us);
+      defsubr (&Sworker_ui_lock_blocks);
+      defsubr (&Sworker_ui_lock_spin_us);
+      defsubr (&Sworker_ui_lock_block_us);
       defsubr (&Scurrent_thread);
       defsubr (&Sthread_name);
       defsubr (&Sthread_signal);

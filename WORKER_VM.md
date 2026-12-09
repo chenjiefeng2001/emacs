@@ -638,7 +638,8 @@ the main thread tries the lock, and a worker can reacquire first.
 
 Section 10 attributed the UI stalls to the global lock but could not
 separate lock contention from GC pauses or select granularity.  Two
-new debug counters make that separation measurable:
+debug counters made the lock side measurable (§10.2 adds the spin/block
+split):
 
 - `worker-ui-lock-waits' / `worker-ui-lock-wait-us' (thread.c): the
   main thread counts every failed fast-path `trylock' in
@@ -650,9 +651,17 @@ new debug counters make that separation measurable:
   per-timer-callback deltas (`ui_tick_lock_wait_max_ms',
   `ui_tick_lock_wait_sum_ms').  The per-callback delta is the part of
   that callback's lateness that can be blamed on the lock.
-- `gc_count' / `gc_elapsed_ms' deltas (from the `gcs-done' and
-  `gc-elapsed' variables) are recorded in the same rows, so a GC pause
-  inside the window would be visible.
+
+Correction about the GC column that these runs also recorded: under
+this MPS build, `gcs-done' and `gc-elapsed' are advanced only by an
+explicit `(garbage-collect)'; `maybe_garbage_collect' is compiled out
+under HAVE_MPS (alloc.c), and the background collector is IGC/MPS,
+which does not touch them.  The `gc_count' rows in these logs are
+therefore 0 whether or not MPS paused, and they measure nothing about
+the collector.  **GC pauses are not excluded by this data**; that
+attribution remains open.  The lock-wait argument below stands on its
+own because the control runs, in the same sessions, have zero lock
+waits and sub-3 ms p99.
 
 Two sessions of 5 consumer + 3 control runs (default chunks, 50 ms
 period, 100k lines; raw logs `wvm_syntax_snapshot_lock_r*.log',
@@ -685,9 +694,11 @@ Controls: p99 3.00, 3.26, 2.15 ms; 0 over 16; 0 lock waits; GC 0.
 
 What the two sessions prove and what they do not:
 
-- GC is ruled out for these runs: 16 telemetry windows (10 consumer, 6
-  control) all report `gc_count' 0.  A GC pause cannot explain a
-  20-40 ms UI stall here.
+- GC is *not* ruled out by these runs.  The `gc_count' rows below are
+  all 0, but (see the correction above) that counter does not observe
+  MPS/IGC pauses, so it says nothing about them.  The lock correlation
+  is evidence that the lock contributes; it is not evidence that GC is
+  absent.
 - Session B run 5 gives a direct, single-event correlation: its only
   sample over 16 ms is 44.47 ms late and the same interval reports a
   41.58 ms main-thread lock wait; the control baseline in that session
@@ -736,10 +747,10 @@ Honest limits:
   run lasts as long as the worker takes (0.4-1.9 s), so the sample
   counts are not matched.  The control is an attribution aid, not a
   duration-matched baseline.
-- Chunk size changes how often the worker releases the lock; the
-  default (2,000-char parse chunks) and the fine series (1,000-char)
-  were not run in the same session, so the comparison is suggestive
-  only.
+- Chunk size changes how often the worker releases the lock.  §10.2
+  adds a 500-char series next to the 2,000-char default; the direction
+  is consistent but the run-to-run variance is large, so it is a
+  scheduling lever, not a proven bound.
 - The query-service prototype (section 11) lives in the test file, not
   in C: no cache eviction, optimistic commit, or incremental cache
   update was added.  A real integration must check
@@ -751,6 +762,76 @@ Honest limits:
 - The 1 ms gap experiment uses `sleep-for', which this project has
   already shown to be unsuitable for millisecond scheduling under WSL2;
   it is evidence that a naive gap does not solve the lock handoff.
+
+### 10.2 Handoff tuning: timed spin vs 20-try poll (2026-12-09, second round)
+
+§10.1 diagnosed the tail but applied no mitigation.  This round tried
+two changes and kept only the ones the data supports.
+
+Instrumentation added (pure diagnostics, no scheduling effect):
+`worker-ui-lock-blocks', `worker-ui-lock-spin-us' and
+`worker-ui-lock-block-us' split every contended UI acquire into the
+`trylock' poll and the blocking-mutex fallback, and the bench emits
+`ui_lock_blocks', `ui_lock_spin_ms' and `ui_lock_block_ms'.
+
+Scheduling changes:
+- The UI's wait loop is a bounded 20-`sched_yield' poll followed by a
+  blocking `pthread_mutex_lock'.  A timed 2 ms spin was tried instead.
+- A worker about to acquire the lock now never touches the mutex while
+  `ui_lock_wanted' is set: it sleeps 1 ms at a time for a bounded 20
+  iterations, then acquires.  The previous loop acquired the mutex,
+  re-checked the flag, unlocked and slept, so it could steal the lock
+  from a UI that was about to win.  The new loop cannot barge.
+
+Two lock policies x two parse chunk sizes, 5 consumer runs per cell,
+default 50 ms period, 100k lines.  "over16" counts samples later than
+16 ms; `spin' is the per-run cumulative UI poll time.
+
+| lock policy | parse chunk | p99 per run (ms) | runs with any sample >16 ms | median p99 | max p99 | spin (ms) |
+|-------------|-------------|------------------|------------------------------|-----------|---------|-----------|
+| 2 ms timed spin | 2000 | 1.21, 1.23, 0.84, 27.28, 18.42 | 2/5 | 1.23 | 27.28 | 0.07-14.59 |
+| 2 ms timed spin | 500  | 3.62, 2.87, 4.04, 17.65, 19.97 | 2/5 | 4.04 | 19.97 | 9.04-57.94 |
+| 20-try poll | 2000 | 21.17, 8.26, 4.03, 14.53, 2.90 | 1/5 | 8.26 | 21.17 | 0.03-0.72 |
+| 20-try poll | 500  | 3.01, 8.30, 2.89, 2.97, 2.04 | 0/5 | 2.97 | 8.30 | 0.04-0.22 |
+
+Controls (no worker): the 20-try session gives p99 0.57, 0.75, 1.02 ms;
+the 2 ms session gives 3.13, 1.83, 1.67 ms.  Zero lock waits in all
+controls; the chunk-only sessions ran no controls.  Raw logs `wvm_syntax_snapshot_lockf_r*.log' (2 ms, 2000),
+`..._chunk5a_r*.log' (2 ms, 500), `..._handoffc_r*.log' (20-try, 2000)
+and `..._chunk500c_r*.log' (20-try, 500), with the matching
+`wvm_syntax_control_*` files.
+
+What this round shows:
+
+- The 2 ms timed spin is rejected.  It did not remove the tail: two of
+  five runs exceeded 16 ms in *both* chunk cells, and the UI burned
+  9-58 ms of CPU polling in the 500-char cell.  The 20-try poll stays
+  under 0.72 ms of polling and is at least as good.  The code is
+  reverted to the 20-try poll; the 2 ms experiment remains only as this
+  record.
+- The worker-side backoff change cannot be credited with removing the
+  tail.  The kept configuration still produced one 21.2 ms run and
+  4-10 block fallbacks per run.  It is kept because it is strictly
+  simpler (it removes a redundant acquire/unlock while the flag is
+  set) and does not regress the handoff test, not because it was shown
+  to bound latency.
+- Block fallbacks remain common even when the UI is fine: up to 31 per
+  run.  Most must be sub-millisecond futex round trips; the count is
+  not a latency predictor.  Only the accumulated wait matters.
+- In the kept 20-try configuration, 500-char parse chunks were clean in
+  all five runs (p99 <= 8.3 ms) while 2,000-char chunks had 1/5 over 16
+  (p99 21.2 ms).  The 2 ms cell did *not* reproduce that (500-char was
+  2/5 over 16), so this is a schedule-granularity lever, not a proven
+  fix: when a single `syntax-ppss' call runs long, the worker holds the
+  lock for it and the UI waits.  Reducing the chunk is the only knob
+  that addressed the actual hold time, but it is a property of the
+  worker's Lisp loop, not of the lock handoff.
+
+Decision: keep the 20-try poll and the spin/block counters; do not
+claim a deterministic 16 ms bound.  The remaining unfixed case is a
+long lock hold inside one worker chunk (and, separately, MPS pauses we
+still cannot count).  A real fix has to bound worker hold time (yield
+inside long primitives, or a preemptible parser), not tune the UI poll.
 
 ## 11. Worker query-service prototype (2026-12-09)
 

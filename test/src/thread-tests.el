@@ -47,6 +47,9 @@
 (declare-function worker-ui-handoffs "thread.c" ())
 (declare-function worker-ui-lock-waits "thread.c" ())
 (declare-function worker-ui-lock-wait-us "thread.c" ())
+(declare-function worker-ui-lock-blocks "thread.c" ())
+(declare-function worker-ui-lock-spin-us "thread.c" ())
+(declare-function worker-ui-lock-block-us "thread.c" ())
 (declare-function make-channel "thread.c" ())
 (declare-function channel-send "thread.c" (channel value))
 (declare-function channel-receive "thread.c" (channel))
@@ -1003,6 +1006,8 @@
   (let ((before (worker-ui-handoffs))
         (waits-before (worker-ui-lock-waits))
         (wait-us-before (worker-ui-lock-wait-us))
+        (spin-us-before (worker-ui-lock-spin-us))
+        (block-us-before (worker-ui-lock-block-us))
         (end (+ (float-time) 0.2)))
     (let ((worker
            (make-thread
@@ -1019,6 +1024,13 @@
       ;; The handoff flag is only set after the main thread failed to
       ;; take the lock, so the new wait counter must have advanced too.
       (should (> (worker-ui-lock-waits) waits-before))
-      (should (> (worker-ui-lock-wait-us) wait-us-before)))))
+      (should (> (worker-ui-lock-wait-us) wait-us-before))
+      ;; Spin and block are a split of the same wait, so their combined
+      ;; delta must advance whenever the total wait does.  Which one
+      ;; grows depends on whether the 20-try poll or the mutex fallback
+      ;; won in this particular run.
+      (should (> (+ (- (worker-ui-lock-spin-us) spin-us-before)
+                    (- (worker-ui-lock-block-us) block-us-before))
+                 0)))))
 
 ;;; thread-tests.el ends here

@@ -135,10 +135,9 @@
          (handoffs0 (worker-ui-handoffs))
          (lock-waits0 (worker-ui-lock-waits))
          (lock-wait-us0 (worker-ui-lock-wait-us))
-         ;; `gcs-done' and `gc-elapsed' are variables (DEFVAR_INT /
-         ;; DEFVAR_LISP in alloc.c), not functions.
-         (gc0 gcs-done)
-         (gc-elapsed0 gc-elapsed)
+         (lock-blocks0 (worker-ui-lock-blocks))
+         (lock-spin-us0 (worker-ui-lock-spin-us))
+         (lock-block-us0 (worker-ui-lock-block-us))
          (req (make-channel))
          (out (make-channel))
          (th (unless control
@@ -163,8 +162,12 @@
     (ss--emit "ui_lock_waits" (float (- (worker-ui-lock-waits) lock-waits0)))
     (ss--emit "ui_lock_wait_ms"
               (/ (- (worker-ui-lock-wait-us) lock-wait-us0) 1000.0))
-    (ss--emit "gc_count" (float (- gcs-done gc0)))
-    (ss--emit "gc_elapsed_ms" (* 1000.0 (- gc-elapsed gc-elapsed0)))
+    (ss--emit "ui_lock_blocks"
+              (float (- (worker-ui-lock-blocks) lock-blocks0)))
+    (ss--emit "ui_lock_spin_ms"
+              (/ (- (worker-ui-lock-spin-us) lock-spin-us0) 1000.0))
+    (ss--emit "ui_lock_block_ms"
+              (/ (- (worker-ui-lock-block-us) lock-block-us0) 1000.0))
     (unless control
       (let ((result (channel-receive out)))
         (thread-join th)
