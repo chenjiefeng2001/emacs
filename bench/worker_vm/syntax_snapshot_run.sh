@@ -19,6 +19,8 @@ PERIOD=${SS_PERIOD:-0.05}
 INSERT_CHUNK=${SS_INSERT_CHUNK:-10000}
 PARSE_CHUNK=${SS_PARSE_CHUNK:-2000}
 YIELD_GAP=${SS_YIELD_GAP:-0}
+UI_TIMER=${SS_UI_TIMER:-1}
+IGC_PAUSE=${SS_IGC_PAUSE:-}
 
 if ! test -r "$CORE"; then
   echo "SS_RUN_ABORT|harness-not-readable|$CORE" >&2
@@ -31,7 +33,7 @@ fi
 
 : > "$LOG"
 {
-  echo "WVM_RUN_BEGIN|$(date +%s)|kind=syntax-snapshot|mode=$MODE|lines=$LINES|period=$PERIOD|insert_chunk=$INSERT_CHUNK|parse_chunk=$PARSE_CHUNK|yield_gap_ms=$YIELD_GAP"
+  echo "WVM_RUN_BEGIN|$(date +%s)|kind=syntax-snapshot|mode=$MODE|lines=$LINES|period=$PERIOD|insert_chunk=$INSERT_CHUNK|parse_chunk=$PARSE_CHUNK|yield_gap_ms=$YIELD_GAP|ui_timer=$UI_TIMER"
   echo "WVM_RUN_ENV|host=$(uname -srm)"
   echo "WVM_RUN_ENV|cpu=$(awk -F': ' '/model name/{print $2; exit}' /proc/cpuinfo)"
   echo "WVM_RUN_ENV|nproc=$(nproc)"
@@ -43,7 +45,7 @@ fi
 TERM=xterm-256color \
   SS_LOG="$LOG" SS_MODE="$MODE" SS_LINES="$LINES" SS_PERIOD="$PERIOD" \
   SS_INSERT_CHUNK="$INSERT_CHUNK" SS_PARSE_CHUNK="$PARSE_CHUNK" \
-  SS_YIELD_GAP="$YIELD_GAP" \
+  SS_YIELD_GAP="$YIELD_GAP" SS_UI_TIMER="$UI_TIMER" SS_IGC_PAUSE="$IGC_PAUSE" \
   timeout 300 script -qec "$EMACS -nw -Q --no-site-file -l $CORE" \
   /dev/null >/dev/null 2>&1
 rc=$?

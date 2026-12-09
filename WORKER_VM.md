@@ -1018,3 +1018,124 @@ Reading:
 - `ui_n` is only 4-21, so "p99" is effectively the maximum of a handful
   of timer callbacks.  Treat per-run p99 as a sample of the max, not a
   stable percentile.  The 16 ms gate is still not met reliably.
+
+### 11.3 Attribution of the chunk tail (2026-12-09)
+
+This section answers the question left open by §10.2 and §11.2: is the
+16 ms tail caused by lock handoff, by the OS descheduling the worker, by
+MPS pause-time, or by real work inside one worker chunk?  All runs use
+the stage-3 consumer bench, 100k lines, `SS_PARSE_CHUNK=500`, and the
+working-tree binary.
+
+**Step 1 -- the UI block equals one worker chunk, and it is real CPU.**
+With `SS_UI_TIMER=0` there is no lock contention to speak of, yet three
+consecutive runs show
+
+| run | ui_lock_block_max_ms | parse_chunk_max_ms | parse chunks >20 ms |
+|-----|----------------------|--------------------|---------------------|
+| 1 | 0.050 | 32.08 | 2 |
+| 2 | 0.118 | 31.04 | 2 |
+| 3 | 0.058 | 32.48 | 2 |
+
+(raw logs `bench/results/now_notimer_r{1..3}.log`).  The long chunks are
+always in `syntax-ppss` and they sit at roughly 1.45 M and 3.5 M chars.
+Per-chunk `getrusage` deltas in `attr_cpu_*` runs match wall time
+(36.649 s CPU vs 36.618 s wall in the slowest call), so this is the
+worker burning CPU, not the UI waiting on a mutex or being descheduled.
+
+**Step 2 -- it is not the worker VM as such.**  The same loop in
+`emacs -Q --batch` is clean: 40+ runs over plain strings, snapshot text,
+main thread and worker thread, with and without `thread-yield`, produced
+zero chunks over 5 ms (`wb_*.el` harnesses, see §11.4 for the scripts).
+The tail needs an interactive Emacs with a frame, i.e. a heap that the
+display and command loop have already grown.
+
+**Step 3 -- the tail is propertization-driven allocation.**  Holding
+everything else fixed and setting `syntax-propertize-function` to nil
+(`SS_NO_PROPERTIZE=1`) leaves 0 chunks over 0.7 ms, `parse_chunk_max_ms`
+0.43, and `parse_ms` 386 instead of 550.  With propertization enabled,
+10-20 ms chunks appear at 8-11 positions per run.  So neither
+`parse-partial-sexp` nor the chunk loop is slow; the tail appears only
+when each chunk also propertizes 500 more characters.
+
+**Step 4 -- faithful reproduction, and what does not fix it.**  A
+standalone pty harness (`pty_diag3.el`) that copies the bench shape
+(worker creates the temp buffer, inserts the snapshot text in 10 k
+chunks, parses 500-char chunks; main thread waits in
+`accept-process-output`) reproduces 2-4 chunks of 21-37 ms per run.
+Against that harness:
+
+| lever | effect on the 20-40 ms chunks |
+|-------|-------------------------------|
+| `SS_UI_TIMER=0` (no lock contention) | unchanged |
+| idle GC timer / all timers cancelled | unchanged (`igc--idle-timer` is nil, `igc-step-interval` 0) |
+| `igc--set-pause-time` 0.001 / 0.1 / 1000 | unchanged (max 34-40 ms) |
+| `igc--collect` before the parse | unchanged (15-43 ms still occur) |
+| `igc--arena-step` between chunks | no effect; a draining loop never terminates (always work to do) |
+| larger `EMACS_IGC_GENS` | removes the 11-14 ms *insert* stall, parse stalls remain 30-39 ms |
+| `igc--set-commit-limit` 64 MB | much worse: 55 s runs, 550 chunks over 5 ms, worst chunk 6.5 s |
+| page faults | not the cause: 135 minor faults per pass, `stime` 0 |
+
+**Step 5 -- what the heap actually does.**  Sampling `igc-info` every
+100 chunks during the parse shows committed flat at 43.2 MB while
+`spare-committed` drains monotonically from 7.5 MB to 45 KB, after which
+MPS commits new regions in 4 KB steps (43.2 -> 47.6 MB) and later frees
+back to 16.4 MB spare.  The whole parse allocates on the order of 7 MB
+of Lisp objects, almost all of it from the syntax-propertize and
+`syntax-ppss` cache path.  A finite commit limit makes MPS fight that
+allocation (§Step 4), which is the opposite of what we want.
+
+**Conclusion.**  The tail is MPS allocation/commit work that lands
+inside a single worker chunk.  It is not lock handoff, not OS
+descheduling, and not the pause-time target; it cannot be bounded by
+making chunks smaller, because the cost is incurred inside one
+`syntax-ppss` call that cannot be interrupted.  Chunking and lock
+discipline have taken this design as far as they can: the measured
+worst case is ~32 ms with no UI contention at all, so the
+16 ms gate is not reachable on this code path.
+
+Consequently the remaining options are architectural, not tunable:
+
+- **A. Make the worker's hot loop allocation-free.**  Carry the
+  syntax-table properties (or a `syntax-ppss` state cache) in the
+  snapshot so the worker never calls `syntax-propertize` in the chunk
+  loop.  The `SS_NO_PROPERTIZE` measurement is direct evidence that
+  this path has no tail: 0 chunks over 0.7 ms, 0.3-0.4 ms per chunk.
+- **B. Accept the tail.**  Keep chunking and document that ~1% of
+  chunks exceed the budget because of collector work, and relax the
+  16 ms gate for this design.
+- **C. Change MPS policy in C.**  e.g. pre-commit a larger spare pool,
+  or split collection work so that no single call can exceed a budget.
+  Nothing measured so far supports a specific policy, and the 64 MB
+  commit-limit run shows that guessing here can make things much worse.
+
+Option A is the only one with direct supporting evidence and is the
+recommended next increment.
+
+### 11.4 Reproducer for the chunk tail
+
+The attribution runs above used throwaway files.  The minimal
+reproduction is now kept in the tree:
+
+- `bench/worker_vm/attr_pty_repro.el` -- main thread builds a 100k-line
+  buffer, takes a `buffer-snapshot`, the worker flattens it, inserts it
+  in 10k-char chunks and runs `syntax-ppss` in 500-char chunks.  Leaves
+  control the shape of the run: `PD_BUILD=worker|cross`,
+  `PD_MAINCAR=1`, `PD_PRIME=none|collect|step`, `PD_NOTIMERS=1`,
+  `PD_COMMIT=<bytes>`, `PD_CHUNK`, `PD_LINES`.
+- `bench/worker_vm/attr_pty_repro.sh` -- runs it under `script` (a pty
+  is required) and prints one `RESULT` line per run.
+
+Baseline, three runs, 100k lines, chunk 500:
+
+```
+RESULT build=worker total=313.5 committed=43163648 r=(272.9 2 0 ((1879501 28.64) (4255501 35.63)))
+RESULT build=worker total=312.9 committed=43155456 r=(270.3 2 0 ((1713501 25.42) (4016001 33.53)))
+RESULT build=worker total=331.3 committed=43171840 r=(278.1 2 0 ((1407501 23.97) (2702501 20.52)))
+```
+
+The tuple is `(parse-ms chunks-over-5ms chunks-over-20ms slow-list)`.
+Under `--batch` the same file reports zero chunks over 5 ms, which is why
+the script insists on a pty.  The binary used here is the working-tree
+`src/emacs` built from `feature/worker-vm` at `f85ed990e35` plus the
+lock-wait diagnostics.

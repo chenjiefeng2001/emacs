@@ -27,6 +27,15 @@
   (string-to-number (or (getenv "SS_PARSE_CHUNK") "2000")))
 (defconst ss--yield-gap
   (string-to-number (or (getenv "SS_YIELD_GAP") "0")))
+;; SS_UI_TIMER=0 runs the same worker with no repeating timer, so the
+;; reported worker chunk maxima are not affected by main-thread lock
+;; contention.  Used to tell an intrinsic stall (GC / deschedule) from a
+;; chunk that only looks long because the worker had to reacquire the
+;; lock inside it.
+(defconst ss--ui-timer (not (equal (getenv "SS_UI_TIMER") "0")))
+;; Attribution variants for the parse loop.
+(defconst ss--no-propertize (equal (getenv "SS_NO_PROPERTIZE") "1"))
+(defconst ss--plain-parse (equal (getenv "SS_PLAIN_PARSE") "1"))
 
 (defun ss--yield ()
   (thread-yield)
@@ -45,6 +54,19 @@
     (with-temp-buffer
       (insert row)
       (append-to-file (point-min) (point-max) ss--log))))
+
+(defun ss--emit-raw (metric text)
+  (let ((row (format "WVM|%s|syntax-snapshot|%s|%s\n"
+                     ss--build metric text)))
+    (with-temp-buffer
+      (insert row)
+      (append-to-file (point-min) (point-max) ss--log))))
+
+(defun ss--committed ()
+  (if (fboundp 'igc-info)
+      (let ((e (assoc "committed" (igc-info))))
+        (or (and e (nth 2 e)) 0))
+    0))
 
 (defun ss--pct (l p)
   (let* ((s (sort (copy-sequence l) #'<))
@@ -84,39 +106,115 @@
   (dotimes (i n)
     (insert (format "(defun f%d (x) \"doc %d\" (+ x %d))\n" i i i))))
 
+(defun ss--ms-since (t0)
+  (* 1000.0 (- (float-time) t0)))
+
+;; Process-wide CPU time, from getrusage.  With SS_UI_TIMER=0 the main
+;; thread sleeps, so a worker chunk's CPU delta is the worker's own CPU.
+(defun ss--cpu-us ()
+  (* 1e6 (float-time (get-internal-run-time))))
+
 (defun ss--worker (req out)
   (condition-case err
       (let ((snap (channel-receive req))
+            (flatten-ms nil)
             (insert-ms nil)
             (parse-ms nil)
             (car nil)
             (total-ms nil)
+            (insert-max-ms 0.0)
+            (parse-max-ms 0.0)
+            (insert-chunks 0)
+            (parse-chunks 0)
+            (parse-gt1 0)
+            (parse-gt5 0)
+            (parse-gt20 0)
+            (insert-gt5 0)
+            (parse-slow nil)
+            (insert-slow nil)
             (t-all (float-time)))
         (with-temp-buffer
           (emacs-lisp-mode)
-          (let* ((text (buffer-snapshot-text snap))
-                 (ti (float-time))
+          (when ss--no-propertize
+            (setq-local syntax-propertize-function nil))
+          (let* ((tf (float-time))
+                 (text (buffer-snapshot-text snap))
                  (n (length text))
-                 (i 0))
+                 (i 0)
+                 (ti (float-time)))
+            (setq flatten-ms (ss--ms-since tf))
             (while (< i n)
-              (insert (substring text i (min n (+ i ss--insert-chunk))))
-              (setq i (min n (+ i ss--insert-chunk)))
+              (let* ((end (min n (+ i ss--insert-chunk)))
+                     (t0 (float-time))
+                     (c0 (ss--cpu-us))
+                     (ms (progn (insert (substring text i end))
+                                (ss--ms-since t0)))
+                     (cpu-ms (/ (- (ss--cpu-us) c0) 1000.0)))
+                (setq insert-max-ms (max insert-max-ms ms))
+                (when (> ms 5.0)
+                  (setq insert-gt5 (1+ insert-gt5))
+                  (push (list insert-chunks i ms cpu-ms) insert-slow)
+                  (when (> (length insert-slow) 8)
+                    (setq insert-slow
+                          (cl-subseq
+                           (sort insert-slow
+                                 (lambda (a b) (> (nth 2 a) (nth 2 b))))
+                           0 5))))
+                (setq i end)
+                (setq insert-chunks (1+ insert-chunks)))
               (ss--yield))
-            (setq insert-ms (* 1000 (- (float-time) ti)))
+            (setq insert-ms (ss--ms-since ti))
             (let ((tp (float-time))
                   (pos 1)
+                  (prev 1)
+                  (ppss nil)
                   (end (point-max)))
               (while (< pos end)
                 (setq pos (min end (+ pos ss--parse-chunk)))
-                (syntax-ppss pos)
+                (let* ((t0 (float-time))
+                       (c0 (ss--cpu-us))
+                       (ms (progn (if ss--plain-parse
+                                      (setq ppss (parse-partial-sexp
+                                                  prev pos nil nil ppss))
+                                    (syntax-ppss pos))
+                                  (ss--ms-since t0)))
+                       (cpu-ms (/ (- (ss--cpu-us) c0) 1000.0)))
+                  (setq parse-max-ms (max parse-max-ms ms))
+                  (when (> ms 1.0) (setq parse-gt1 (1+ parse-gt1)))
+                  (when (> ms 5.0)
+                    (setq parse-gt5 (1+ parse-gt5))
+                    (push (list parse-chunks pos ms cpu-ms) parse-slow)
+                    (when (> (length parse-slow) 8)
+                      (setq parse-slow
+                            (cl-subseq
+                             (sort parse-slow
+                                   (lambda (a b) (> (nth 2 a) (nth 2 b))))
+                             0 5))))
+                  (when (> ms 20.0) (setq parse-gt20 (1+ parse-gt20)))
+                  (setq parse-chunks (1+ parse-chunks))
+                  (setq prev pos))
                 (ss--yield))
-              (setq parse-ms (* 1000 (- (float-time) tp)))
-              (setq car (car (syntax-ppss (point-max))))))
-        (setq total-ms (* 1000 (- (float-time) t-all)))
-        (channel-send out (list car insert-ms parse-ms total-ms)))
-    (error (channel-send out (list 'error err nil nil nil))))))
+              (setq parse-ms (ss--ms-since tp))
+              (setq car (if ss--plain-parse
+                            (car ppss)
+                          (car (syntax-ppss (point-max))))))))
+        (setq total-ms (ss--ms-since t-all))
+        (channel-send out (list car insert-ms parse-ms total-ms
+                                flatten-ms insert-max-ms parse-max-ms
+                                insert-chunks parse-chunks
+                                parse-gt1 parse-gt5 parse-gt20 insert-gt5
+                                (prin1-to-string parse-slow)
+                                (prin1-to-string insert-slow))))
+    (error (channel-send out
+                         (list 'error err nil nil nil nil nil nil nil
+                               nil nil nil nil nil nil)))))
 
 (message "syntax-snapshot: start")
+;; Attribution knob: MPS treats pause-time as a target for collector
+;; pauses.  Setting it very small or very large is a discriminating test
+;; for whether the worker's chunk outliers are GC pauses.
+(when (and (getenv "SS_IGC_PAUSE") (fboundp 'igc--set-pause-time))
+  (igc--set-pause-time (string-to-number (getenv "SS_IGC_PAUSE"))))
 (with-temp-buffer
   (emacs-lisp-mode)
   (ss--build-lines ss--lines)
@@ -146,7 +244,9 @@
     (unless control (channel-send req snap))
     (setq ss--next-due (+ (float-time) ss--period))
     (setq ss--last-lock-wait-us (worker-ui-lock-wait-us))
-    (setq ss--timer (run-at-time ss--period nil #'ss--tick))
+    (ss--emit "committed_start" (float (ss--committed)))
+    (when ss--ui-timer
+      (setq ss--timer (run-at-time ss--period nil #'ss--tick)))
     (let ((deadline (+ (float-time) (if control 0.35 120))))
       (while (and (or control (not (channel-pending-p out)))
                   (< (float-time) deadline))
@@ -158,6 +258,9 @@
     (ss--emit "snapshot_first_us" first-us)
     (ss--emit "snapshot_steady_us" steady-us)
     (ss--emit "flatten_ms" flatten-ms)
+    (ss--emit "igc_pause" (string-to-number (or (getenv "SS_IGC_PAUSE") "0.01")))
+    (ss--emit "no_propertize" (if ss--no-propertize 1.0 0.0))
+    (ss--emit "plain_parse" (if ss--plain-parse 1.0 0.0))
     (ss--emit "ui_handoffs" (float (- (worker-ui-handoffs) handoffs0)))
     (ss--emit "ui_lock_waits" (float (- (worker-ui-lock-waits) lock-waits0)))
     (ss--emit "ui_lock_wait_ms"
@@ -168,14 +271,33 @@
               (/ (- (worker-ui-lock-spin-us) lock-spin-us0) 1000.0))
     (ss--emit "ui_lock_block_ms"
               (/ (- (worker-ui-lock-block-us) lock-block-us0) 1000.0))
+    (ss--emit "ui_lock_wait_max_ms"
+              (/ (worker-ui-lock-wait-max-us) 1000.0))
+    (ss--emit "ui_lock_block_max_ms"
+              (/ (worker-ui-lock-block-max-us) 1000.0))
     (unless control
       (let ((result (channel-receive out)))
         (thread-join th)
-        (ss--emit "insert_ms" (float (nth 1 result)))
-        (ss--emit "parse_ms" (float (nth 2 result)))
-        (ss--emit "worker_total_ms" (float (nth 3 result)))
-        (ss--emit "match" (if (and (numberp (nth 0 result))
-                                   (= (nth 0 result) main-car)) 1.0 0.0))))
+        (ss--emit "committed_end" (float (ss--committed)))
+        (if (eq (nth 0 result) 'error)
+            (ss--emit "worker_error" 1.0)
+          (ss--emit "worker_error" 0.0)
+          (ss--emit "insert_ms" (float (nth 1 result)))
+          (ss--emit "parse_ms" (float (nth 2 result)))
+          (ss--emit "worker_total_ms" (float (nth 3 result)))
+          (ss--emit "worker_flatten_ms" (float (nth 4 result)))
+          (ss--emit "insert_chunk_max_ms" (float (nth 5 result)))
+          (ss--emit "parse_chunk_max_ms" (float (nth 6 result)))
+          (ss--emit "insert_chunks" (float (nth 7 result)))
+          (ss--emit "parse_chunks" (float (nth 8 result)))
+          (ss--emit "parse_gt1" (float (nth 9 result)))
+          (ss--emit "parse_gt5" (float (nth 10 result)))
+          (ss--emit "parse_gt20" (float (nth 11 result)))
+          (ss--emit "insert_gt5" (float (nth 12 result)))
+          (ss--emit-raw "parse_slow" (nth 13 result))
+          (ss--emit-raw "insert_slow" (nth 14 result))
+          (ss--emit "match" (if (and (numberp (nth 0 result))
+                                     (= (nth 0 result) main-car)) 1.0 0.0)))))
     (ss--report-ui ss--samples)))
 (message "syntax-snapshot: done")
 (kill-emacs 0)
