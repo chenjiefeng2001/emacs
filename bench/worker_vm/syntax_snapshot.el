@@ -36,6 +36,13 @@
 ;; Attribution variants for the parse loop.
 (defconst ss--no-propertize (equal (getenv "SS_NO_PROPERTIZE") "1"))
 (defconst ss--plain-parse (equal (getenv "SS_PLAIN_PARSE") "1"))
+;; SS_CARRY_PROPS=1 carries the syntax-table/syntax-multiline text
+;; properties computed by the main thread to the worker, so the worker's
+;; chunk loop never runs `syntax-propertize' (it only scans with
+;; `syntax-ppss').  This is the allocation-free hot loop from
+;; WORKER_VM.md section 11.3 option A.  The capture/apply pair lives in
+;; lisp/emacs-lisp/syntax.el; this file only wires it into the bench.
+(defconst ss--carry-props (equal (getenv "SS_CARRY_PROPS") "1"))
 
 (defun ss--yield ()
   (thread-yield)
@@ -116,12 +123,14 @@
 
 (defun ss--worker (req out)
   (condition-case err
-      (let ((snap (channel-receive req))
-            (flatten-ms nil)
-            (insert-ms nil)
-            (parse-ms nil)
-            (car nil)
-            (total-ms nil)
+      (let* ((msg (channel-receive req))
+             (snap (nth 0 msg))
+             (carrier (nth 1 msg))
+             (flatten-ms nil)
+             (insert-ms nil)
+             (parse-ms nil)
+             (car nil)
+             (total-ms nil)
             (insert-max-ms 0.0)
             (parse-max-ms 0.0)
             (insert-chunks 0)
@@ -132,6 +141,7 @@
             (insert-gt5 0)
             (parse-slow nil)
             (insert-slow nil)
+            (apply-ms 0.0)
             (t-all (float-time)))
         (with-temp-buffer
           (emacs-lisp-mode)
@@ -164,6 +174,11 @@
                 (setq insert-chunks (1+ insert-chunks)))
               (ss--yield))
             (setq insert-ms (ss--ms-since ti))
+            (when carrier
+              (let ((ta (float-time)))
+                (buffer-snapshot-apply-syntax-properties carrier)
+                (setq apply-ms (ss--ms-since ta))
+                (ss--yield)))
             (let ((tp (float-time))
                   (pos 1)
                   (prev 1)
@@ -204,10 +219,11 @@
                                 insert-chunks parse-chunks
                                 parse-gt1 parse-gt5 parse-gt20 insert-gt5
                                 (prin1-to-string parse-slow)
-                                (prin1-to-string insert-slow))))
+                                (prin1-to-string insert-slow)
+                                apply-ms)))
     (error (channel-send out
                          (list 'error err nil nil nil nil nil nil nil
-                               nil nil nil nil nil nil)))))
+                               nil nil nil nil nil nil nil)))))
 
 (message "syntax-snapshot: start")
 ;; Attribution knob: MPS treats pause-time as a target for collector
@@ -229,6 +245,11 @@
          (text (buffer-snapshot-text snap))
          (flatten-ms (* 1000 (- (float-time) t1)))
          (main-car (car (syntax-ppss (point-max))))
+         ;; The capture helper returns nil unless the snapshot's buffer
+         ;; is unchanged and propertized through its end; otherwise the
+         ;; worker must propertize itself.
+         (carrier (when ss--carry-props
+                    (buffer-snapshot-syntax-properties snap)))
          (control (string= ss--mode "control"))
          (handoffs0 (worker-ui-handoffs))
          (lock-waits0 (worker-ui-lock-waits))
@@ -241,7 +262,7 @@
          (th (unless control
                (make-thread (lambda () (ss--worker req out))
                             "syntax-snapshot-worker" nil t))))
-    (unless control (channel-send req snap))
+    (unless control (channel-send req (list snap carrier)))
     (setq ss--next-due (+ (float-time) ss--period))
     (setq ss--last-lock-wait-us (worker-ui-lock-wait-us))
     (ss--emit "committed_start" (float (ss--committed)))
@@ -258,6 +279,10 @@
     (ss--emit "snapshot_first_us" first-us)
     (ss--emit "snapshot_steady_us" steady-us)
     (ss--emit "flatten_ms" flatten-ms)
+    (ss--emit "carry_props" (if ss--carry-props 1.0 0.0))
+    (ss--emit "props_carried" (if carrier 1.0 0.0))
+    (ss--emit "props_count"
+              (float (length (plist-get carrier :properties))))
     (ss--emit "igc_pause" (string-to-number (or (getenv "SS_IGC_PAUSE") "0.01")))
     (ss--emit "no_propertize" (if ss--no-propertize 1.0 0.0))
     (ss--emit "plain_parse" (if ss--plain-parse 1.0 0.0))
@@ -296,6 +321,7 @@
           (ss--emit "insert_gt5" (float (nth 12 result)))
           (ss--emit-raw "parse_slow" (nth 13 result))
           (ss--emit-raw "insert_slow" (nth 14 result))
+          (ss--emit "apply_props_ms" (float (or (nth 15 result) 0.0)))
           (ss--emit "match" (if (and (numberp (nth 0 result))
                                      (= (nth 0 result) main-car)) 1.0 0.0)))))
     (ss--report-ui ss--samples)))

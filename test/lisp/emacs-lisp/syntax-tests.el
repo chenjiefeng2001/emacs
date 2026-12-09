@@ -60,4 +60,85 @@
   (should-error
    (syntax-propertize--shift-groups-and-backrefs "\\(a\\)\\3" 7)))
 
+;;; Syntax properties carried across a buffer snapshot.
+
+(defconst syntax-tests--snapshot-text
+  (concat "(setq a '#s(hash-table data (k 1)))\n"
+          "(setq b #&3\"\\377\")\n"
+          "(setq c #^^[1 2 3])\n"
+          "(setq d (list ?\\N{LATIN SMALL LETTER A}))\n"
+          "(setq e '(|x| ,@(list 1)))\n"
+          "(defun f () \"multi\nline\" (+ 1 2))\n"))
+
+(defun syntax-tests--ppss-signature (pos)
+  "Semantic fields of `syntax-ppss' at POS, to compare across buffers."
+  (let ((s (syntax-ppss pos)))
+    (list (nth 0 s) (nth 3 s) (nth 4 s) (nth 8 s))))
+
+(ert-deftest buffer-snapshot-syntax-properties-needs-full-propertization ()
+  "A snapshot that has not been propertized cannot carry properties."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert syntax-tests--snapshot-text)
+    (let ((snapshot (buffer-snapshot)))
+      (should-not (buffer-snapshot-syntax-properties snapshot))
+      (syntax-propertize (point-max))
+      (should (buffer-snapshot-syntax-properties snapshot)))))
+
+(ert-deftest buffer-snapshot-syntax-properties-invalid-after-change ()
+  "A text change between snapshot and capture prevents carrying."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert syntax-tests--snapshot-text)
+    (syntax-propertize (point-max))
+    (let ((snapshot (buffer-snapshot)))
+      (should (buffer-snapshot-syntax-properties snapshot))
+      (goto-char (point-min))
+      (insert ";; a comment\n")
+      (should-not (buffer-snapshot-syntax-properties snapshot)))))
+
+(ert-deftest buffer-snapshot-syntax-properties-round-trip ()
+  "Applying carried properties reproduces properties and parser state."
+  (let ((reference (generate-new-buffer " *syntax-ref*"))
+        (text nil)
+        (carrier nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer reference
+            (emacs-lisp-mode)
+            (insert syntax-tests--snapshot-text)
+            (syntax-propertize (point-max))
+            (setq text (buffer-substring-no-properties (point-min) (point-max)))
+            (let ((snapshot (buffer-snapshot)))
+              (setq carrier (buffer-snapshot-syntax-properties snapshot))))
+          (should carrier)
+          (should (> (length (plist-get carrier :properties)) 0))
+          (with-temp-buffer
+            (emacs-lisp-mode)
+            (insert text)
+            (buffer-snapshot-apply-syntax-properties carrier)
+            (should (eq syntax-propertize-function nil))
+            (should parse-sexp-lookup-properties)
+            (let ((pos 1))
+              (while (<= pos (point-max))
+                (should (equal (get-text-property pos 'syntax-table)
+                               (with-current-buffer reference
+                                 (get-text-property pos 'syntax-table))))
+                (should (equal (get-text-property pos 'syntax-multiline)
+                               (with-current-buffer reference
+                                 (get-text-property pos 'syntax-multiline))))
+                (should (equal (syntax-tests--ppss-signature pos)
+                               (with-current-buffer reference
+                                 (syntax-tests--ppss-signature pos))))
+                (setq pos (+ pos 7))))))
+      (kill-buffer reference))))
+
+(ert-deftest buffer-snapshot-apply-syntax-properties-nil ()
+  "A nil carrier is a no-op."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (let ((fn syntax-propertize-function))
+      (should-not (buffer-snapshot-apply-syntax-properties nil))
+      (should (eq syntax-propertize-function fn)))))
+
 ;;; syntax-tests.el ends here.

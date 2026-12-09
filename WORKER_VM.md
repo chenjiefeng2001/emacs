@@ -1139,3 +1139,118 @@ Under `--batch` the same file reports zero chunks over 5 ms, which is why
 the script insists on a pty.  The binary used here is the working-tree
 `src/emacs` built from `feature/worker-vm` at `f85ed990e35` plus the
 lock-wait diagnostics.
+
+### 11.5 Option A implemented: carrying syntax properties (2026-12-09)
+
+Option A from §11.3 is now implemented and measured.  The main VM
+already propertizes the buffer for redisplay; the snapshot consumer can
+take those `syntax-table`/`syntax-multiline` properties with it instead
+of re-running `syntax-propertize` in the worker.  This is the
+allocation-free hot loop.
+
+**Correction to the §11.3 wording.**  A finer isolation showed that the
+tail is caused by running the *body* of `syntax-propertize`, not by the
+C parser's property lookup.  A pty experiment (`pty_iso.el`, throwaway)
+compared four worker variants, 3 runs each, counting how often the
+propertize body actually ran:
+
+| variant | `syntax-propertize--done` at loop start | body runs | chunks >20 ms |
+|---------|------------------------------------------|-----------|---------------|
+| default | untouched | 1010-1252 | 2 |
+| `done` | set to `point-max` | 872-1368 | 2-3 |
+| `done0` | `point-max`, lookup off | 1098-1291 | 2 |
+| `nofn` | `syntax-propertize-function` nil | 1 | 0 |
+
+So neither `parse-sexp-lookup-properties` nor the property values cause
+the tail: the `done` variants still ran the whole propertize body over a
+thousand times.  Instrumenting the marker showed it dropping back to its
+default `-1` in the middle of the worker loop even after
+`(setq-local syntax-propertize--done (point-max))`.  The reason is that
+`syntax-propertize--done` is a C `DEFVAR_INT` made buffer-local: C reads
+the global int, and Emacs swaps it per buffer on a buffer switch.  A
+marker alone is therefore not a reliable way to suppress propertization
+in a worker thread; the propertize *function* must be disabled.
+`buffer-snapshot-apply-syntax-properties` does both, but the function
+being nil is the load-bearing part.
+
+**API (lisp/emacs-lisp/syntax.el).**
+
+- `buffer-snapshot-syntax-properties SNAPSHOT` returns
+  `(:complete t :properties PROPS)` when the snapshot's buffer is still
+  unmodified (`buffer-snapshot-valid-p`) and propertized through its end
+  (`syntax-propertize--done >= point-max`).  Each element of PROPS is
+  `(START END PROPERTY VALUE)`, positions counted from 1 as in
+  `buffer-snapshot-text`.  It returns nil otherwise, so a consumer never
+  mistakes partial properties for complete ones.
+- `buffer-snapshot-apply-syntax-properties CARRIER` applies PROPS to the
+  current buffer (which must hold exactly the snapshot text at the same
+  positions, with the same syntax table), sets
+  `parse-sexp-lookup-properties` and disables `syntax-propertize-function`
+  locally.  The buffer must then be treated as an immutable copy.
+
+**Correctness.**  `bench/worker_vm/carry_props_check.el` is a
+`--batch` black-box check: it propertizes a source buffer, captures,
+applies to a fresh buffer, and compares every position's
+`syntax-table`/`syntax-multiline` value and `syntax-ppss` at sampled
+positions.  Two texts:
+
+```
+plain: chars=76671  props=0     prop_mismatch=nil ppss_n=2073 ppss_mismatch=nil
+heavy: chars=105181 props=2500  prop_mismatch=nil ppss_n=2843 ppss_mismatch=nil
+RESULT PASS
+```
+
+`heavy` uses `#s(`, `#&N"`, `#^^[`, `?\N{...}`, `,@` and multiline
+strings, so 2500 real properties are moved and 2843 sampled parser
+states agree.  The ERT suite adds the same round trip on a smaller text,
+the "not fully propertized -> nil" case, and the
+"changed since snapshot -> nil" case: `test/lisp/emacs-lisp/syntax-tests.el`
+now has 5 tests, all passing; `test/src/syntax-tests.el` 100/100 and
+`test/lisp/progmodes/elisp-mode-tests.el` 61 pass + 4 skipped still pass.
+
+**Timing.**  Same consumer bench, 100k lines, `SS_PARSE_CHUNK=500`, UI
+timer on, 3 runs per variant (`bench/worker_vm/carry_props_sweep.sh`):
+
+| variant | run | parse max ms | chunks >5 ms | chunks >20 ms | match |
+|---------|-----|--------------|--------------|---------------|-------|
+| base | 1 | 28.54 | 6 | 1 | 1 |
+| base | 2 | 30.59 | 3 | 3 | 1 |
+| base | 3 | 13.45 | 7 | 0 | 1 |
+| carry | 1 | 0.386 | 0 | 0 | 1 |
+| carry | 2 | 0.531 | 0 | 0 | 1 |
+| carry | 3 | 0.739 | 0 | 0 | 1 |
+| noprop | 1 | 1.664 | 0 | 0 | 1 |
+| noprop | 2 | 2.573 | 0 | 0 | 1 |
+| noprop | 3 | 0.501 | 0 | 0 | 1 |
+
+`carry` matches the `noprop` floor while staying correct, and removes
+every worker chunk over 5 ms.  The corresponding longest UI lock block
+falls from 19.5/13.5 ms in two base runs to 0.25/0.39 ms in two carry
+runs; one carry run still had a 6.4 ms block whose parse maximum was
+0.74 ms, so that block is not chunk work (handoff or insert, not the
+propertize body).
+
+**Scope of the timing result.**  The synthetic 100k-line text used by
+`syntax_snapshot.el` carries no syntax properties at all after
+propertization (`props_count` is 0 in every carry run above), so on that
+text `carry` and `noprop` are the same code path.  The timing table
+therefore proves that *disabling* propertization removes the tail; it
+does not measure the cost of moving a non-empty property set.  That cost
+is measured separately by `carry_props_check.el`, which moves 2500
+properties and still agrees with the source buffer, but it runs under
+`--batch` and reports correctness only, not worker latency.  A timing
+run on a property-heavy text is still outstanding.
+
+**What is still not proven.**  The harness's `ui_p99`/`ui_over16`
+numbers do not become clean: carry runs report `ui_over16` 1/1/1 while
+base reports 1/8/1, and `noprop` - which has no worker tail at all -
+reports 1/1/7.  The noisy run has `ui_tick_lock_wait_max_ms` 0.245 ms,
+so its >16 ms timer lateness is not lock wait; it is WSL2 select/timer
+granularity and thread scheduling.  This environment therefore cannot
+show a clean UI-level 16 ms gate from this change alone.  What it does
+show is that the worker no longer holds the lock for a 20-40 ms
+propertize call, which was the measured lock-block contributor.
+
+Raw logs: `bench/results/carry_props_{base,carry,noprop}_r{1..3}_*.log`,
+`bench/results/carry_props_sweep.log`; correctness output is reproduced
+by `emacs -Q --batch -l bench/worker_vm/carry_props_check.el`.

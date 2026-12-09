@@ -482,6 +482,77 @@ It's also used so that `syntax-ppss-flush-cache' can be used from within
   (save-match-data
     (syntax-propertize (min (+ syntax-propertize-chunks charpos) (point-max)))))
 
+;;; Carrying syntax properties across a buffer snapshot.
+
+;; A worker that parses an immutable buffer snapshot should not have to
+;; call `syntax-propertize' again: re-running it in a large, long-lived
+;; heap is what produces the multi-tens-of-ms allocation tails recorded
+;; in WORKER_VM.md section 11.3.  The main VM has usually propertized
+;; the buffer already (redisplay does it), so its `syntax-table' and
+;; `syntax-multiline' properties can travel with the snapshot instead.
+
+(defun buffer-snapshot-syntax-properties (snapshot)
+  "Return SNAPSHOT's syntax text properties, or nil if they cannot travel.
+SNAPSHOT is a buffer snapshot as returned by `buffer-snapshot'.
+
+The value is a plist (:complete t :properties PROPS) where PROPS is a
+list of (START END PROPERTY VALUE) for every `syntax-table' and
+`syntax-multiline' property in the snapshot's buffer, with START and
+END counted from 1 as in `buffer-snapshot-text'.
+
+Return nil when the snapshot's buffer has changed since the snapshot,
+or has not been propertized through its end.  In that case a consumer
+that needs correct syntax results must run `syntax-propertize' itself
+rather than disabling it.
+
+See `buffer-snapshot-apply-syntax-properties'."
+  (let ((buffer (and (vectorp snapshot)
+                     (> (length snapshot) 0)
+                     (aref snapshot 0))))
+    (when (and (bufferp buffer) (buffer-live-p buffer))
+      (with-current-buffer buffer
+        (when (and (buffer-snapshot-valid-p snapshot)
+                   (>= syntax-propertize--done (point-max)))
+          (save-restriction
+            (widen)
+            (let ((properties nil)
+                  (end (point-max)))
+              (dolist (property '(syntax-table syntax-multiline))
+                (let ((pos (point-min)))
+                  (while (< pos end)
+                    (let ((value (get-text-property pos property))
+                          (next (next-single-property-change
+                                 pos property nil end)))
+                      (when value
+                        (push (list pos next property value) properties))
+                      (setq pos (max (1+ pos) next))))))
+              ;; Check again: the properties must describe exactly the
+              ;; text in SNAPSHOT, not a newer version of the buffer.
+              (when (buffer-snapshot-valid-p snapshot)
+                (list :complete t :properties (nreverse properties))))))))))
+
+(defun buffer-snapshot-apply-syntax-properties (properties)
+  "Apply PROPERTIES, from `buffer-snapshot-syntax-properties', to this buffer.
+The current buffer must hold exactly the snapshot text, at the same
+positions, and should use the same syntax table as the snapshot's
+buffer.
+
+The buffer is then marked as fully syntax-propertized:
+`parse-sexp-lookup-properties' is enabled and
+`syntax-propertize-function' is disabled locally, so later
+`syntax-ppss' calls only scan and allocate no propertization state.
+Treat the buffer as an immutable copy afterwards: editing it would
+leave the applied properties stale and the disabled propertize
+function would not repair them."
+  (when properties
+    (dolist (p (plist-get properties :properties))
+      (add-text-properties (nth 0 p) (nth 1 p)
+                           (list (nth 2 p) (nth 3 p))))
+    (setq-local parse-sexp-lookup-properties t)
+    (setq-local syntax-propertize-function nil)
+    (setq-local syntax-propertize--done (point-max)))
+  properties)
+
 ;;; Incrementally compute and memoize parser state.
 
 (defsubst syntax-ppss-depth (ppss)

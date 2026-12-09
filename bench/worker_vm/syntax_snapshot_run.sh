@@ -21,6 +21,9 @@ PARSE_CHUNK=${SS_PARSE_CHUNK:-2000}
 YIELD_GAP=${SS_YIELD_GAP:-0}
 UI_TIMER=${SS_UI_TIMER:-1}
 IGC_PAUSE=${SS_IGC_PAUSE:-}
+CARRY_PROPS=${SS_CARRY_PROPS:-0}
+NO_PROPERTIZE=${SS_NO_PROPERTIZE:-0}
+PLAIN_PARSE=${SS_PLAIN_PARSE:-0}
 
 if ! test -r "$CORE"; then
   echo "SS_RUN_ABORT|harness-not-readable|$CORE" >&2
@@ -33,7 +36,7 @@ fi
 
 : > "$LOG"
 {
-  echo "WVM_RUN_BEGIN|$(date +%s)|kind=syntax-snapshot|mode=$MODE|lines=$LINES|period=$PERIOD|insert_chunk=$INSERT_CHUNK|parse_chunk=$PARSE_CHUNK|yield_gap_ms=$YIELD_GAP|ui_timer=$UI_TIMER"
+  echo "WVM_RUN_BEGIN|$(date +%s)|kind=syntax-snapshot|mode=$MODE|lines=$LINES|period=$PERIOD|insert_chunk=$INSERT_CHUNK|parse_chunk=$PARSE_CHUNK|yield_gap_ms=$YIELD_GAP|ui_timer=$UI_TIMER|carry_props=$CARRY_PROPS|no_propertize=$NO_PROPERTIZE|plain_parse=$PLAIN_PARSE"
   echo "WVM_RUN_ENV|host=$(uname -srm)"
   echo "WVM_RUN_ENV|cpu=$(awk -F': ' '/model name/{print $2; exit}' /proc/cpuinfo)"
   echo "WVM_RUN_ENV|nproc=$(nproc)"
@@ -46,6 +49,8 @@ TERM=xterm-256color \
   SS_LOG="$LOG" SS_MODE="$MODE" SS_LINES="$LINES" SS_PERIOD="$PERIOD" \
   SS_INSERT_CHUNK="$INSERT_CHUNK" SS_PARSE_CHUNK="$PARSE_CHUNK" \
   SS_YIELD_GAP="$YIELD_GAP" SS_UI_TIMER="$UI_TIMER" SS_IGC_PAUSE="$IGC_PAUSE" \
+  SS_CARRY_PROPS="$CARRY_PROPS" SS_NO_PROPERTIZE="$NO_PROPERTIZE" \
+  SS_PLAIN_PARSE="$PLAIN_PARSE" \
   timeout 300 script -qec "$EMACS -nw -Q --no-site-file -l $CORE" \
   /dev/null >/dev/null 2>&1
 rc=$?
