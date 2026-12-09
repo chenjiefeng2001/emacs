@@ -533,9 +533,12 @@ The buffer is then marked as fully syntax-propertized:
 `parse-sexp-lookup-properties' is enabled and
 `syntax-propertize-function' is disabled locally, so later
 `syntax-ppss' calls only scan and allocate no propertization state.
-Treat the buffer as an immutable copy afterwards: editing it would
-leave the applied properties stale and the disabled propertize
-function would not repair them.
+When the target buffer had no text properties, the values are kept in a
+compact parser-side table instead of being written into the interval
+tree: the parser sees them, but `get-text-property' does not, and the
+table is discarded on the first text change.  Treat the buffer as an
+immutable copy afterwards: editing it would leave the applied properties
+stale and the disabled propertize function would not repair them.
 
 The whole batch is applied by one C call, which runs the buffer's
 modification hooks once rather than once per property range.  When
@@ -549,6 +552,7 @@ safe, which is the case for a snapshot consumer's own copy."
     (let ((props (plist-get properties :properties)))
       (when (and (vectorp props) (> (length props) 0))
         (buffer-snapshot--apply-syntax-properties props yield-every)))
+    (syntax-ppss-flush-cache (point-min))
     (setq-local parse-sexp-lookup-properties t)
     (setq-local syntax-propertize-function nil)
     (setq-local syntax-propertize--done (point-max)))

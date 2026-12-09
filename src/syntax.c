@@ -318,6 +318,74 @@ RE_SETUP_SYNTAX_TABLE_FOR_OBJECT (Lisp_Object object,
     }
 }
 
+/* Worker-VM: update gl_state from a buffer's parser-side syntax table
+   (see `syntax_props_' in buffer.h).  Return true when the table
+   answered; otherwise the caller uses the interval tree as usual.  */
+
+static bool
+update_syntax_table_from_props (ptrdiff_t charpos, Lisp_Object object)
+{
+  struct buffer *buf;
+  if (BUFFERP (object))
+    buf = XBUFFER (object);
+  else if (NILP (object))
+    buf = current_buffer;
+  else
+    return false;
+
+  Lisp_Object table = buf->syntax_props_;
+  if (!VECTORP (table))
+    return false;
+  ptrdiff_t nseg = ASIZE (table) / 3;
+  if (nseg == 0)
+    return false;
+
+  if (charpos < XFIXNUM (AREF (table, 0)))
+    return false;
+
+  /* Find the last segment whose start is <= CHARPOS.  */
+  ptrdiff_t lo = 0, hi = nseg;
+  while (hi - lo > 1)
+    {
+      ptrdiff_t mid = lo + (hi - lo) / 2;
+      if (XFIXNUM (AREF (table, 3 * mid)) <= charpos)
+	lo = mid;
+      else
+	hi = mid;
+    }
+
+  ptrdiff_t start = XFIXNUM (AREF (table, 3 * lo));
+  ptrdiff_t end = (lo + 1 < nseg
+		   ? XFIXNUM (AREF (table, 3 * (lo + 1)))
+		   : gl_state.stop);
+  if (end > gl_state.stop)
+    end = gl_state.stop;
+  gl_state.b_property = start;
+  gl_state.e_property = end;
+
+  Lisp_Object tmp_table = AREF (table, 3 * lo + 1);
+  /* Apply the table unconditionally.  The interval path resets
+     `old_prop' when it starts from `uninitialized_interval', but this
+     path never touches `backward_i', so `old_prop' can still name the
+     last table of an earlier scan.  Reusing it here would leave
+     `use_global'/`current_syntax_table' from that scan in place.  */
+  gl_state.old_prop = tmp_table;
+  gl_state.current_syntax_table = tmp_table;
+  if (EQ (Fsyntax_table_p (tmp_table), Qt))
+    gl_state.use_global = 0;
+  else if (CONSP (tmp_table))
+    {
+      gl_state.use_global = 1;
+      gl_state.global_code = tmp_table;
+    }
+  else
+    {
+      gl_state.use_global = 0;
+      gl_state.current_syntax_table = BVAR (current_buffer, syntax_table);
+    }
+  return true;
+}
+
 /* Update gl_state to an appropriate interval which contains CHARPOS.  The
    sign of COUNT gives the relative position of CHARPOS wrt the previously
    valid interval.  If INIT, only [be]_property fields of gl_state are
@@ -339,6 +407,10 @@ update_syntax_table (ptrdiff_t charpos, EMACS_INT count,
   int cnt = 0;
   bool invalidate = true;
   INTERVAL i;
+
+  if (parse_sexp_lookup_properties
+      && update_syntax_table_from_props (charpos, object))
+    return;
 
   if (gl_state.backward_i == uninitialized_interval)
     {

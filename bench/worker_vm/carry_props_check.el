@@ -40,24 +40,28 @@
     (insert (format "(setq e%d '(|x| ,@(list %d)))\n" i i))
     (insert (format "(defun g%d (x) \"multi\nline %d\" (+ x %d))\n" i i i))))
 
+(defun cpc-prop-signature (buffer)
+  "Sorted list of the syntax properties captured from BUFFER.
+Works for interval-based buffers and for parser-side tables."
+  (with-current-buffer buffer
+    (let ((v (buffer-snapshot--syntax-properties))
+          (out nil))
+      (dotimes (i (length v))
+        (let ((e (aref v i)))
+          (push (list (aref e 0) (aref e 1) (aref e 2) (aref e 3)) out)))
+      (sort out
+            (lambda (a b)
+              (cond ((/= (nth 0 a) (nth 0 b)) (< (nth 0 a) (nth 0 b)))
+                    ((/= (nth 1 a) (nth 1 b)) (< (nth 1 a) (nth 1 b)))
+                    (t (string< (symbol-name (nth 2 a))
+                                (symbol-name (nth 2 b))))))))))
+
 (defun cpc-find-prop-mismatch (a b)
-  "Return the first position where A and B differ in syntax properties."
-  (with-current-buffer a
-    (save-restriction
-      (widen)
-      (let ((pos (point-min)) (mismatch nil))
-        (while (and (< pos (point-max)) (not mismatch))
-          (dolist (prop '(syntax-table syntax-multiline))
-            (unless (equal (get-text-property pos prop)
-                           (with-current-buffer b
-                             (get-text-property pos prop)))
-              (setq mismatch
-                    (list pos prop
-                          (get-text-property pos prop)
-                          (with-current-buffer b
-                            (get-text-property pos prop))))))
-          (setq pos (1+ pos)))
-        mismatch))))
+  "Return nil if A and B carry the same syntax properties, else both lists."
+  (let ((sa (cpc-prop-signature a))
+        (sb (cpc-prop-signature b)))
+    (unless (equal sa sb)
+      (list sa sb))))
 
 (defun cpc-ppss-signature (pos)
   "Semantic fields of `syntax-ppss' at POS: depth, string, comment, start."
@@ -100,7 +104,10 @@
                 (with-current-buffer work
                   (emacs-lisp-mode)
                   (insert text)
-                  (buffer-snapshot-apply-syntax-properties carrier))
+                  (buffer-snapshot-apply-syntax-properties carrier)
+                  ;; The parser-side table and the values it points to
+                  ;; must remain reachable across a collection.
+                  (when (fboundp 'igc--collect) (igc--collect)))
                 (let ((pm (cpc-find-prop-mismatch main work))
                       (pp (cpc-find-ppss-mismatch main work 37)))
                   (cpc-emit "%s: chars=%d props=%d carried=%s prop_mismatch=%S ppss_n=%d ppss_mismatch=%S"

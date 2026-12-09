@@ -1603,3 +1603,88 @@ no-property floor) stands.
 
 Raw logs: `bench/results/wvm_bulk_transfer_9.log`,
 `bench/results/carry_props_heavy_*_17828_*.log`.
+
+### 15. Parser-side syntax table (2026-12-10)
+
+Section 14 closed the tree-operation path: building the interval tree
+directly bought only ~1.24x, because the result still had to contain the
+same ~200k intervals and ~100k plists.  The allocation, not the tree
+navigation, was the floor.  This increment removes the interval tree
+from the worker's representation of carried syntax properties.
+
+**Representation.**  `struct buffer` has a new Lisp slot,
+`syntax_props_`, holding either nil or a vector
+`[START TABLE MULTILINE ...]`; segment I covers START to the START of
+segment I+1 (the last to `BUF_Z`).  The fast path of
+`buffer-snapshot--apply-syntax-properties` now only sorts the captured
+entries, sweeps them into segments and builds this vector.  It allocates
+no intervals and no plists.  `buffer-snapshot--syntax-properties` exports
+an installed table back to the `[START END PROPERTY VALUE]` form, so
+capture and apply still round-trip.
+
+**Parser.**  `update_syntax_table` first calls
+`update_syntax_table_from_props`.  When the scanned buffer (or the
+current buffer, for a nil OBJECT) has a table, a binary search finds the
+segment and fills `gl_state`'s b_property/e_property,
+current_syntax_table, use_global and global_code exactly as the interval
+walk does.  Buffers without a table -- the main VM, ordinary buffers,
+strings -- keep the existing interval walk, so general Emacs semantics
+are unchanged.
+
+**Compatibility and lifetime.**  On a fast-path buffer,
+`get-text-property` no longer reports `syntax-table` or
+`syntax-multiline`; only the parser sees them.  That is acceptable
+because the consumer buffer is a private parse copy, which the interface
+already required.  Any text change clears the table
+(`buffer_rope_before_change`), after which the parser falls back to the
+interval tree and the buffer's own syntax table.  No undo records are
+written.  `set-buffer-multibyte` drops the table as well, because the
+conversion changes character positions, while `buffer-swap-text` moves
+it with the text it describes.  A buffer that already carries
+properties, an indirect buffer, or overlapping entries for the same
+property still uses the section 13 range-by-range path, which installs
+real intervals and clears the table.
+
+**GC.**  The new slot is a Lisp_Object before the last Lisp slot of
+`struct buffer`, so the existing pseudovector scan, dump and marking see
+it without extra code.  The temporary entry and segment arrays hold only
+integers; Lisp values are re-read from the input vector while the table
+is built, so collecting during a yield is safe.
+
+**Correctness.**  ERT 10/10, including that the installed table exports
+the same signature as the interval representation it was captured from,
+that a pre-existing `face` forces the interval fallback, that a text
+edit drops the table, that `buffer-swap-text` moves it with the text,
+and that a carried cons value works even when a
+previous scan in another buffer cached the same value.  The last one
+guards the `gl_state.old_prop` reuse noted below.
+`carry_props_check.el` now compares captured property signatures (the
+old `get-text-property` comparison was exactly the representation that
+changed) plus `syntax-ppss`, after forcing a collection: plain and
+heavy text PASS with 0 mismatches.  textprop 3/3, buffer 423 pass + 1
+skipped, editfns 33/33, threads 52/52.
+
+**A `gl_state` subtlety.**  The interval walk resets `gl_state.old_prop`
+when it starts from its `uninitialized_interval` sentinel.  The table
+path never touches those interval sentinels, so it cannot use `old_prop`
+as a cache: an earlier scan of another buffer may have left it pointing
+at the same cons object as the next segment's value, and skipping the
+update would leave `use_global`/`current_syntax_table` from that earlier
+scan.  The lookup therefore applies the segment's table unconditionally.
+A segment boundary is rare enough that the extra `Fsyntax_table_p' check
+does not show in the parse times.
+
+**Same-session A/B.**  100000 properties, 9 rounds:
+parser-side table 8.1-13.3 ms, range-by-range C apply 158-197 ms, ratio
+13-21x (median ~18x).  The public apply against the old Lisp path is
+20-39x.
+
+**Consumer sweep (pty, batch 100).**  capture 13-21 ms, apply 14.4-15.5
+ms, carry `ui_p99' 40.4-48.7 ms versus `noprop' 36.4-37.9 ms, carry
+`parse_ms' 576-784 ms versus `noprop' 558-609 ms, `match' 1.0.  Carry
+now sits on the no-property floor within the run-to-run band.  The
+section 11.6 baseline is unchanged and unrelated (`base' 4.6-4.9 s,
+`ui_p99' 1.2-1.5 s).
+
+Raw logs: `bench/results/wvm_side_table_final_9.log`,
+`bench/results/carry_props_heavy_*_22912_*.log`.

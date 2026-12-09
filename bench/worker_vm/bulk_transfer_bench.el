@@ -134,8 +134,9 @@ debt does not land inside this measurement (MPS collects lazily)."
 			  (lambda ()
 			    (with-current-buffer b-old
 			      (bt--old-apply old-props))))
-	      ;; C apply, direct tree build (new) against C apply,
-	      ;; range by range (old), on identical zero-property buffers.
+	      ;; C apply into a parser-side table (new) against C apply,
+	      ;; range by range into the interval tree (old), on
+	      ;; identical zero-property buffers.
 	      (bt--paired "capply" round
 			  (lambda ()
 			    (with-current-buffer b-fast

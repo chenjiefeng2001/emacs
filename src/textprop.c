@@ -18,6 +18,8 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 
 #include <config.h>
 
+#include <stdlib.h>
+
 #include "lisp.h"
 #include "intervals.h"
 #include "buffer.h"
@@ -1318,6 +1320,8 @@ Return t if any property value actually changed, nil otherwise.  */)
    a vector of [START END PROPERTY VALUE] entries, and apply writes them
    all under a single hook invocation.  See WORKER_VM.md.  */
 
+static Lisp_Object snap_prop_table_to_vector (struct buffer *);
+
 DEFUN ("buffer-snapshot--syntax-properties",
        Fbuffer_snapshot__syntax_properties,
        Sbuffer_snapshot__syntax_properties, 0, 1, 0,
@@ -1331,6 +1335,8 @@ This is the raw form consumed by `buffer-snapshot--apply-syntax-properties'.  */
   (Lisp_Object buffer)
 {
   struct buffer *b = decode_buffer (buffer);
+  if (!NILP (b->syntax_props_))
+    return snap_prop_table_to_vector (b);
   INTERVAL root = buffer_intervals (b);
   /* `next_interval' walks in-order successors, so start at the leftmost
      interval rather than at the tree root.  */
@@ -1400,11 +1406,11 @@ This is the raw form consumed by `buffer-snapshot--apply-syntax-properties'.  */
 
    When the target buffer has no properties yet -- the snapshot
    consumer's case -- the captured entries describe the whole result, so
-   the interval tree can be built directly instead of running one
-   `find_interval' and two rebalancing interval splits per entry.  The
-   tree is built balanced, then attached to the buffer, and only then
-   are the plist conses allocated, so the collector can always reach
-   every interval and every plist.  */
+   instead of running one `find_interval' and two rebalancing interval
+   splits per entry, sweep the entries into elementary segments and
+   store them in a flat vector that the syntax parser reads directly.
+   No intervals and no plists are allocated; see `syntax_props_' in
+   buffer.h and the lookup in syntax.c.  */
 
 struct snap_prop_entry
 {
@@ -1506,60 +1512,104 @@ snap_prop_build_segments (const struct snap_prop_entry *entries, ptrdiff_t n,
   return nsegs > 0 && segs[nsegs - 1].end == end ? nsegs : -1;
 }
 
-/* Build a balanced tree for SEGS[LO..HI], top-down from the midpoint.  */
-static INTERVAL
-snap_prop_build_intervals (const struct snap_prop_segment *segs,
-			   ptrdiff_t lo, ptrdiff_t hi,
-			   ptrdiff_t every, ptrdiff_t *count)
+/* Build the flat parser-side table for SEGS:
+   [START TABLE MULTILINE ...], one triple per segment.  Values are read
+   back from PROPERTIES so that the collector keeps the strings, conses
+   and syntax tables they point to alive while the vector is built.  */
+
+static Lisp_Object
+snap_prop_build_table (const struct snap_prop_segment *segs, ptrdiff_t nsegs,
+		       const struct snap_prop_entry *entries,
+		       Lisp_Object properties, ptrdiff_t every,
+		       ptrdiff_t *count)
 {
-  if (lo > hi)
-    return NULL;
-  ptrdiff_t mid = lo + (hi - lo) / 2;
-  INTERVAL node = make_interval ();
-  node->position = segs[mid].start;
-  node->left = snap_prop_build_intervals (segs, lo, mid - 1, every, count);
-  node->right = snap_prop_build_intervals (segs, mid + 1, hi, every, count);
-  if (node->left)
-    set_interval_parent (node->left, node);
-  if (node->right)
-    set_interval_parent (node->right, node);
-  node->total_length = (segs[mid].end - segs[mid].start)
-    + TOTAL_LENGTH0 (node->left) + TOTAL_LENGTH0 (node->right);
-  if (every > 0 && ++*count % every == 0)
-    Fthread_yield ();
-  return node;
+  Lisp_Object table = make_vector (3 * nsegs, Qnil);
+  for (ptrdiff_t i = 0; i < nsegs; i++)
+    {
+      ASET (table, 3 * i, make_fixnum (segs[i].start));
+      for (int s = 0; s < 2; s++)
+	if (segs[i].entry[s] >= 0)
+	  {
+	    Lisp_Object vec = AREF (properties,
+				    entries[segs[i].entry[s]].index);
+	    ASET (table, 3 * i + 1 + s, AREF (vec, 3));
+	  }
+      if (every > 0 && ++*count % every == 0)
+	Fthread_yield ();
+    }
+  return table;
 }
 
-/* Fill ROOT's intervals, in order, with the plists described by SEGS.
-   The tree is already attached to its buffer here.  */
-static void
-snap_prop_fill_plists (INTERVAL node, const struct snap_prop_segment *segs,
-		       ptrdiff_t *index,
-		       const struct snap_prop_entry *entries,
-		       Lisp_Object properties,
-		       ptrdiff_t every, ptrdiff_t *count)
+/* Expand a parser-side table back to the [START END PROPERTY VALUE]
+   vectors that capture produces, coalescing adjacent equal runs.  */
+
+static Lisp_Object
+snap_prop_table_to_vector (struct buffer *b)
 {
-  if (node->left)
-    snap_prop_fill_plists (node->left, segs, index, entries, properties,
-			   every, count);
-  {
-    Lisp_Object plist = Qnil;
-    for (int s = 1; s >= 0; s--)
-      if (segs[*index].entry[s] >= 0)
+  Lisp_Object table = b->syntax_props_;
+  ptrdiff_t nseg = ASIZE (table) / 3;
+  Lisp_Object props[2] = { Qsyntax_table, Qsyntax_multiline };
+  Lisp_Object last_value[2] = { Qunbound, Qunbound };
+  ptrdiff_t last_end[2] = { -1, -1 };
+  ptrdiff_t n = 0;
+
+  for (ptrdiff_t i = 0; i < nseg; i++)
+    {
+      ptrdiff_t end = (i + 1 < nseg
+		       ? XFIXNUM (AREF (table, 3 * (i + 1)))
+		       : BUF_Z (b));
+      for (int j = 0; j < 2; j++)
 	{
-	  Lisp_Object vec = AREF (properties,
-				  entries[segs[*index].entry[s]].index);
-	  plist = Fcons (s ? Qsyntax_multiline : Qsyntax_table,
-			 Fcons (AREF (vec, 3), plist));
+	  Lisp_Object value = AREF (table, 3 * i + 1 + j);
+	  if (NILP (value))
+	    continue;
+	  if (!(EQ (value, last_value[j])
+		&& last_end[j] == XFIXNUM (AREF (table, 3 * i))))
+	    n++;
+	  last_value[j] = value;
+	  last_end[j] = end;
 	}
-    set_interval_plist (node, plist);
-  }
-  (*index)++;
-  if (every > 0 && ++*count % every == 0)
-    Fthread_yield ();
-  if (node->right)
-    snap_prop_fill_plists (node->right, segs, index, entries, properties,
-			   every, count);
+    }
+
+  Lisp_Object vec = make_uninit_vector (n);
+  ptrdiff_t k = 0;
+  ptrdiff_t prev_index[2] = { -1, -1 };
+  for (int j = 0; j < 2; j++)
+    {
+      last_value[j] = Qunbound;
+      last_end[j] = -1;
+    }
+  for (ptrdiff_t i = 0; i < nseg; i++)
+    {
+      Lisp_Object start = AREF (table, 3 * i);
+      ptrdiff_t start_i = XFIXNUM (start);
+      ptrdiff_t end_i = (i + 1 < nseg
+			 ? XFIXNUM (AREF (table, 3 * (i + 1)))
+			 : BUF_Z (b));
+      Lisp_Object end = make_fixnum (end_i);
+      for (int j = 0; j < 2; j++)
+	{
+	  Lisp_Object value = AREF (table, 3 * i + 1 + j);
+	  if (NILP (value))
+	    continue;
+	  if (prev_index[j] >= 0 && EQ (value, last_value[j])
+	      && start_i == last_end[j])
+	    ASET (AREF (vec, prev_index[j]), 1, end);
+	  else
+	    {
+	      Lisp_Object entry = make_uninit_vector (4);
+	      ASET (entry, 0, start);
+	      ASET (entry, 1, end);
+	      ASET (entry, 2, props[j]);
+	      ASET (entry, 3, value);
+	      ASET (vec, k, entry);
+	      prev_index[j] = k++;
+	    }
+	  last_value[j] = value;
+	  last_end[j] = end_i;
+	}
+    }
+  return vec;
 }
 
 DEFUN ("buffer-snapshot--apply-syntax-properties",
@@ -1572,14 +1622,15 @@ must hold the snapshot text at the same positions.
 
 Unlike one `add-text-properties' call per entry, this runs the buffer's
 modification hooks once for the whole batch.  When the buffer has no
-properties yet, the interval tree is built directly from the entries; a
-buffer that already carries properties is updated range by range.  In
-neither case are undo records made for the batch, because snapshots are
-consumed in private buffers.  When YIELD-EVERY is a positive integer,
-yield after that many entries, so a worker holding the global lock does
-not starve the main VM.
+properties yet, the entries are stored in a compact parser-side table
+that the syntax parser reads directly; a buffer that already carries
+properties is updated range by range.  In the first case no undo
+records are made and no interval or plist is allocated, because
+snapshots are consumed in private buffers.  When YIELD-EVERY is a
+positive integer, yield after that many entries, so a worker holding
+the global lock does not starve the main VM.
 
-NO-FAST disables the direct tree build; it exists to benchmark the two
+NO-FAST disables the parser-side table; it exists to benchmark the two
 strategies against each other.  */)
   (Lisp_Object properties, Lisp_Object yield_every, Lisp_Object no_fast)
 {
@@ -1649,22 +1700,18 @@ strategies against each other.  */)
   modify_text_properties (Fcurrent_buffer (), make_fixnum (low),
 			  make_fixnum (high));
 
-  /* Fast path: the buffer still has no properties, so the direct build
-     describes the result exactly.  Recheck after the before-change
-     hooks, which are allowed to change the buffer.  */
+  /* Fast path: the buffer still has no properties, so the carried
+     entries describe the result exactly.  Recheck after the
+     before-change hooks, which are allowed to change the buffer.  */
   if (nsegs > 0 && current_buffer->base_buffer == NULL
       && BUF_BEG (current_buffer) == beg
       && BUF_Z (current_buffer) == end
       && buffer_has_only_default_interval (current_buffer))
     {
-      ptrdiff_t count = 0, index = 0;
-      INTERVAL root = snap_prop_build_intervals (segs, 0, nsegs - 1,
-						 every, &count);
-      set_interval_object (root, Fcurrent_buffer ());
-      set_buffer_intervals (current_buffer, root);
-      snap_prop_fill_plists (root, segs, &index, entries, properties,
-			     every, &count);
-      eassert (index == nsegs);
+      ptrdiff_t count = 0;
+      Lisp_Object table = snap_prop_build_table (segs, nsegs, entries,
+						 properties, every, &count);
+      current_buffer->syntax_props_ = table;
       xfree (segs);
       xfree (entries);
       signal_after_change (low, high - low, high - low);
@@ -1674,6 +1721,10 @@ strategies against each other.  */)
   if (segs)
     xfree (segs);
   xfree (entries);
+
+  /* A buffer that cannot use the parser-side table must not keep a
+     stale one: the interval path below is what the parser will read.  */
+  current_buffer->syntax_props_ = Qnil;
 
   for (ptrdiff_t k = 0; k < n; k++)
     {

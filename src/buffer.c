@@ -1134,6 +1134,9 @@ reset_buffer (register struct buffer *b)
   b->own_text.rope_valid = false;
   b->own_text.rope_before_valid = false;
 
+  /* Clear any carried syntax-property table.  */
+  b->syntax_props_ = Qnil;
+
   b->display_error_modiff = 0;
 }
 
@@ -2015,6 +2018,14 @@ buffer_rope_sync (struct buffer *b)
 void
 buffer_rope_before_change (struct buffer *b)
 {
+  /* A carried syntax-property table describes the text as it was when
+     the snapshot was applied.  Any edit invalidates it; the parser then
+     falls back to the interval tree and the buffer's own syntax table.
+     Invalidate the base buffer too, since indirect buffers share text.  */
+  b->syntax_props_ = Qnil;
+  if (b->base_buffer)
+    b->base_buffer->syntax_props_ = Qnil;
+
   if (b->text->rope_valid)
     {
       b->text->rope_pre_modiff = b->text->chars_modiff;
@@ -3155,6 +3166,9 @@ results, see Info node `(elisp)Swapping Text'.  */)
   swapfield_ (undo_list, Lisp_Object);
   swapfield_ (mark, Lisp_Object);
   swapfield_ (mark_active, Lisp_Object); /* Belongs with the `mark'.  */
+  /* The parser-side syntax table describes the text that swaps with
+     `own_text', so it goes with it.  */
+  swapfield (syntax_props_, Lisp_Object);
   swapfield_ (enable_multibyte_characters, Lisp_Object);
   swapfield_ (bidi_display_reordering, Lisp_Object);
   swapfield_ (bidi_paragraph_direction, Lisp_Object);
@@ -3292,6 +3306,10 @@ current buffer is cleared.  */)
   current_buffer->text->rope_pre_modiff = 0;
   current_buffer->text->rope_valid = false;
   current_buffer->text->rope_before_valid = false;
+
+  /* The carried syntax table is indexed by character positions, which
+     the conversion below changes; drop it.  */
+  current_buffer->syntax_props_ = Qnil;
 
   /* Don't record these buffer changes.  We will put a special undo entry
      instead.  */

@@ -75,6 +75,23 @@
   (let ((s (syntax-ppss pos)))
     (list (nth 0 s) (nth 3 s) (nth 4 s) (nth 8 s))))
 
+(defun syntax-tests--prop-signature (buffer)
+  "Sorted list of the syntax properties captured from BUFFER.
+Works for both interval-based buffers and parser-side tables, so it
+can compare the two representations."
+  (with-current-buffer buffer
+    (let ((v (buffer-snapshot--syntax-properties))
+          (out nil))
+      (dotimes (i (length v))
+        (let ((e (aref v i)))
+          (push (list (aref e 0) (aref e 1) (aref e 2) (aref e 3)) out)))
+      (sort out
+            (lambda (a b)
+              (cond ((/= (nth 0 a) (nth 0 b)) (< (nth 0 a) (nth 0 b)))
+                    ((/= (nth 1 a) (nth 1 b)) (< (nth 1 a) (nth 1 b)))
+                    (t (string< (symbol-name (nth 2 a))
+                                (symbol-name (nth 2 b))))))))))
+
 (ert-deftest buffer-snapshot-syntax-properties-needs-full-propertization ()
   "A snapshot that has not been propertized cannot carry properties."
   (with-temp-buffer
@@ -121,19 +138,34 @@
             (buffer-snapshot-apply-syntax-properties carrier 3)
             (should (eq syntax-propertize-function nil))
             (should parse-sexp-lookup-properties)
+            ;; The parser-side table must describe exactly the same runs
+            ;; as the interval tree it was captured from.
+            (should (equal (syntax-tests--prop-signature (current-buffer))
+                           (syntax-tests--prop-signature reference)))
             (let ((pos 1))
               (while (<= pos (point-max))
-                (should (equal (get-text-property pos 'syntax-table)
-                               (with-current-buffer reference
-                                 (get-text-property pos 'syntax-table))))
-                (should (equal (get-text-property pos 'syntax-multiline)
-                               (with-current-buffer reference
-                                 (get-text-property pos 'syntax-multiline))))
                 (should (equal (syntax-tests--ppss-signature pos)
                                (with-current-buffer reference
                                  (syntax-tests--ppss-signature pos))))
                 (setq pos (+ pos 7))))))
       (kill-buffer reference))))
+
+(ert-deftest buffer-snapshot-syntax-properties-cons-after-prior-scan ()
+  "A carried cons value survives a previous scan of another buffer.
+This guards the parser-side table path against reusing `gl_state's
+cached old value across buffers."
+  (with-temp-buffer
+    (insert "aa")
+    (setq-local syntax-propertize--done (point-max))
+    ;; A cons value means "use this syntax code globally here"; 4 is
+    ;; Sopen, so each `a' opens a level.
+    (put-text-property 1 3 'syntax-table '(4))
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      (dotimes (_ 2)
+        (with-temp-buffer
+          (insert "aa")
+          (buffer-snapshot-apply-syntax-properties carrier)
+          (should (= (nth 0 (syntax-ppss 2)) 1)))))))
 
 (ert-deftest buffer-snapshot-syntax-properties-coalesces-adjacent-runs ()
   "Adjacent intervals with the same value become one captured entry."
@@ -179,8 +211,8 @@
         (should (equal (get-text-property 3 'syntax-table) '(1)))
         (should-not (get-text-property 5 'syntax-table))))))
 
-(ert-deftest buffer-snapshot-apply-syntax-properties-survives-edits ()
-  "The directly built interval tree stays consistent across later edits."
+(ert-deftest buffer-snapshot-apply-syntax-properties-edits-invalidate-table ()
+  "A text change drops the parser-side syntax-property table."
   (with-temp-buffer
     (insert "0123456789abcdefghij")
     (setq-local syntax-propertize--done (point-max))
@@ -193,27 +225,46 @@
       (with-temp-buffer
         (insert "0123456789abcdefghij")
         (buffer-snapshot-apply-syntax-properties carrier)
-        (should (equal (get-text-property 3 'syntax-table) '(1)))
-        (should-not (get-text-property 3 'syntax-multiline))
-        (should (eq (get-text-property 4 'syntax-multiline) t))
-        (should (eq (get-text-property 8 'syntax-multiline) t))
-        (should (equal (get-text-property 8 'syntax-table) '(6)))
-        (should-not (get-text-property 11 'syntax-multiline))
-        ;; Inserting and deleting before the properties must shift them
-        ;; and keep the tree's cached lengths and positions correct.
+        ;; The values live in the parser-side table, not in the interval
+        ;; tree, so direct capture sees them but `get-text-property'
+        ;; does not.
+        (should (> (length (buffer-snapshot--syntax-properties)) 0))
+        (should-not (get-text-property 3 'syntax-table))
+        (should-not (get-text-property 4 'syntax-multiline))
+        ;; Any text change invalidates the table: it described positions
+        ;; in the text as it was when applied.
         (goto-char (point-min))
         (insert "XX")
-        (should (= (buffer-size) 22))
-        (should (equal (get-text-property 5 'syntax-table) '(1)))
-        (should (equal (get-text-property 10 'syntax-table) '(6)))
-        (should (eq (get-text-property 6 'syntax-multiline) t))
-        (should-not (get-text-property 11 'syntax-multiline))
-        (delete-region 1 3)
-        (should (= (buffer-size) 20))
-        (should (equal (get-text-property 3 'syntax-table) '(1)))
-        (should (equal (get-text-property 8 'syntax-table) '(6)))
-        (should (eq (get-text-property 4 'syntax-multiline) t))
-        (should-not (get-text-property 12 'syntax-multiline))))))
+        (should (= (length (buffer-snapshot--syntax-properties)) 0))))))
+
+(ert-deftest buffer-snapshot-syntax-properties-follow-swapped-text ()
+  "`buffer-swap-text' moves the parser-side table with the text."
+  (with-temp-buffer
+    (insert "aa")
+    (setq-local syntax-propertize--done (point-max))
+    ;; A cons value means "use this syntax code globally here"; 4 is
+    ;; Sopen, so each `a' opens a level.
+    (put-text-property 1 3 'syntax-table '(4))
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot)))
+          (other (generate-new-buffer " *swap*")))
+      (unwind-protect
+          (with-temp-buffer
+            (insert "aa")
+            (buffer-snapshot-apply-syntax-properties carrier)
+            (should (= (nth 0 (syntax-ppss 2)) 1))
+            (with-current-buffer other
+              (insert "xy"))
+            (buffer-swap-text other)
+            ;; The table described the text, so it left with it; the
+            ;; buffer that received OTHER's text has no table.
+            (should (= (length (buffer-snapshot--syntax-properties)) 0))
+            (with-current-buffer other
+              (should (> (length (buffer-snapshot--syntax-properties)) 0))
+              (setq-local parse-sexp-lookup-properties t)
+              (setq-local syntax-propertize-function nil)
+              (setq-local syntax-propertize--done (point-max))
+              (should (= (nth 0 (syntax-ppss 2)) 1))))
+        (kill-buffer other)))))
 
 (ert-deftest buffer-snapshot-apply-syntax-properties-nil ()
   "A nil carrier is a no-op."

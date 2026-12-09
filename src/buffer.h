@@ -617,6 +617,15 @@ struct buffer
      this buffer.  */
   Lisp_Object text_conversion_style_;
 
+  /* Worker-VM: a sorted table of the `syntax-table' and
+     `syntax-multiline' values carried by a buffer snapshot, or nil.
+     It is a vector [START TABLE MULTILINE ...]; segment I covers START
+     to the START of segment I+1 (the last one to the end of the
+     buffer).  When non-nil, the syntax parser reads this instead of
+     the interval tree's plists.  See `buffer-snapshot-apply-syntax-properties'
+     in lisp/emacs-lisp/syntax.el and WORKER_VM.md.  */
+  Lisp_Object syntax_props_;
+
   /* Cursor type to display in non-selected windows.
      t means to use hollow box cursor.
      See `cursor-type' for other values.  */
