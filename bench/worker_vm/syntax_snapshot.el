@@ -53,7 +53,15 @@
 ;; O(#properties) `add-text-properties' calls, and the worker holds the
 ;; global lock while they run, so small batches keep UI latency bounded.
 (defconst ss--apply-batch
-  (string-to-number (or (getenv "SS_APPLY_BATCH") "500")))
+  (string-to-number (or (getenv "SS_APPLY_BATCH") "100")))
+;; Attribution knobs for where the carry path's remaining latency comes
+;; from.  SS_SKIP_PARSE applies the carried properties and then skips the
+;; parse loop entirely (it measured apply cost, so `match' is meaningless).
+;; SS_LOOKUP_OFF applies the properties but turns
+;; `parse-sexp-lookup-properties' off before parsing, isolating the C
+;; parser's property lookup from the property values themselves.
+(defconst ss--skip-parse (equal (getenv "SS_SKIP_PARSE") "1"))
+(defconst ss--lookup-off (equal (getenv "SS_LOOKUP_OFF") "1"))
 
 (defun ss--yield ()
   (thread-yield)
@@ -149,7 +157,7 @@
              (carrier (nth 1 msg))
              (flatten-ms nil)
              (insert-ms nil)
-             (parse-ms nil)
+             (parse-ms 0.0)
              (car nil)
              (total-ms nil)
             (insert-max-ms 0.0)
@@ -198,6 +206,8 @@
             (when carrier
               (let ((ta (float-time)))
                 (buffer-snapshot-apply-syntax-properties carrier ss--apply-batch)
+                (when ss--lookup-off
+                  (setq-local parse-sexp-lookup-properties nil))
                 (setq apply-ms (ss--ms-since ta))
                 (ss--yield)))
             (let ((tp (float-time))
@@ -205,35 +215,36 @@
                   (prev 1)
                   (ppss nil)
                   (end (point-max)))
-              (while (< pos end)
-                (setq pos (min end (+ pos ss--parse-chunk)))
-                (let* ((t0 (float-time))
-                       (c0 (ss--cpu-us))
-                       (ms (progn (if ss--plain-parse
-                                      (setq ppss (parse-partial-sexp
-                                                  prev pos nil nil ppss))
-                                    (syntax-ppss pos))
-                                  (ss--ms-since t0)))
-                       (cpu-ms (/ (- (ss--cpu-us) c0) 1000.0)))
-                  (setq parse-max-ms (max parse-max-ms ms))
-                  (when (> ms 1.0) (setq parse-gt1 (1+ parse-gt1)))
-                  (when (> ms 5.0)
-                    (setq parse-gt5 (1+ parse-gt5))
-                    (push (list parse-chunks pos ms cpu-ms) parse-slow)
-                    (when (> (length parse-slow) 8)
-                      (setq parse-slow
-                            (cl-subseq
-                             (sort parse-slow
-                                   (lambda (a b) (> (nth 2 a) (nth 2 b))))
-                             0 5))))
-                  (when (> ms 20.0) (setq parse-gt20 (1+ parse-gt20)))
-                  (setq parse-chunks (1+ parse-chunks))
-                  (setq prev pos))
-                (ss--yield))
-              (setq parse-ms (ss--ms-since tp))
-              (setq car (if ss--plain-parse
-                            (car ppss)
-                          (car (syntax-ppss (point-max))))))))
+              (unless ss--skip-parse
+                (while (< pos end)
+                  (setq pos (min end (+ pos ss--parse-chunk)))
+                  (let* ((t0 (float-time))
+                         (c0 (ss--cpu-us))
+                         (ms (progn (if ss--plain-parse
+                                        (setq ppss (parse-partial-sexp
+                                                    prev pos nil nil ppss))
+                                      (syntax-ppss pos))
+                                    (ss--ms-since t0)))
+                         (cpu-ms (/ (- (ss--cpu-us) c0) 1000.0)))
+                    (setq parse-max-ms (max parse-max-ms ms))
+                    (when (> ms 1.0) (setq parse-gt1 (1+ parse-gt1)))
+                    (when (> ms 5.0)
+                      (setq parse-gt5 (1+ parse-gt5))
+                      (push (list parse-chunks pos ms cpu-ms) parse-slow)
+                      (when (> (length parse-slow) 8)
+                        (setq parse-slow
+                              (cl-subseq
+                               (sort parse-slow
+                                     (lambda (a b) (> (nth 2 a) (nth 2 b))))
+                               0 5))))
+                    (when (> ms 20.0) (setq parse-gt20 (1+ parse-gt20)))
+                    (setq parse-chunks (1+ parse-chunks))
+                    (setq prev pos))
+                  (ss--yield))
+                (setq parse-ms (ss--ms-since tp))
+                (setq car (if ss--plain-parse
+                              (car ppss)
+                            (car (syntax-ppss (point-max)))))))))
         (setq total-ms (ss--ms-since t-all))
         (channel-send out (list car insert-ms parse-ms total-ms
                                 flatten-ms insert-max-ms parse-max-ms
@@ -310,6 +321,8 @@
     (ss--emit "igc_pause" (string-to-number (or (getenv "SS_IGC_PAUSE") "0.01")))
     (ss--emit "no_propertize" (if ss--no-propertize 1.0 0.0))
     (ss--emit "plain_parse" (if ss--plain-parse 1.0 0.0))
+    (ss--emit "skip_parse" (if ss--skip-parse 1.0 0.0))
+    (ss--emit "lookup_off" (if ss--lookup-off 1.0 0.0))
     (ss--emit "ui_handoffs" (float (- (worker-ui-handoffs) handoffs0)))
     (ss--emit "ui_lock_waits" (float (- (worker-ui-lock-waits) lock-waits0)))
     (ss--emit "ui_lock_wait_ms"

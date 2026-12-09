@@ -1246,18 +1246,18 @@ runs per variant:
 
 | variant | run | capture ms | apply ms | parse max ms | lock block max ms | ui p99 ms | over16 | match |
 |---------|-----|-----------|----------|--------------|-------------------|-----------|--------|-------|
-| base | 1 | 0 | 0 | 612.5 | 567.8 | 568.0 | 67 | 1 |
-| base | 2 | 0 | 0 | 895.4 | 895.1 | 877.5 | 51 | 1 |
-| carry | 1 | 64.3 | 177.1 | 5.43 | 9.22 | 38.8 | 1 | 1 |
-| carry | 2 | 58.2 | 155.8 | 2.28 | 7.46 | 42.3 | 1 | 1 |
-| noprop | 1 | 0 | 0 | 9.80 | 7.10 | 25.3 | 1 | 1 |
-| noprop | 2 | 0 | 0 | 5.91 | 0.74 | 23.6 | 1 | 1 |
+| base | 1 | 0 | 0 | 997.3 | 997.3 | 972.5 | 68 | 1 |
+| base | 2 | 0 | 0 | 1004.1 | 955.0 | 966.6 | 48 | 1 |
+| carry | 1 | 65.6 | 242.3 | 10.64 | 7.02 | 31.1 | 1 | 1 |
+| carry | 2 | 55.0 | 254.0 | 8.88 | 2.50 | 33.7 | 1 | 1 |
+| noprop | 1 | 0 | 0 | 7.13 | 0.29 | 26.8 | 1 | 1 |
+| noprop | 2 | 0 | 0 | 8.82 | 0.49 | 22.6 | 1 | 1 |
 
 This is the decisive measurement.  On property-heavy text the base
-worker holds the global lock for 568-895 ms, the same range as the
-slowest parse chunk (612-895 ms): the block is the
-`syntax-propertize` body.  Carry removes it: chunks drop to 2.3-5.4 ms
-and the lock block to 7.5-9.2 ms.  All worker results still match the
+worker holds the global lock for 955-997 ms, the same range as the
+slowest parse chunk (997-1004 ms): the block is the
+`syntax-propertize` body.  Carry removes it: chunks drop to 8.9-10.6 ms
+and the lock block to 2.5-7.0 ms.  All worker results still match the
 main thread.
 
 **The first apply loop was itself a lock holder.**  The first version
@@ -1266,33 +1266,105 @@ critical section.  A run of that version reported `apply_props_ms` 1035
 and `ui_p99` 1034: moving the properties had replaced a 600 ms
 propertize block with a 1 s apply block.  `buffer-snapshot-apply-syntax-properties`
 now takes an optional YIELD-EVERY argument and calls `thread-yield`
-after that many properties; the bench passes 500.  Total apply time is
-still 156-177 ms, but the lock is released every few hundred
-properties, so the measured block falls to single-digit ms.  The
-buffer must be private to the calling thread, which a snapshot
-consumer's own copy is.
+after that many properties; the runs in this table yield every 100.
+Total apply time is 242-254 ms, but the lock is released every 100
+properties, so the measured block falls to 2.5-7.0 ms.  The buffer must
+be private to the calling thread, which a snapshot consumer's own copy
+is.
 
 **Capture cost.**  Walking the source buffer's properties is paid once
-on the main thread per snapshot: 58-64 ms for 100000 properties.  This
+on the main thread per snapshot: 55-66 ms for 100000 properties.  This
 is a real synchronous cost of the feature and is only paid when a
 consumer asks to carry properties.  It is much smaller than the
-600-900 ms worker blocks it removes, but a UI command that snapshots a
+900-1000 ms worker blocks it removes, but a UI command that snapshots a
 property-heavy buffer will notice it.
 
 **What is still not proven.**  `ui_p99` does not reach 16 ms in this
-environment: carry reports 39-42 ms and `noprop` - with no worker
-property work at all - reports 24-25 ms.  `ui_tick_lock_wait_max_ms` is
-19-22 ms for carry, so part of the remaining lateness is still lock
-related (worker GC during property lookup, or WSL2 timer/select
-granularity); `noprop` has only 0.8-7.3 ms tick lock wait yet the same
-24 ms p99, which points at the environment.  What this change does
-establish is that the multi-hundred-ms lock block is gone on
-property-heavy text and the order of magnitude of p99 improves
-(568-878 -> 39-42 ms).  A clean 16 ms p99 gate cannot be claimed from
-these runs.
+environment: carry reports 31-34 ms and `noprop` - with no worker
+property work at all - reports 23-27 ms.  Carry's `ui_tick_lock_wait_max_ms`
+is 12.9-14.4 ms while `noprop`'s is 0.65-0.70 ms, so a few ms of the
+remaining lateness is still carry-related; the rest is the ~23 ms
+environment floor.  What this change does establish is that the
+multi-hundred-ms lock block is gone on property-heavy text and the
+order of magnitude of p99 improves (967-973 -> 31-34 ms).  A clean
+16 ms p99 gate cannot be claimed from these runs.
 
 Raw logs: `bench/results/carry_props_{base,carry,noprop}_r{1..3}_*.log`,
 `bench/results/carry_props_sweep.log`,
 `bench/results/carry_props_heavy_*_*.log`,
 `bench/results/carry_props_sweep_heavy.log`; correctness output is
 reproduced by `emacs -Q --batch -l bench/worker_vm/carry_props_check.el`.
+
+### 11.6 Attributing the remaining carry latency (2026-12-10)
+
+Carry's `ui_p99` (29.6-69.0 ms across runs) is above the no-property floor
+(`noprop` 23-32 ms).  Is the delta the apply phase, the C parser's
+property lookup, or the environment?  All runs below use the heavy text
+(120k lines, 100000 properties) under a pty.  New bench knobs:
+`SS_APPLY_BATCH`, `SS_SKIP_PARSE` (apply, then do not parse; `match` is
+0 by design) and `SS_LOOKUP_OFF` (apply, then set
+`parse-sexp-lookup-properties` nil).
+
+**Apply batch sweep** (full carry; 0 and 5000: 2 runs, others 2-3):
+
+| batch | apply total ms | lock block max ms | tick lock wait max ms | ui p99 ms |
+|-------|----------------|-------------------|----------------------|-----------|
+| 0 | 142-160 | 129-136 | 129-137 | 129-137 |
+| 50 | 252-278 | 1.7-2.0 | 6.8-10.7 | 31.7-37.9 |
+| 100 | 218-266 | 1.9-6.3 | 8.6-13.7 | 29.6-37.3 |
+| 200 | 186-210 | 2.0-7.9 | 15.0-17.9 | 24.2-35.0 |
+| 500 | 183-269 | 10.4-10.7 | 32.9-37.3 | 34.4-58.4 |
+| 5000 | 178-259 | 31.8-54.7 | 31.9-55.3 | 35.0-69.0 |
+
+The batch size directly sets the apply-phase lock hold: it is roughly
+linear, and batch 0 is a single 130 ms hold.  Across this back-to-back
+sweep 100 looks best on both total apply time and block, and it is the
+bench default.
+
+**That choice does not replicate, and the failure is informative.**  A
+later interleaved 3x3 of batch 50 vs 100 did not reproduce the
+small-batch advantage: batch 50 blocked 8.9-61.2 ms and p99 53-64 ms
+while batch 100 blocked 3.4-33.9 ms and p99 42-48 ms.  The same batch-50
+code that took 252-278 ms to apply earlier took 390-509 ms in that
+replicate, so the host had slowed by 1.5-2x between the two experiments.
+Batch 50 vs 100 is inside host drift; what is reproducible is the
+order-of-magnitude dependence on batch within one sweep (0 vs 5000), not
+which of 50/100 wins.  The default stays at 100 because it halves the
+yield count and never measured worse than 50 by more than that drift.
+
+**Phase isolation** (batch 100; carry 8 runs, skip/lookup 2 runs each,
+`noprop` 4 runs):
+
+| variant | worker does | ui p99 ms | lock block max ms |
+|---------|-------------|-----------|-------------------|
+| carry | apply + parse with lookup | 29.6-61.2 | 1.9-33.9 |
+| skip_parse | apply only | 34.8-127.6 | 2.7-94.4 |
+| lookup_off | apply + parse, lookup off | 36.9-97.1 | 4.3-70.9 |
+| noprop | parse, no properties | 22.6-32.0 | 0.29-9.2 |
+
+Conclusions:
+
+- Apply is the dominant controllable cost.  Batch 0 is one 130 ms
+  block; batch 5000 is 32-55 ms; batch 50-200 is usually single-digit.
+  The bench default is 100 (see the non-replication note above).
+- Property lookup is not the residual: `lookup_off` is not better than
+  full carry, and its worst run (71 ms block) is worse than clean carry
+  runs.
+- The ranges above include single-run outliers that the 100-property
+  batch cannot explain: one `skip_parse` run blocked 94 ms, one
+  `lookup_off` run blocked 71 ms, and one plain `carry` run blocked
+  34 ms, while the same code stayed under 12 ms in other runs.  Since an
+  apply-only run shows them, they are not the parse.  Candidates are MPS
+  work triggered inside `add-text-properties` (the apply allocates
+  interval-tree state) or the UI not being rescheduled after a yield;
+  these tools cannot distinguish the two.  A no-property run also once
+  blocked 9.2 ms, so part of the spread is environmental.
+- Because the `noprop` floor is already 22.6-32.0 ms p99, a 16 ms p99
+  gate cannot be resolved on this host.  What is verifiable here is the
+  systematic lock-block metric: carry is usually single-digit ms
+  versus 955-997 ms for base, with occasional unexplained 34-95 ms
+  outliers that are still an order of magnitude below base.
+
+Raw logs: `bench/results/carry_attrib_*.log`,
+`bench/results/carry_attrib_batch_tune.log`,
+`bench/results/carry_attrib_skipparse.log`.
