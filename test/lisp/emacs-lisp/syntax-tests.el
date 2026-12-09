@@ -135,6 +135,31 @@
                 (setq pos (+ pos 7))))))
       (kill-buffer reference))))
 
+(ert-deftest buffer-snapshot-syntax-properties-coalesces-adjacent-runs ()
+  "Adjacent intervals with the same value become one captured entry."
+  (with-temp-buffer
+    (insert "abcdef\n")
+    ;; Capture does not require a real propertize run, only that the
+    ;; buffer is marked fully propertized.
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 1 3 'syntax-multiline t)
+    (put-text-property 3 5 'syntax-multiline t)
+    ;; Split the interval tree inside the run above.
+    (put-text-property 2 4 'syntax-table '(1))
+    (let* ((snapshot (buffer-snapshot))
+           (properties
+            (plist-get (buffer-snapshot-syntax-properties snapshot)
+                       :properties))
+           (multiline nil))
+      (should (vectorp properties))
+      (dotimes (i (length properties))
+        (let ((p (aref properties i)))
+          (when (eq (aref p 2) 'syntax-multiline)
+            (push p multiline))))
+      (should (= (length multiline) 1))
+      (should (= (aref (car multiline) 0) 1))
+      (should (= (aref (car multiline) 1) 5)))))
+
 (ert-deftest buffer-snapshot-apply-syntax-properties-nil ()
   "A nil carrier is a no-op."
   (with-temp-buffer

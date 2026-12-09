@@ -496,9 +496,10 @@ It's also used so that `syntax-ppss-flush-cache' can be used from within
 SNAPSHOT is a buffer snapshot as returned by `buffer-snapshot'.
 
 The value is a plist (:complete t :properties PROPS) where PROPS is a
-list of (START END PROPERTY VALUE) for every `syntax-table' and
+vector of [START END PROPERTY VALUE] for every `syntax-table' and
 `syntax-multiline' property in the snapshot's buffer, with START and
-END counted from 1 as in `buffer-snapshot-text'.
+END counted from 1 as in `buffer-snapshot-text'.  The vector is
+captured by walking the interval tree directly in C.
 
 Return nil when the snapshot's buffer has changed since the snapshot,
 or has not been propertized through its end.  In that case a consumer
@@ -515,21 +516,12 @@ See `buffer-snapshot-apply-syntax-properties'."
                    (>= syntax-propertize--done (point-max)))
           (save-restriction
             (widen)
-            (let ((properties nil)
-                  (end (point-max)))
-              (dolist (property '(syntax-table syntax-multiline))
-                (let ((pos (point-min)))
-                  (while (< pos end)
-                    (let ((value (get-text-property pos property))
-                          (next (next-single-property-change
-                                 pos property nil end)))
-                      (when value
-                        (push (list pos next property value) properties))
-                      (setq pos (max (1+ pos) next))))))
-              ;; Check again: the properties must describe exactly the
-              ;; text in SNAPSHOT, not a newer version of the buffer.
+            ;; The C walk below does not yield, and the second validity
+            ;; check proves the properties still describe exactly the
+            ;; text in SNAPSHOT rather than a newer version of the buffer.
+            (let ((properties (buffer-snapshot--syntax-properties)))
               (when (buffer-snapshot-valid-p snapshot)
-                (list :complete t :properties (nreverse properties))))))))))
+                (list :complete t :properties properties)))))))))
 
 (defun buffer-snapshot-apply-syntax-properties (properties &optional yield-every)
   "Apply PROPERTIES, from `buffer-snapshot-syntax-properties', to this buffer.
@@ -545,22 +537,18 @@ Treat the buffer as an immutable copy afterwards: editing it would
 leave the applied properties stale and the disabled propertize
 function would not repair them.
 
-When YIELD-EVERY is a positive number, call `thread-yield' after every
-YIELD-EVERY properties.  Applying a property set that covers a large
+The whole batch is applied by one C call, which runs the buffer's
+modification hooks once rather than once per property range.  When
+YIELD-EVERY is a positive number, the C loop calls `thread-yield' after
+that many properties.  Applying a property set that covers a large
 buffer can take a second or more, and a worker thread holds the global
 lock while it runs, so yielding keeps the main VM responsive.  The
 target buffer must be private to the calling thread for this to be
 safe, which is the case for a snapshot consumer's own copy."
   (when properties
-    (let ((left (if (and yield-every (> yield-every 0)) yield-every 0)))
-      (dolist (p (plist-get properties :properties))
-        (add-text-properties (nth 0 p) (nth 1 p)
-                             (list (nth 2 p) (nth 3 p)))
-        (when (> left 0)
-          (setq left (1- left))
-          (when (= left 0)
-            (setq left yield-every)
-            (thread-yield)))))
+    (let ((props (plist-get properties :properties)))
+      (when (and (vectorp props) (> (length props) 0))
+        (buffer-snapshot--apply-syntax-properties props yield-every)))
     (setq-local parse-sexp-lookup-properties t)
     (setq-local syntax-propertize-function nil)
     (setq-local syntax-propertize--done (point-max)))

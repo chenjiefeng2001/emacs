@@ -1170,7 +1170,7 @@ static Lisp_Object
 add_text_properties_1 (Lisp_Object start, Lisp_Object end,
 		       Lisp_Object properties, Lisp_Object object,
 		       enum property_set_type set_type,
-		       bool destructive) {
+		       bool destructive, bool hooks) {
   /* Ensure we run the modification hooks for the right buffer,
      without switching buffers twice (bug 36190).  FIXME: Switching
      buffers is slow and often unnecessary.  */
@@ -1181,7 +1181,7 @@ add_text_properties_1 (Lisp_Object start, Lisp_Object end,
       set_buffer_internal (XBUFFER (object));
       return unbind_to (count, add_text_properties_1 (start, end, properties,
 						      object, set_type,
-						      destructive));
+						      destructive, hooks));
     }
 
   INTERVAL i, unchanged;
@@ -1228,7 +1228,7 @@ add_text_properties_1 (Lisp_Object start, Lisp_Object end,
       copy_properties (unchanged, i);
     }
 
-  if (BUFFERP (object) && first_time)
+  if (hooks && BUFFERP (object) && first_time)
     {
       ptrdiff_t prev_total_length = TOTAL_LENGTH (i);
       ptrdiff_t prev_pos = i->position;
@@ -1257,7 +1257,7 @@ add_text_properties_1 (Lisp_Object start, Lisp_Object end,
 	{
 	  if (interval_has_all_properties (properties, i))
 	    {
-	      if (BUFFERP (object))
+	      if (hooks && BUFFERP (object))
 		signal_after_change (XFIXNUM (start), XFIXNUM (end) - XFIXNUM (start),
 				     XFIXNUM (end) - XFIXNUM (start));
 
@@ -1268,7 +1268,7 @@ add_text_properties_1 (Lisp_Object start, Lisp_Object end,
 	  if (LENGTH (i) == len)
 	    {
 	      add_properties (properties, i, object, set_type, destructive);
-	      if (BUFFERP (object))
+	      if (hooks && BUFFERP (object))
 		signal_after_change (XFIXNUM (start), XFIXNUM (end) - XFIXNUM (start),
 				     XFIXNUM (end) - XFIXNUM (start));
 	      return Qt;
@@ -1279,7 +1279,7 @@ add_text_properties_1 (Lisp_Object start, Lisp_Object end,
 	  i = split_interval_left (unchanged, len);
 	  copy_properties (unchanged, i);
 	  add_properties (properties, i, object, set_type, destructive);
-	  if (BUFFERP (object))
+	  if (hooks && BUFFERP (object))
 	    signal_after_change (XFIXNUM (start), XFIXNUM (end) - XFIXNUM (start),
 				 XFIXNUM (end) - XFIXNUM (start));
 	  return Qt;
@@ -1306,7 +1306,153 @@ Return t if any property value actually changed, nil otherwise.  */)
    Lisp_Object object)
 {
   return add_text_properties_1 (start, end, properties, object,
-				TEXT_PROPERTY_REPLACE, true);
+				TEXT_PROPERTY_REPLACE, true, true);
+}
+
+/* Worker-VM v2.0: bulk syntax-property transfer.
+   Carrying `syntax-table' and `syntax-multiline' across a snapshot with
+   `get-text-property'/`next-single-property-change' costs one Lisp call
+   per interval, and applying them with one `add-text-properties' call
+   per interval also runs the modification hooks once per interval.  The
+   two subrs below walk the interval tree directly instead: capture emits
+   a vector of [START END PROPERTY VALUE] entries, and apply writes them
+   all under a single hook invocation.  See WORKER_VM.md.  */
+
+DEFUN ("buffer-snapshot--syntax-properties",
+       Fbuffer_snapshot__syntax_properties,
+       Sbuffer_snapshot__syntax_properties, 0, 1, 0,
+       doc: /* Return BUFFER's syntax text properties as an unpacked vector.
+BUFFER defaults to the current buffer.  Each element is a four-element
+vector [START END PROPERTY VALUE] for a `syntax-table' or
+`syntax-multiline' property, in buffer order.  The result is always a
+vector, empty when the buffer has no such properties.
+
+This is the raw form consumed by `buffer-snapshot--apply-syntax-properties'.  */)
+  (Lisp_Object buffer)
+{
+  struct buffer *b = decode_buffer (buffer);
+  INTERVAL root = buffer_intervals (b);
+  /* `next_interval' walks in-order successors, so start at the leftmost
+     interval rather than at the tree root.  */
+  INTERVAL first = root ? find_interval (root, BUF_BEG (b)) : NULL;
+  Lisp_Object props[2] = { Qsyntax_table, Qsyntax_multiline };
+  Lisp_Object last_value[2] = { Qunbound, Qunbound };
+  ptrdiff_t last_end[2] = { -1, -1 };
+  ptrdiff_t n = 0;
+
+  /* Coalesce adjacent intervals that share the same value for one
+     property, matching what `next-single-property-change' would walk.  */
+  for (INTERVAL p = first; p; p = next_interval (p))
+    {
+      for (int j = 0; j < 2; j++)
+	{
+	  Lisp_Object value = property_value (p->plist, props[j]);
+	  /* A nil value reads back as absent, so the original Lisp
+	     walker skipped it; keep that behaviour.  */
+	  if (!EQ (value, Qunbound) && !NILP (value))
+	    {
+	      if (!(EQ (value, last_value[j]) && p->position == last_end[j]))
+		n++;
+	      last_value[j] = value;
+	      last_end[j] = p->position + LENGTH (p);
+	    }
+	}
+    }
+
+  Lisp_Object vec = make_uninit_vector (n);
+  ptrdiff_t k = 0;
+  ptrdiff_t prev_index[2] = { -1, -1 };
+  for (int j = 0; j < 2; j++)
+    {
+      last_value[j] = Qunbound;
+      last_end[j] = -1;
+    }
+  for (INTERVAL p = first; p; p = next_interval (p))
+    {
+      Lisp_Object start = make_fixnum (p->position);
+      Lisp_Object end = make_fixnum (p->position + LENGTH (p));
+      for (int j = 0; j < 2; j++)
+	{
+	  Lisp_Object value = property_value (p->plist, props[j]);
+	  if (EQ (value, Qunbound) || NILP (value))
+	    continue;
+	  if (prev_index[j] >= 0 && EQ (value, last_value[j])
+	      && p->position == last_end[j])
+	    ASET (AREF (vec, prev_index[j]), 1, end);
+	  else
+	    {
+	      Lisp_Object entry = make_uninit_vector (4);
+	      ASET (entry, 0, start);
+	      ASET (entry, 1, end);
+	      ASET (entry, 2, props[j]);
+	      ASET (entry, 3, value);
+	      ASET (vec, k, entry);
+	      prev_index[j] = k++;
+	    }
+	  last_value[j] = value;
+	  last_end[j] = p->position + LENGTH (p);
+	}
+    }
+  return vec;
+}
+
+DEFUN ("buffer-snapshot--apply-syntax-properties",
+       Fbuffer_snapshot__apply_syntax_properties,
+       Sbuffer_snapshot__apply_syntax_properties, 1, 2, 0,
+       doc: /* Apply carried syntax properties to the current buffer.
+PROPERTIES is a vector of [START END PROPERTY VALUE] entries, as
+returned by `buffer-snapshot--syntax-properties'.  The current buffer
+must hold the snapshot text at the same positions.
+
+Unlike one `add-text-properties' call per entry, this runs the buffer's
+modification hooks once for the whole batch.  When YIELD-EVERY is a
+positive integer, yield after that many entries, so a worker holding
+the global lock does not starve the main VM.  */)
+  (Lisp_Object properties, Lisp_Object yield_every)
+{
+  if (NILP (properties))
+    return Qnil;
+  CHECK_VECTOR (properties);
+  ptrdiff_t n = ASIZE (properties);
+  if (n == 0)
+    return Qnil;
+  ptrdiff_t every = FIXNUMP (yield_every) ? XFIXNUM (yield_every) : 0;
+
+  ptrdiff_t low = BUF_Z (current_buffer);
+  ptrdiff_t high = BUF_BEG (current_buffer);
+  for (ptrdiff_t k = 0; k < n; k++)
+    {
+      Lisp_Object entry = AREF (properties, k);
+      CHECK_VECTOR (entry);
+      if (ASIZE (entry) != 4
+	  || !FIXNUMP (AREF (entry, 0)) || !FIXNUMP (AREF (entry, 1)))
+	error ("Malformed syntax property entry");
+      ptrdiff_t start = XFIXNUM (AREF (entry, 0));
+      ptrdiff_t end = XFIXNUM (AREF (entry, 1));
+      if (start < BUF_BEG (current_buffer) || start > end
+	  || end > BUF_Z (current_buffer))
+	args_out_of_range (AREF (entry, 0), AREF (entry, 1));
+      low = min (low, start);
+      high = max (high, end);
+    }
+
+  /* Record and announce the batch once, as add-text-properties would
+     do for each range.  */
+  modify_text_properties (Fcurrent_buffer (), make_fixnum (low),
+			  make_fixnum (high));
+
+  for (ptrdiff_t k = 0; k < n; k++)
+    {
+      Lisp_Object entry = AREF (properties, k);
+      AUTO_LIST2 (plist, AREF (entry, 2), AREF (entry, 3));
+      add_text_properties_1 (AREF (entry, 0), AREF (entry, 1),
+			     plist, Qnil, TEXT_PROPERTY_REPLACE, true, false);
+      if (every > 0 && (k + 1) % every == 0)
+	Fthread_yield ();
+    }
+
+  signal_after_change (low, high - low, high - low);
+  return Qt;
 }
 
 /* Callers note, this can GC when OBJECT is a buffer (or nil).  */
@@ -1369,7 +1515,7 @@ into it.  */)
 			 (NILP (append)
 			  ? TEXT_PROPERTY_PREPEND
 			  : TEXT_PROPERTY_APPEND),
-			 false);
+			 false, true);
   return Qnil;
 }
 
@@ -2448,6 +2594,7 @@ inherits it if NONSTICKINESS is nil.  The `front-sticky' and
   DEFSYM (Qtext_property_default_nonsticky, "text-property-default-nonsticky");
   DEFSYM (Qmouse_face, "mouse-face");
   DEFSYM (Qminibuffer_prompt, "minibuffer-prompt");
+  DEFSYM (Qsyntax_multiline, "syntax-multiline");
 
   /* Properties that text might use to specify certain actions.  */
 
@@ -2467,6 +2614,8 @@ inherits it if NONSTICKINESS is nil.  The `front-sticky' and
   defsubr (&Sprevious_property_change);
   defsubr (&Sprevious_single_property_change);
   defsubr (&Sadd_text_properties);
+  defsubr (&Sbuffer_snapshot__syntax_properties);
+  defsubr (&Sbuffer_snapshot__apply_syntax_properties);
   defsubr (&Sput_text_property);
   defsubr (&Sset_text_properties);
   defsubr (&Sadd_face_text_property);

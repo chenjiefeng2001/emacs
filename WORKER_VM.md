@@ -1459,3 +1459,69 @@ there is the Lisp-side property apply, not the snapshot or the parser.
 
 Raw logs: `bench/results/wvm_snapshot_accept_r{1,2,3}_*.log`,
 `bench/results/wvm_syntax_query_final_r{1,2,3}_*.log`.
+
+### 13. C-level bulk syntax-property transfer (2026-12-10)
+
+Section 11.6 left the carry path's controllable residual in the
+Lisp-side property apply: capture walked the buffer with
+`get-text-property' + `next-single-property-change', and apply called
+`add-text-properties' once per captured range.  Both were
+O(#properties) Lisp calls, and each apply range also ran the buffer's
+modification hooks.  This increment moves both halves into C
+(`src/textprop.c`):
+
+- `buffer-snapshot--syntax-properties` walks the interval tree once and
+  returns a vector of `[START END PROPERTY VALUE]`.  Adjacent intervals
+  that share a value for one property are coalesced, matching what
+  `next-single-property-change' would walk.
+- `buffer-snapshot--apply-syntax-properties` writes the whole vector in
+  one C call.  It runs `modify_text_properties' and
+  `signal_after_change' once for the batch instead of once per range,
+  and calls `thread-yield' every YIELD-EVERY entries, because a worker
+  holds the global lock while it applies.
+- The public Lisp functions keep their signatures; the carrier's
+  `:properties' field is now a vector (its elements are still
+  `[START END PROPERTY VALUE]').
+
+**Correctness.**  `bench/worker_vm/carry_props_check.el` compares every
+position's `syntax-table`/`syntax-multiline' values and `syntax-ppss' at
+sampled positions on plain and construct-heavy text; both PASS (heavy:
+2500 properties, 0 property mismatches, 0 ppss mismatches).  The first
+implementation missed the interval tree's left subtree: `next_interval'
+from the root visits only in-order successors, so the walk must start at
+`find_interval (root, BEG)'.  ERT: syntax 6/6 (including a new
+coalescing test), textprop 3/3, buffer 423 pass + 1 skipped, editfns
+33/33, threads 52/52.
+
+**Same-session A/B.**  `bench/worker_vm/bulk_transfer_bench.el` runs the
+old Lisp path and the new C path on the same buffer in the same process,
+alternating order over 5 rounds.  It calls `igc--collect' before each
+timed run, because MPS otherwise charges one implementation's allocation
+debt to the next measurement.  Heavy text, 20000 iterations (120000
+lines, 100000 properties):
+
+| phase | new ms | old ms | ratio |
+|-------|--------|--------|-------|
+| capture | 6.1-7.1 | 184-238 | 27-35x |
+| apply | 93-110 | 163-193 | 1.55-1.87x |
+
+The ratio is the robust result: both paths run on the same buffer and
+session, so the 1.5-2x host drift recorded in section 11.6 cancels.  A
+second run of the same bench after the host slowed ~1.7x measured
+capture 10.6-22.5 vs 327-440 ms and apply 185-257 vs 345-526 ms; the
+ratios stayed at 20-37x and 1.7-2.1x.
+
+**Consumer sweep.**  Heavy text under a pty, batch 100, one clean run:
+capture 6.0-6.3 ms, apply 164-166 ms, carry `ui_p99' 22.0-22.3 ms
+versus `noprop' 19.9-23.3 ms, and carry `parse_ms' 367-387 ms versus
+`noprop' 361-376 ms.  The apply is still ~1.6 us per property because
+each range still goes through the `add_text_properties_1' tree search,
+split and merge; only the Lisp dispatch and the per-range hooks were
+removed.  On the UI metric the clean run is at the no-property floor, so
+the residual is worker CPU, not UI latency.  A later sweep under heavier
+host load measured 225-538 ms apply and 37-137 ms `ui_p99' (`noprop'
+floor 34-38 ms), consistent with section 11.6's drift warning and not a
+regression from this change.
+
+Raw logs: `bench/results/wvm_bulk_transfer.log`,
+`bench/results/carry_props_heavy_carry_r{1,2}_*.log`.
