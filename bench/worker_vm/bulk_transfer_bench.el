@@ -1,12 +1,18 @@
 ;;; bulk_transfer_bench.el --- old vs new syntax-property carry  -*- lexical-binding: t; -*-
 ;;
-;; Same-process A/B for the Worker-VM bulk property transfer added in
-;; WORKER_VM.md section 13.  The old path is the original Lisp walker
-;; (`get-text-property' + `next-single-property-change') and the original
-;; per-range `add-text-properties' loop; the new path is the C capture and
-;; the batched C apply.  Both run on the same buffer in the same session,
-;; so the comparison is not distorted by the 1.5-2x host drift recorded
-;; in WORKER_VM.md section 11.6.
+;; Same-process A/B for the Worker-VM syntax-property carry
+;; (WORKER_VM.md sections 13 and 15).  It measures three pairs:
+;;
+;;   capture  C tree walk vs the original Lisp walker
+;;            (`get-text-property' + `next-single-property-change')
+;;   apply    public apply (parser-side table) vs the original
+;;            per-range `add-text-properties' loop
+;;   table    C table install vs the C range-by-range apply, on
+;;            identical zero-property buffers
+;;
+;; Every pair runs on the same buffer in the same session, so the
+;; comparison is not distorted by the 1.5-2x host drift recorded in
+;; WORKER_VM.md section 11.6.
 ;;
 ;; Runs under --batch; it reports time, not a pass/fail gate.  Correctness
 ;; is checked separately by carry_props_check.el.
@@ -110,8 +116,8 @@ debt does not land inside this measurement (MPS collects lazily)."
 		  (lambda () (bt--old-capture snapshot)))
       (let ((b-new (generate-new-buffer " *bt-new*"))
 	    (b-old (generate-new-buffer " *bt-old*"))
-	    (b-fast (generate-new-buffer " *bt-fast*"))
-	    (b-slow (generate-new-buffer " *bt-slow*")))
+	    (b-table (generate-new-buffer " *bt-table*"))
+	    (b-range (generate-new-buffer " *bt-range*")))
 	(unwind-protect
 	    (progn
 	      (with-current-buffer b-new
@@ -120,10 +126,10 @@ debt does not land inside this measurement (MPS collects lazily)."
 	      (with-current-buffer b-old
 		(emacs-lisp-mode)
 		(insert text))
-	      (with-current-buffer b-fast
+	      (with-current-buffer b-table
 		(emacs-lisp-mode)
 		(insert text))
-	      (with-current-buffer b-slow
+	      (with-current-buffer b-range
 		(emacs-lisp-mode)
 		(insert text))
 	      (bt--paired "apply" round
@@ -134,22 +140,21 @@ debt does not land inside this measurement (MPS collects lazily)."
 			  (lambda ()
 			    (with-current-buffer b-old
 			      (bt--old-apply old-props))))
-	      ;; C apply into a parser-side table (new) against C apply,
-	      ;; range by range into the interval tree (old), on
-	      ;; identical zero-property buffers.
-	      (bt--paired "capply" round
+	      ;; C table install (new) against C range-by-range apply
+	      ;; (old), on identical zero-property buffers.
+	      (bt--paired "table" round
 			  (lambda ()
-			    (with-current-buffer b-fast
+			    (with-current-buffer b-table
 			      (buffer-snapshot--apply-syntax-properties
 			       new-props 0 nil)))
 			  (lambda ()
-			    (with-current-buffer b-slow
+			    (with-current-buffer b-range
 			      (buffer-snapshot--apply-syntax-properties
 			       new-props 0 t)))))
 	  (kill-buffer b-new)
 	  (kill-buffer b-old)
-	  (kill-buffer b-fast)
-	  (kill-buffer b-slow)))))
+	  (kill-buffer b-table)
+	  (kill-buffer b-range)))))
   (bt--emit "done"))
 
 ;;; bulk_transfer_bench.el ends here

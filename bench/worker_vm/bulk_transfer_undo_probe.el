@@ -1,4 +1,4 @@
-;;; bt_undo_probe.el --- how much of the C apply is undo recording?  -*- lexical-binding: t; -*-
+;;; bulk_transfer_undo_probe.el --- how much of the C apply is undo recording?  -*- lexical-binding: t; -*-
 ;;
 ;; Diagnostic for WORKER_VM.md section 14.  Measures the same C batch
 ;; apply with and without buffer undo recording, on fresh target buffers
@@ -69,4 +69,4 @@
           (kill-buffer b-noundo)))))
   (princ "done\n"))
 
-;;; bt_undo_probe.el ends here
+;;; bulk_transfer_undo_probe.el ends here

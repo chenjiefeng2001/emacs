@@ -1,10 +1,10 @@
 #!/bin/bash
-# Same-session old-vs-new benchmark for the bulk syntax-property carry.
+# Same-session old-vs-new benchmark for the syntax-property carry.
 #
-# Contract: WORKER_VM.md section 13.  Correctness is checked by
+# Contract: WORKER_VM.md sections 13 and 15.  Correctness is checked by
 # carry_props_check.el; this script only measures capture and apply time
-# for the original Lisp implementation and the C implementation on the
-# same buffer, in the same process.
+# for the original Lisp implementation, the C implementation, and the
+# parser-side table install, on the same buffer in the same process.
 #
 # Env: WVM_EMACS, BT_LINES (default 20000), BT_ROUNDS (default 5),
 #      BT_LOG (default bench/results/wvm_bulk_transfer.log).

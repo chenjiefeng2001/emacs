@@ -82,6 +82,11 @@ modify_text_properties (Lisp_Object buffer, Lisp_Object start, Lisp_Object end)
   ptrdiff_t b = XFIXNUM (start), e = XFIXNUM (end);
   struct buffer *buf = XBUFFER (buffer), *old = current_buffer;
 
+  /* Worker-VM: the interval tree is about to become authoritative.
+     Drop a parser-side syntax table so it cannot shadow the values
+     being changed; the caller sees a buffer with no carried table.  */
+  buf->syntax_props_ = Qnil;
+
   set_buffer_internal (buf);
 
   prepare_to_modify_buffer_1 (b, e, NULL);
@@ -556,7 +561,282 @@ interval_of (ptrdiff_t position, Lisp_Object object)
 
   return find_interval (i, position);
 }
-
+
+/* Worker-VM parser-side syntax tables.
+
+   `buffer-snapshot--apply-syntax-properties' can store the carried
+   `syntax-table' and `syntax-multiline' values in the buffer's
+   `syntax_props_' field instead of the interval tree (see WORKER_VM.md
+   section 15).  The helpers below answer the text-property read API
+   from that table, so Lisp sees the properties it would see if they
+   were intervals.  Only the two properties the table can hold are
+   diverted; every other property still comes from the tree.
+
+   The table and non-default intervals are mutually exclusive: the fast
+   path requires a buffer with no properties, and `modify_text_properties'
+   drops the table before the tree changes.  Text copied out of the
+   buffer (`buffer-substring') or inherited by inserted text therefore
+   still does not include the table's values.  */
+
+static int
+snap_prop_slot (Lisp_Object prop)
+{
+  if (EQ (prop, Qsyntax_table))
+    return 0;
+  if (EQ (prop, Qsyntax_multiline))
+    return 1;
+  return -1;
+}
+
+/* Index of the last segment of TABLE whose START is <= POS, or -1 if
+   POS precedes the first segment.  TABLE is a parser-side table.  */
+
+ptrdiff_t
+snap_prop_table_lookup (Lisp_Object table, ptrdiff_t pos)
+{
+  ptrdiff_t nseg = ASIZE (table) / 3;
+  if (nseg == 0 || pos < XFIXNUM (AREF (table, 0)))
+    return -1;
+  ptrdiff_t lo = 0, hi = nseg;
+  while (hi - lo > 1)
+    {
+      ptrdiff_t mid = lo + (hi - lo) / 2;
+      if (XFIXNUM (AREF (table, 3 * mid)) <= pos)
+	lo = mid;
+      else
+	hi = mid;
+    }
+  return lo;
+}
+
+/* The plist of carried properties at POS in B, in capture order.  */
+
+static Lisp_Object
+snap_prop_table_plist (struct buffer *b, ptrdiff_t pos)
+{
+  Lisp_Object table = b->syntax_props_;
+  ptrdiff_t seg = snap_prop_table_lookup (table, pos);
+  if (seg < 0)
+    return Qnil;
+  Lisp_Object syntax = AREF (table, 3 * seg + 1);
+  Lisp_Object multiline = AREF (table, 3 * seg + 2);
+  Lisp_Object plist = Qnil;
+  if (!NILP (multiline))
+    plist = list2 (Qsyntax_multiline, multiline);
+  if (!NILP (syntax))
+    plist = Fcons (Qsyntax_table, Fcons (syntax, plist));
+  return plist;
+}
+
+/* Return POSITION as a valid buffer position in B, or signal.  */
+
+static ptrdiff_t
+snap_prop_check_position (struct buffer *b, Lisp_Object position)
+{
+  EMACS_INT pos = fix_position (position);
+  if (! (BUF_BEGV (b) <= pos && pos <= BUF_ZV (b)))
+    args_out_of_range (position, position);
+  return pos;
+}
+
+/* Return START and END as an ordered valid range in B, or signal.
+   Return false for an empty range: `validate_interval_range' reports
+   "no interval" for those before checking bounds, and both range
+   queries return nil for them.  */
+
+static bool
+snap_prop_check_range (struct buffer *b, Lisp_Object start, Lisp_Object end,
+		       ptrdiff_t *s, ptrdiff_t *e)
+{
+  EMACS_INT a = fix_position (start), z = fix_position (end);
+  if (a > z)
+    {
+      EMACS_INT tmp = a;
+      a = z;
+      z = tmp;
+    }
+  if (a == z)
+    {
+      *s = *e = a;
+      return false;
+    }
+  if (! (BUF_BEGV (b) <= a && z <= BUF_ZV (b)))
+    args_out_of_range (start, end);
+  *s = a;
+  *e = z;
+  return true;
+}
+
+/* `next-single-property-change' for the table's SLOT.  */
+
+static Lisp_Object
+snap_prop_next_single (struct buffer *b, Lisp_Object position, int slot,
+		       Lisp_Object limit)
+{
+  Lisp_Object table = b->syntax_props_;
+  ptrdiff_t nseg = ASIZE (table) / 3;
+  ptrdiff_t pos = snap_prop_check_position (b, position);
+  ptrdiff_t stop = NILP (limit) ? BUF_ZV (b) : XFIXNUM (limit);
+  ptrdiff_t seg = snap_prop_table_lookup (table, pos);
+  Lisp_Object value = seg < 0 ? Qnil : AREF (table, 3 * seg + 1 + slot);
+
+  for (ptrdiff_t j = seg + 1; j < nseg; j++)
+    if (!EQ (AREF (table, 3 * j + 1 + slot), value))
+      {
+	ptrdiff_t change = XFIXNUM (AREF (table, 3 * j));
+	if (change >= stop)
+	  break;
+	return make_fixnum (change);
+      }
+  return limit;
+}
+
+/* `previous-single-property-change' for the table's SLOT.  */
+
+static Lisp_Object
+snap_prop_previous_single (struct buffer *b, Lisp_Object position, int slot,
+			   Lisp_Object limit)
+{
+  Lisp_Object table = b->syntax_props_;
+  ptrdiff_t pos = snap_prop_check_position (b, position);
+  ptrdiff_t beg = BUF_BEGV (b);
+  if (pos <= beg)
+    return limit;
+
+  ptrdiff_t seg = snap_prop_table_lookup (table, pos - 1);
+  if (seg < 0)
+    return limit;
+  Lisp_Object value = AREF (table, 3 * seg + 1 + slot);
+  ptrdiff_t run = seg;
+  while (run > 0
+	 && EQ (AREF (table, 3 * (run - 1) + 1 + slot), value))
+    run--;
+  if (run == 0 && NILP (value))
+    return limit;
+
+  ptrdiff_t change = XFIXNUM (AREF (table, 3 * run));
+  ptrdiff_t stop = NILP (limit) ? beg : XFIXNUM (limit);
+  if (change <= stop)
+    return limit;
+  return make_fixnum (change);
+}
+
+/* `next-property-change' for a buffer whose properties are in a table.  */
+
+static Lisp_Object
+snap_prop_next_any (struct buffer *b, Lisp_Object position, Lisp_Object limit)
+{
+  Lisp_Object table = b->syntax_props_;
+  ptrdiff_t nseg = ASIZE (table) / 3;
+  ptrdiff_t pos = snap_prop_check_position (b, position);
+  ptrdiff_t seg = snap_prop_table_lookup (table, pos);
+
+  /* LIMIT t means "the start of the next interval", no value checks.  */
+  if (EQ (limit, Qt))
+    return make_fixnum (seg + 1 < nseg
+			? XFIXNUM (AREF (table, 3 * (seg + 1)))
+			: BUF_ZV (b));
+
+  ptrdiff_t stop = NILP (limit) ? BUF_ZV (b) : XFIXNUM (limit);
+  Lisp_Object syntax = seg < 0 ? Qnil : AREF (table, 3 * seg + 1);
+  Lisp_Object multiline = seg < 0 ? Qnil : AREF (table, 3 * seg + 2);
+  for (ptrdiff_t j = seg + 1; j < nseg; j++)
+    if (!EQ (AREF (table, 3 * j + 1), syntax)
+	|| !EQ (AREF (table, 3 * j + 2), multiline))
+      {
+	ptrdiff_t change = XFIXNUM (AREF (table, 3 * j));
+	if (change >= stop)
+	  break;
+	return make_fixnum (change);
+      }
+  return limit;
+}
+
+/* `previous-property-change' for a buffer whose properties are in a
+   table.  */
+
+static Lisp_Object
+snap_prop_previous_any (struct buffer *b, Lisp_Object position,
+			Lisp_Object limit)
+{
+  Lisp_Object table = b->syntax_props_;
+  ptrdiff_t pos = snap_prop_check_position (b, position);
+  ptrdiff_t beg = BUF_BEGV (b);
+  if (pos <= beg)
+    return limit;
+
+  ptrdiff_t seg = snap_prop_table_lookup (table, pos - 1);
+  if (seg < 0)
+    return limit;
+  Lisp_Object syntax = AREF (table, 3 * seg + 1);
+  Lisp_Object multiline = AREF (table, 3 * seg + 2);
+  ptrdiff_t run = seg;
+  while (run > 0
+	 && EQ (AREF (table, 3 * (run - 1) + 1), syntax)
+	 && EQ (AREF (table, 3 * (run - 1) + 2), multiline))
+    run--;
+  if (run == 0 && NILP (syntax) && NILP (multiline))
+    return limit;
+
+  ptrdiff_t change = XFIXNUM (AREF (table, 3 * run));
+  ptrdiff_t stop = NILP (limit) ? beg : XFIXNUM (limit);
+  if (change <= stop)
+    return limit;
+  return make_fixnum (change);
+}
+
+/* `text-property-any' for the table's SLOT.  */
+
+static Lisp_Object
+snap_prop_text_property_any (struct buffer *b, ptrdiff_t s, ptrdiff_t e,
+			     int slot, Lisp_Object value)
+{
+  Lisp_Object table = b->syntax_props_;
+  ptrdiff_t nseg = ASIZE (table) / 3;
+  if (s == e)
+    return Qnil;
+
+  ptrdiff_t seg = snap_prop_table_lookup (table, s);
+  Lisp_Object at = seg < 0 ? Qnil : AREF (table, 3 * seg + 1 + slot);
+  if (EQ (at, value))
+    return make_fixnum (s);
+  for (ptrdiff_t j = seg + 1; j < nseg; j++)
+    {
+      ptrdiff_t pos = XFIXNUM (AREF (table, 3 * j));
+      if (pos >= e)
+	break;
+      if (EQ (AREF (table, 3 * j + 1 + slot), value))
+	return make_fixnum (pos);
+    }
+  return Qnil;
+}
+
+/* `text-property-not-all' for the table's SLOT.  */
+
+static Lisp_Object
+snap_prop_text_property_not_all (struct buffer *b, ptrdiff_t s, ptrdiff_t e,
+				 int slot, Lisp_Object value)
+{
+  Lisp_Object table = b->syntax_props_;
+  ptrdiff_t nseg = ASIZE (table) / 3;
+  if (s == e)
+    return Qnil;
+
+  ptrdiff_t seg = snap_prop_table_lookup (table, s);
+  Lisp_Object at = seg < 0 ? Qnil : AREF (table, 3 * seg + 1 + slot);
+  if (!EQ (at, value))
+    return make_fixnum (s);
+  for (ptrdiff_t j = seg + 1; j < nseg; j++)
+    {
+      ptrdiff_t pos = XFIXNUM (AREF (table, 3 * j));
+      if (pos >= e)
+	break;
+      if (!EQ (AREF (table, 3 * j + 1 + slot), value))
+	return make_fixnum (pos);
+    }
+  return Qnil;
+}
+
 DEFUN ("text-properties-at", Ftext_properties_at,
        Stext_properties_at, 1, 2, 0,
        doc: /* Return the list of properties of the character at POSITION in OBJECT.
@@ -578,6 +858,30 @@ form, use the `describe-text-properties' command.  */)
 
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
+
+  /* Worker-VM: read carried syntax properties from the parser-side
+     table when there is one.  */
+  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+    {
+      struct buffer *b = XBUFFER (object);
+      ptrdiff_t pos = snap_prop_check_position (b, position);
+      /* No character follows POSITION.  */
+      if (pos == BUF_Z (b))
+	return Qnil;
+      Lisp_Object plist = snap_prop_table_plist (b, pos);
+      /* The two representations are exclusive, but keep any interval
+	 plist should that ever change.  */
+      INTERVAL root = buffer_intervals (b);
+      if (root)
+	{
+	  INTERVAL at = find_interval (root, pos);
+	  if (at && !NILP (at->plist))
+	    plist = NILP (plist)
+	      ? at->plist
+	      : CALLN (Fappend, plist, at->plist);
+	}
+      return plist;
+    }
 
   i = validate_interval_range (object, &position, &position, soft);
   if (!i)
@@ -975,6 +1279,9 @@ past position LIMIT; return LIMIT if nothing is found before LIMIT.  */)
   if (!NILP (limit) && !EQ (limit, Qt))
     CHECK_FIXNUM_COERCE_MARKER (limit);
 
+  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+    return snap_prop_next_any (XBUFFER (object), position, limit);
+
   i = validate_interval_range (object, &position, &position, soft);
 
   /* If LIMIT is t, return start of next interval--don't
@@ -1042,6 +1349,14 @@ past position LIMIT; return LIMIT if nothing is found before LIMIT.  */)
   if (!NILP (limit))
     CHECK_FIXNUM_COERCE_MARKER (limit);
 
+  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+    {
+      int slot = snap_prop_slot (prop);
+      if (slot >= 0)
+	return snap_prop_next_single (XBUFFER (object), position, slot,
+				      limit);
+    }
+
   i = validate_interval_range (object, &position, &position, soft);
   if (!i)
     return limit;
@@ -1088,6 +1403,9 @@ back past position LIMIT; return LIMIT if nothing is found until LIMIT.  */)
 
   if (!NILP (limit))
     CHECK_FIXNUM_COERCE_MARKER (limit);
+
+  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+    return snap_prop_previous_any (XBUFFER (object), position, limit);
 
   i = validate_interval_range (object, &position, &position, soft);
   if (!i)
@@ -1138,6 +1456,14 @@ back past position LIMIT; return LIMIT if nothing is found until LIMIT.  */)
 
   if (!NILP (limit))
     CHECK_FIXNUM_COERCE_MARKER (limit);
+
+  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+    {
+      int slot = snap_prop_slot (prop);
+      if (slot >= 0)
+	return snap_prop_previous_single (XBUFFER (object), position, slot,
+					  limit);
+    }
 
   i = validate_interval_range (object, &position, &position, soft);
 
@@ -1432,16 +1758,6 @@ snap_prop_entry_cmp (const void *pa, const void *pb)
   if (a->start != b->start)
     return a->start < b->start ? -1 : 1;
   return a->slot - b->slot;
-}
-
-static int
-snap_prop_slot (Lisp_Object prop)
-{
-  if (EQ (prop, Qsyntax_table))
-    return 0;
-  if (EQ (prop, Qsyntax_multiline))
-    return 1;
-  return -1;
 }
 
 /* True if B's interval tree is a single default interval spanning the
@@ -2264,6 +2580,18 @@ markers).  If OBJECT is a string, START and END are 0-based indices into it.  */
 
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
+  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+    {
+      int slot = snap_prop_slot (property);
+      if (slot >= 0)
+	{
+	  struct buffer *b = XBUFFER (object);
+	  ptrdiff_t s, e;
+	  if (!snap_prop_check_range (b, start, end, &s, &e))
+	    return Qnil;
+	  return snap_prop_text_property_any (b, s, e, slot, value);
+	}
+    }
   i = validate_interval_range (object, &start, &end, soft);
   if (!i)
     return (!NILP (value) || EQ (start, end) ? Qnil : start);
@@ -2300,6 +2628,18 @@ markers).  If OBJECT is a string, START and END are 0-based indices into it.  */
 
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
+  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+    {
+      int slot = snap_prop_slot (property);
+      if (slot >= 0)
+	{
+	  struct buffer *b = XBUFFER (object);
+	  ptrdiff_t s, e;
+	  if (!snap_prop_check_range (b, start, end, &s, &e))
+	    return Qnil;
+	  return snap_prop_text_property_not_all (b, s, e, slot, value);
+	}
+    }
   i = validate_interval_range (object, &start, &end, soft);
   if (!i)
     return (NILP (value) || EQ (start, end)) ? Qnil : start;

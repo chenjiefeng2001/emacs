@@ -337,22 +337,12 @@ update_syntax_table_from_props (ptrdiff_t charpos, Lisp_Object object)
   if (!VECTORP (table))
     return false;
   ptrdiff_t nseg = ASIZE (table) / 3;
-  if (nseg == 0)
-    return false;
 
-  if (charpos < XFIXNUM (AREF (table, 0)))
+  /* Find the segment that applies at CHARPOS.  A position before the
+     first segment has no carried properties.  */
+  ptrdiff_t lo = snap_prop_table_lookup (table, charpos);
+  if (lo < 0)
     return false;
-
-  /* Find the last segment whose start is <= CHARPOS.  */
-  ptrdiff_t lo = 0, hi = nseg;
-  while (hi - lo > 1)
-    {
-      ptrdiff_t mid = lo + (hi - lo) / 2;
-      if (XFIXNUM (AREF (table, 3 * mid)) <= charpos)
-	lo = mid;
-      else
-	hi = mid;
-    }
 
   ptrdiff_t start = XFIXNUM (AREF (table, 3 * lo));
   ptrdiff_t end = (lo + 1 < nseg

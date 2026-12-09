@@ -535,10 +535,13 @@ The buffer is then marked as fully syntax-propertized:
 `syntax-ppss' calls only scan and allocate no propertization state.
 When the target buffer had no text properties, the values are kept in a
 compact parser-side table instead of being written into the interval
-tree: the parser sees them, but `get-text-property' does not, and the
-table is discarded on the first text change.  Treat the buffer as an
-immutable copy afterwards: editing it would leave the applied properties
-stale and the disabled propertize function would not repair them.
+tree.  The parser and the text-property read functions
+\(`get-text-property', `next-single-property-change', ...) see the same
+values either way, but `buffer-substring' and text insertion do not
+copy them, and both a text change and any text-property change discard
+the table.  Treat the buffer as an immutable copy afterwards: editing
+it would leave the applied properties stale and the disabled propertize
+function would not repair them.
 
 The whole batch is applied by one C call, which runs the buffer's
 modification hooks once rather than once per property range.  When

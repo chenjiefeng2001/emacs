@@ -1460,7 +1460,16 @@ there is the Lisp-side property apply, not the snapshot or the parser.
 Raw logs: `bench/results/wvm_snapshot_accept_r{1,2,3}_*.log`,
 `bench/results/wvm_syntax_query_final_r{1,2,3}_*.log`.
 
-### 13. C-level bulk syntax-property transfer (2026-12-10)
+### 13. C-level bulk syntax-property transfer (now the fallback path)
+
+**Status.**  This is the reference implementation and the fallback.
+`buffer-snapshot--apply-syntax-properties` still runs it range by range
+when the target buffer is not pristine (it already carries properties,
+is an indirect buffer, or the carried entries overlap the same property
+twice), and when the caller passes NO-FAST.  The production path for a
+pristine consumer buffer is the parser-side table of section 15.  The
+numbers below are kept because they are the baseline the later sections
+were measured against, and because the fallback still costs this much.
 
 Section 11.6 left the carry path's controllable residual in the
 Lisp-side property apply: capture walked the buffer with
@@ -1503,7 +1512,12 @@ lines, 100000 properties):
 | phase | new ms | old ms | ratio |
 |-------|--------|--------|-------|
 | capture | 6.1-7.1 | 184-238 | 27-35x |
-| apply | 93-110 | 163-193 | 1.55-1.87x |
+| apply (fallback) | 93-110 | 163-193 | 1.55-1.87x |
+
+The `apply` row is the fallback path as it stood when this increment
+landed; the public apply now installs the table instead (section 15).
+The bench's tags are `capture`, `apply` (public apply against the old
+Lisp loop) and `table` (table install against the NO-FAST range apply).
 
 The ratio is the robust result: both paths run on the same buffer and
 session, so the 1.5-2x host drift recorded in section 11.6 cancels.  A
@@ -1526,15 +1540,22 @@ regression from this change.
 Raw logs: `bench/results/wvm_bulk_transfer.log`,
 `bench/results/carry_props_heavy_carry_r{1,2}_*.log`.
 
-### 14. Direct interval-tree build for the batch apply (2026-12-10)
+### 14. Direct interval-tree build (superseded by section 15)
+
+**Status.**  The direct interval-tree build this section measures no
+longer exists.  Section 15 reuses its sorted-entry sweep
+(`snap_prop_build_segments`) but stores the segments in a flat vector
+instead of an interval tree.  The NO-FAST fallback is now the section 13
+range-by-range loop, which builds intervals through
+`add_text_properties_1`, not this direct build.  The numbers are kept
+because they are what motivated dropping the interval representation.
 
 Section 13 left apply at ~1.6 us per property because each entry still
 went through `add_text_properties_1': a `find_interval' walk plus two
-rebalancing interval splits.  This increment removes that work when the
-target buffer has no properties at all, which is exactly the snapshot
-consumer's case (it inserts the snapshot text into a fresh buffer).
-
-`buffer-snapshot--apply-syntax-properties` now:
+rebalancing interval splits.  This increment removed that work when the
+target buffer had no properties at all, which is exactly the snapshot
+consumer's case (it inserts the snapshot text into a fresh buffer).  As
+implemented at the time, `buffer-snapshot--apply-syntax-properties`:
 
 1. sorts the entries (start, then property) and sweeps them into
    segments: for each elementary range, the active entry of each syntax
@@ -1552,32 +1573,33 @@ only so the bench can compare the two.
 
 **GC safety.**  The temporary arrays (`struct snap_prop_entry`,
 `struct snap_prop_segment`) hold only integers: entry indices and
-positions.  Lisp values are re-read from the input vector when the
-plists are built, after the tree is reachable from the buffer.  The
-conservative stack scan keeps the partially built tree and the plist
-conses alive while they are only in C locals.
+positions.  Lisp values are re-read from the input vector while the
+result is built, so collecting during a yield is safe; the conservative
+stack scan keeps the partially built result and the value objects it
+refers to alive while they are only in C locals.
 
 **Semantics.**  Neither path writes undo records: the batch is meant for
 private snapshot buffers, and new buffers start with `buffer-undo-list'
-bound to t anyway.  A probe (`bench/worker_vm/bt_undo_probe.el') timed
-the section 13 apply with undo recording forced on and off and found no
-consistent difference, so undo was never the cost.  Yielding now also happens while the tree is being
-built and filled; the target buffer must stay private to the worker,
-the same assumption the section 13 apply already made.  Before taking
-the fast path the code rechecks that the buffer is still property-free
-and that `BUF_BEG'/`BUF_Z' are unchanged, so a `before-change-function'
-that edits the buffer gets the fallback path.
+bound to t anyway.  A probe (`bench/worker_vm/bulk_transfer_undo_probe.el')
+timed the section 13 apply with undo recording forced on and off and
+found no consistent difference, so undo was never the cost.  Yielding
+also happens while the result is built; the target buffer must stay
+private to the worker, the same assumption the section 13 apply already
+made.  Before taking the fast path the code rechecks that the buffer is
+still property-free and that `BUF_BEG'/`BUF_Z' are unchanged, so a
+`before-change-function' that edits the buffer gets the fallback path.
 
-**Correctness.**  ERT 8/8, including two new tests: applying to a buffer
-that already has a `face' property (fallback) keeps the face, and the
-directly built tree survives insertions and deletions before the
-properties (interval positions and cached lengths shift correctly).
-`carry_props_check.el` still reports 0 property and 0 `syntax-ppss'
+**Correctness (at the time).**  ERT 8/8, including two new tests:
+applying to a buffer that already has a `face' property (fallback) keeps
+the face, and the directly built tree survives insertions and deletions
+before the properties.  The direct-tree test was replaced when section
+15 removed the tree; the current suite is described in section 16.
+`carry_props_check.el` still reported 0 property and 0 `syntax-ppss'
 mismatches on plain and construct-heavy text; textprop 3/3, buffer 423
 pass + 1 skipped, editfns 33/33, threads 52/52.
 
-**Same-session A/B.**  `bulk_transfer_bench.el` now also compares the
-direct build against the range-by-range C apply on two identical
+**Same-session A/B (at the time).**  `bulk_transfer_bench.el` compared
+the direct build against the range-by-range C apply on two identical
 zero-property buffers.  Heavy text, 100000 properties, 9 rounds:
 direct 113-272 ms, range-by-range 158-272 ms, per-round ratio
 0.85-1.69, median 1.24x.  Two rounds came out below 1.0; the algorithms
@@ -1592,7 +1614,8 @@ dominates; that allocation cannot be removed while the result has to be
 an interval tree.  So tree navigation is no longer the bottleneck, and
 further speedup needs a different representation for syntax properties
 in the worker (for example a sorted side table consulted by the parser),
-which is an architecture decision, not another tree-op tweak.
+which is an architecture decision, not another tree-op tweak.  Section
+15 takes that decision.
 
 **Consumer sweep.**  The heavy pty sweep was run again under a loaded
 host: carry apply 381-505 ms, `noprop' parse floor 873-1006 ms, `base'
@@ -1631,19 +1654,22 @@ walk does.  Buffers without a table -- the main VM, ordinary buffers,
 strings -- keep the existing interval walk, so general Emacs semantics
 are unchanged.
 
-**Compatibility and lifetime.**  On a fast-path buffer,
-`get-text-property` no longer reports `syntax-table` or
-`syntax-multiline`; only the parser sees them.  That is acceptable
-because the consumer buffer is a private parse copy, which the interface
-already required.  Any text change clears the table
-(`buffer_rope_before_change`), after which the parser falls back to the
-interval tree and the buffer's own syntax table.  No undo records are
-written.  `set-buffer-multibyte` drops the table as well, because the
-conversion changes character positions, while `buffer-swap-text` moves
-it with the text it describes.  A buffer that already carries
-properties, an indirect buffer, or overlapping entries for the same
-property still uses the section 13 range-by-range path, which installs
-real intervals and clears the table.
+**Compatibility and lifetime.**  The read API answers from the table:
+`text-properties-at`, `get-text-property`, `get-char-property`, the
+next/previous property scanners and `text-property-any`/
+`text-property-not-all` see the carried values, so Lisp agrees with the
+parser (section 16).  What still differs is text copying: the table is
+not an interval tree, so `buffer-substring` and text insertion do not
+carry its values.  That is acceptable because the consumer buffer is a
+private parse copy, which the interface already required.  Any text
+change clears the table (`buffer_rope_before_change`), after which the
+parser falls back to the interval tree and the buffer's own syntax
+table.  No undo records are written.  `set-buffer-multibyte` drops the
+table as well, because the conversion changes character positions, while
+`buffer-swap-text` moves it with the text it describes.  A buffer that
+already carries properties, an indirect buffer, or overlapping entries
+for the same property still uses the section 13 range-by-range path,
+which installs real intervals and clears the table.
 
 **GC.**  The new slot is a Lisp_Object before the last Lisp slot of
 `struct buffer`, so the existing pseudovector scan, dump and marking see
@@ -1651,17 +1677,19 @@ it without extra code.  The temporary entry and segment arrays hold only
 integers; Lisp values are re-read from the input vector while the table
 is built, so collecting during a yield is safe.
 
-**Correctness.**  ERT 10/10, including that the installed table exports
+**Correctness (at the time; 13/13 after section 16).**  ERT 10/10,
+including that the installed table exports
 the same signature as the interval representation it was captured from,
 that a pre-existing `face` forces the interval fallback, that a text
 edit drops the table, that `buffer-swap-text` moves it with the text,
 and that a carried cons value works even when a
 previous scan in another buffer cached the same value.  The last one
 guards the `gl_state.old_prop` reuse noted below.
-`carry_props_check.el` now compares captured property signatures (the
-old `get-text-property` comparison was exactly the representation that
-changed) plus `syntax-ppss`, after forcing a collection: plain and
-heavy text PASS with 0 mismatches.  textprop 3/3, buffer 423 pass + 1
+`carry_props_check.el` at the time compared captured property signatures
+(the `get-text-property` comparison was exactly the representation that
+was changing) plus `syntax-ppss`, after forcing a collection: plain and
+heavy text PASSed with 0 mismatches.  Section 16 adds the
+`get-text-property` comparison back.  textprop 3/3, buffer 423 pass + 1
 skipped, editfns 33/33, threads 52/52.
 
 **A `gl_state` subtlety.**  The interval walk resets `gl_state.old_prop`
@@ -1688,3 +1716,93 @@ section 11.6 baseline is unchanged and unrelated (`base' 4.6-4.9 s,
 
 Raw logs: `bench/results/wvm_side_table_final_9.log`,
 `bench/results/carry_props_heavy_*_22912_*.log`.
+
+### 16. Read API over the parser-side table (2026-12-10)
+
+Section 15 left one observable difference: on a table buffer,
+`get-text-property` returned nil for `syntax-table` and
+`syntax-multiline` while the parser saw the values.  The consumer
+contract (a private parse copy) meant nothing in the pipeline depended
+on that read, but "the parser sees X and Lisp sees nil" is a trap for
+any later caller (worker font-lock, debugging, a future reader of a
+carried snapshot), and it was the only remaining semantic gap between
+the two representations.  This increment closes it.
+
+**Read path.**  `Ftext_properties_at` consults `syntax_props_` before
+the interval range check, which returns NULL for a tree-less buffer: a
+binary search finds the covering segment and returns
+`(syntax-table . V syntax-multiline . M)` for the non-nil values.
+`get-text-property` is `textget` on that list, and `get-char-property`/
+`get-char-property-and-overlay` fall through to it after the overlays,
+so all of them agree with the interval tree.  `next-property-change`,
+`next-single-property-change`, `previous-property-change` and
+`previous-single-property-change` get table implementations with the
+same boundary rules (a result strictly beyond POSITION, `LIMIT`,
+`LIMIT t` only for `next-property-change`, narrowing clamping, `eq`
+value comparison), and `text-property-any`/`text-property-not-all` scan
+the segment array directly; an empty range returns nil before any bounds
+check, as `validate_interval_range` does by reporting no interval.
+Properties other than the two the table holds still come from the
+interval tree; the two representations remain mutually exclusive.
+
+**Invalidation.**  The table only describes the text it was applied to,
+so `modify_text_properties` now clears `syntax_props_` before any
+property edit, in addition to the existing text-change clear
+(`buffer_rope_before_change`), the `set-buffer-multibyte` clear and the
+`buffer-swap-text` exchange.  After a property edit the interval tree is
+authoritative and the carried values are gone, which is the documented
+contract: apply, then read or parse, do not edit.
+
+**What still differs.**  Text copying does not carry the table values.
+`buffer-substring` now takes its `copy_intervals_to_string` branch
+because `next-property-change` reports a change inside the range, but
+the buffer has no real intervals to copy, so the result string gets no
+interval tree or a single default (nil-plist) one and no values.
+`insert-and-inherit` cannot inherit them either, and a text change
+clears the table anyway.  This is inherent to not having intervals and
+is now stated in the Lisp docstring.
+
+**Correctness.**  The new ERT test
+`buffer-snapshot-apply-syntax-properties-read-api-matches-intervals`
+applies the same carrier to two buffers, one through the table and one
+through NO-FAST intervals, and compares at every position:
+`get-text-property`, `get-char-property`, `text-properties-at` (as an
+order-independent key/value signature), `next-`/`previous-property-change`
+and both single-property variants with `nil`, an interior limit and the
+buffer end, plus `next-property-change ... LIMIT t`, plus
+`text-property-any`/`text-property-not-all` for four values over five
+non-empty ranges, plus three empty ranges (one outside the buffer).  All
+agree; the test also asserts that `buffer-substring` does not carry the
+values.  syntax 13/13, textprop 3/3, buffer 423 pass + 1 skipped,
+editfns 33/33, threads 52/52.
+`carry_props_check.el` now also compares `get-text-property` position by
+position and still PASSes on plain and heavy text with 0 mismatches.
+
+**Read cost (same session, 100000 properties, 4606680 chars).**
+`bench/worker_vm/side_table_read_bench.el` builds both representations
+from one carrier and sweeps the whole buffer per round:
+
+| read | table ms | tree ms | ratio (tree/table) |
+|------|----------|---------|--------------------|
+| get, both properties, every position | 2771-2885 | 2516-2659 | 0.87-0.96 |
+| next-single run walk | 143-159 | 144-151 | 0.93-1.01 |
+| previous-single run walk | 146-165 | 146-183 | 0.90-1.16 |
+| text-property-any, absent value | 0.39-0.54 | 2.28-2.77 | 4.5-6.7 |
+
+Three runs of the same bench at host speeds ~1.2x apart put the `get`
+ratio at 0.84-0.96 and `any` at 4.4-7.2x; the ratios are the robust
+result, the absolute times drift with the host as section 11.6 warns.
+
+A single-property read from the table is 4-16% slower: the binary search
+over the segment array replaces the interval walk, and each call builds
+a fresh plist (one or two conses) from the segment's values, where the
+interval representation returns the plist it already stores.
+Run-at-a-time scans are within noise.  Whole-range queries are 4-7x
+faster because they walk a flat array.  The parser does not use this API (it
+reads the table directly, section 15), so the cost only reaches Lisp
+that reads carried syntax properties and does not touch the consumer's
+hot path.  Caching one plist per segment would remove the allocation and
+give back exactly the memory the table was introduced to save, so the
+4-16% is accepted and recorded rather than optimised away.
+
+Raw log: `bench/results/wvm_side_table_read.log`.

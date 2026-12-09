@@ -8,7 +8,8 @@
 ;; to a fresh buffer holding the same text, and then requires that
 ;;
 ;;   1. every position has the same `syntax-table' and `syntax-multiline'
-;;      properties, and
+;;      properties, both through direct capture and through
+;;      `get-text-property', and
 ;;   2. `syntax-ppss' agrees at every sampled position.
 ;;
 ;; Two texts are checked: the synthetic 100k-line consumer text (which
@@ -63,6 +64,24 @@ Works for interval-based buffers and for parser-side tables."
     (unless (equal sa sb)
       (list sa sb))))
 
+(defun cpc-find-read-mismatch (a b)
+  "Return the first position where the text-property reads of A and B differ.
+Checks `get-text-property', which must answer from the parser-side
+table just as it does from the interval tree."
+  (with-current-buffer a
+    (save-restriction
+      (widen)
+      (let ((pos (point-min)) (mismatch nil))
+        (while (and (<= pos (point-max)) (not mismatch))
+          (dolist (prop '(syntax-table syntax-multiline))
+            (let ((va (get-text-property pos prop))
+                  (vb (with-current-buffer b
+                        (get-text-property pos prop))))
+              (unless (equal va vb)
+                (setq mismatch (list pos prop va vb)))))
+          (setq pos (1+ pos)))
+        mismatch))))
+
 (defun cpc-ppss-signature (pos)
   "Semantic fields of `syntax-ppss' at POS: depth, string, comment, start."
   (let ((s (syntax-ppss pos)))
@@ -109,13 +128,14 @@ Works for interval-based buffers and for parser-side tables."
                   ;; must remain reachable across a collection.
                   (when (fboundp 'igc--collect) (igc--collect)))
                 (let ((pm (cpc-find-prop-mismatch main work))
+                      (rm (cpc-find-read-mismatch main work))
                       (pp (cpc-find-ppss-mismatch main work 37)))
-                  (cpc-emit "%s: chars=%d props=%d carried=%s prop_mismatch=%S ppss_n=%d ppss_mismatch=%S"
+                  (cpc-emit "%s: chars=%d props=%d carried=%s prop_mismatch=%S read_mismatch=%S ppss_n=%d ppss_mismatch=%S"
                             name chars
                             (length (plist-get carrier :properties))
                             (if carrier "yes" "no")
-                            pm (car pp) (cdr pp))
-                  (unless (and carrier (null pm) (null (cdr pp))
+                            pm rm (car pp) (cdr pp))
+                  (unless (and carrier (null pm) (null rm) (null (cdr pp))
                                (or (not expect-props)
                                    (> (length (plist-get carrier :properties))
                                       0)))

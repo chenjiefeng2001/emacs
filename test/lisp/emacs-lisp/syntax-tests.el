@@ -144,6 +144,14 @@ can compare the two representations."
                            (syntax-tests--prop-signature reference)))
             (let ((pos 1))
               (while (<= pos (point-max))
+                ;; The parser-side table must answer the same reads as
+                ;; the interval tree it was captured from.
+                (should (equal (get-text-property pos 'syntax-table)
+                               (with-current-buffer reference
+                                 (get-text-property pos 'syntax-table))))
+                (should (equal (get-text-property pos 'syntax-multiline)
+                               (with-current-buffer reference
+                                 (get-text-property pos 'syntax-multiline))))
                 (should (equal (syntax-tests--ppss-signature pos)
                                (with-current-buffer reference
                                  (syntax-tests--ppss-signature pos))))
@@ -211,6 +219,198 @@ cached old value across buffers."
         (should (equal (get-text-property 3 'syntax-table) '(1)))
         (should-not (get-text-property 5 'syntax-table))))))
 
+(ert-deftest buffer-snapshot-apply-syntax-properties-read-api ()
+  "Text-property reads see values carried in the parser-side table."
+  (with-temp-buffer
+    (insert "0123456789abcdefghij")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 3 5 'syntax-table '(1))
+    (put-text-property 8 12 'syntax-table '(6))
+    ;; Overlap both table runs, to exercise segments that carry two
+    ;; properties at once.
+    (put-text-property 4 9 'syntax-multiline t)
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      (with-temp-buffer
+        (insert "0123456789abcdefghij")
+        (buffer-snapshot-apply-syntax-properties carrier)
+        (should (> (length (buffer-snapshot--syntax-properties)) 0))
+        ;; get-text-property, get-char-property, text-properties-at.
+        (should (equal (get-text-property 3 'syntax-table) '(1)))
+        (should-not (get-text-property 3 'syntax-multiline))
+        (should (eq (get-text-property 4 'syntax-multiline) t))
+        (should (eq (get-text-property 5 'syntax-multiline) t))
+        (should (equal (get-text-property 8 'syntax-table) '(6)))
+        (should-not (get-text-property 11 'syntax-multiline))
+        (should-not (get-text-property 1 'syntax-table))
+        (should-not (get-text-property (point-max) 'syntax-table))
+        (let ((plist (text-properties-at 4)))
+          (should (equal (plist-get plist 'syntax-table) '(1)))
+          (should (eq (plist-get plist 'syntax-multiline) t)))
+        (should-not (text-properties-at 2))
+        (should (equal (get-char-property 3 'syntax-table) '(1)))
+        ;; Forward and backward scanners.
+        (should (= (next-single-property-change 1 'syntax-table) 3))
+        (should (= (next-single-property-change 3 'syntax-table) 5))
+        (should (= (next-single-property-change 5 'syntax-table) 8))
+        (should (= (next-single-property-change 8 'syntax-table) 12))
+        (should-not (next-single-property-change 12 'syntax-table))
+        (should (= (previous-single-property-change 8 'syntax-table) 5))
+        (should (= (previous-single-property-change 5 'syntax-table) 3))
+        (should-not (previous-single-property-change 3 'syntax-table))
+        (should (= (next-property-change 1) 3))
+        (should (= (next-property-change 3) 4))
+        (should (= (next-property-change 4) 5))
+        (should (= (next-property-change 5) 8))
+        (should (= (next-property-change 8) 9))
+        (should (= (next-property-change 9) 12))
+        (should-not (next-property-change 12))
+        (should (= (previous-property-change 13) 12))
+        (should (= (previous-property-change 12) 9))
+        (should (= (previous-property-change 9) 8))
+        (should (= (previous-property-change 8) 5))
+        (should-not (previous-property-change 3))
+        ;; Range queries.  Values are compared with `eq', so use the
+        ;; objects the buffer actually holds.
+        (let ((v1 (get-text-property 3 'syntax-table))
+              (v6 (get-text-property 8 'syntax-table)))
+          (should (equal v1 '(1)))
+          (should (equal v6 '(6)))
+          (should (= (text-property-any 1 21 'syntax-table v6) 8))
+          (should (= (text-property-any 1 21 'syntax-table nil) 1))
+          (should (= (text-property-any 4 6 'syntax-table v1) 4))
+          (should-not (text-property-any 3 5 'syntax-table v6))
+          (should-not (text-property-not-all 3 5 'syntax-table v1))
+          (should (= (text-property-not-all 3 6 'syntax-table v1) 5))
+          (should (= (text-property-not-all 1 21 'syntax-table v1) 1)))))))
+
+(defun syntax-tests--plist-signature (plist)
+  "PLIST as an order-independent list of (KEY . VALUE) pairs."
+  (let (out)
+    (while plist
+      (push (cons (car plist) (cadr plist)) out)
+      (setq plist (cddr plist)))
+    (sort out (lambda (a b)
+                (string< (symbol-name (car a)) (symbol-name (car b)))))))
+
+(ert-deftest buffer-snapshot-apply-syntax-properties-read-api-matches-intervals ()
+  "Every text-property read agrees between the table and the intervals."
+  (with-temp-buffer
+    (insert "0123456789abcdefghij")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 3 5 'syntax-table '(1))
+    (put-text-property 8 12 'syntax-table '(6))
+    (put-text-property 4 9 'syntax-multiline t)
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot)))
+          (table-buf (generate-new-buffer " *table-read*"))
+          (tree-buf (generate-new-buffer " *tree-read*")))
+      (unwind-protect
+          (progn
+            (dolist (buf (list table-buf tree-buf))
+              (with-current-buffer buf
+                (insert "0123456789abcdefghij")))
+            (with-current-buffer table-buf
+              (buffer-snapshot-apply-syntax-properties carrier)
+              (should (> (length (buffer-snapshot--syntax-properties)) 0)))
+            (with-current-buffer tree-buf
+              ;; NO-FAST writes real intervals.
+              (buffer-snapshot--apply-syntax-properties
+               (plist-get carrier :properties) 0 t))
+            (let ((end (with-current-buffer table-buf (point-max)))
+                  (v1 (with-current-buffer tree-buf
+                        (get-text-property 3 'syntax-table)))
+                  (v6 (with-current-buffer tree-buf
+                        (get-text-property 8 'syntax-table))))
+              (dotimes (i end)
+                (let ((pos (1+ i)))
+                  (dolist (prop '(syntax-table syntax-multiline))
+                    (should (equal (with-current-buffer table-buf
+                                     (get-text-property pos prop))
+                                   (with-current-buffer tree-buf
+                                     (get-text-property pos prop))))
+                    (should (equal (with-current-buffer table-buf
+                                     (get-char-property pos prop))
+                                   (with-current-buffer tree-buf
+                                     (get-char-property pos prop)))))
+                  (should (equal (with-current-buffer table-buf
+                                   (syntax-tests--plist-signature
+                                    (text-properties-at pos)))
+                                 (with-current-buffer tree-buf
+                                   (syntax-tests--plist-signature
+                                    (text-properties-at pos))))))
+                (let ((pos (1+ i)))
+                  (dolist (limit (list nil (min (1+ pos) end) end))
+                    (should (equal (with-current-buffer table-buf
+                                     (next-property-change pos nil limit))
+                                   (with-current-buffer tree-buf
+                                     (next-property-change pos nil limit))))
+                    (should (equal (with-current-buffer table-buf
+                                     (previous-property-change pos nil limit))
+                                   (with-current-buffer tree-buf
+                                     (previous-property-change pos nil limit))))
+                    (dolist (prop '(syntax-table syntax-multiline))
+                      (should (equal (with-current-buffer table-buf
+                                       (next-single-property-change
+                                        pos prop nil limit))
+                                     (with-current-buffer tree-buf
+                                       (next-single-property-change
+                                        pos prop nil limit))))
+                      (should (equal (with-current-buffer table-buf
+                                       (previous-single-property-change
+                                        pos prop nil limit))
+                                     (with-current-buffer tree-buf
+                                       (previous-single-property-change
+                                        pos prop nil limit)))))))
+                (should (equal (with-current-buffer table-buf
+                                 (next-property-change (1+ i) nil t))
+                               (with-current-buffer tree-buf
+                                 (next-property-change (1+ i) nil t))))
+                ;; Range queries.
+                (dolist (range (list (cons 1 end) (cons 3 5) (cons 4 9)
+                                     (cons 5 8) (cons 2 end)))
+                  (dolist (value (list nil t v1 v6))
+                    (dolist (prop '(syntax-table syntax-multiline))
+                      (should (equal (with-current-buffer table-buf
+                                       (text-property-any
+                                        (car range) (cdr range) prop value))
+                                     (with-current-buffer tree-buf
+                                       (text-property-any
+                                        (car range) (cdr range) prop value))))
+                      (should (equal (with-current-buffer table-buf
+                                       (text-property-not-all
+                                        (car range) (cdr range) prop value))
+                                     (with-current-buffer tree-buf
+                                       (text-property-not-all
+                                        (car range) (cdr range) prop value)))))))
+              ;; An empty range returns nil from both representations,
+              ;; even outside the buffer: the interval path reports no
+              ;; interval before it checks bounds.
+              (dolist (range (list (cons 1 1) (cons end end) (cons 100 100)))
+                (dolist (prop '(syntax-table syntax-multiline))
+                  (dolist (value (list nil t))
+                    (should (equal (with-current-buffer table-buf
+                                     (text-property-any (car range)
+                                                        (cdr range)
+                                                        prop value))
+                                   (with-current-buffer tree-buf
+                                     (text-property-any (car range)
+                                                        (cdr range)
+                                                        prop value))))
+                    (should (equal (with-current-buffer table-buf
+                                     (text-property-not-all (car range)
+                                                            (cdr range)
+                                                            prop value))
+                                   (with-current-buffer tree-buf
+                                     (text-property-not-all (car range)
+                                                            (cdr range)
+                                                            prop value)))))))
+              ;; Copying text does not carry the table values: the
+              ;; documented difference from the interval representation.
+              (with-current-buffer table-buf
+                (let ((s (buffer-substring 3 5)))
+                  (should-not (get-text-property 0 'syntax-table s))))))
+        (kill-buffer table-buf)
+        (kill-buffer tree-buf))))))
+
 (ert-deftest buffer-snapshot-apply-syntax-properties-edits-invalidate-table ()
   "A text change drops the parser-side syntax-property table."
   (with-temp-buffer
@@ -225,17 +425,33 @@ cached old value across buffers."
       (with-temp-buffer
         (insert "0123456789abcdefghij")
         (buffer-snapshot-apply-syntax-properties carrier)
-        ;; The values live in the parser-side table, not in the interval
-        ;; tree, so direct capture sees them but `get-text-property'
-        ;; does not.
-        (should (> (length (buffer-snapshot--syntax-properties)) 0))
-        (should-not (get-text-property 3 'syntax-table))
-        (should-not (get-text-property 4 'syntax-multiline))
+        (should (equal (get-text-property 3 'syntax-table) '(1)))
         ;; Any text change invalidates the table: it described positions
         ;; in the text as it was when applied.
         (goto-char (point-min))
         (insert "XX")
-        (should (= (length (buffer-snapshot--syntax-properties)) 0))))))
+        (should (= (length (buffer-snapshot--syntax-properties)) 0))
+        (should-not (get-text-property 5 'syntax-table))
+        (should-not (get-text-property 6 'syntax-multiline))
+        (should-not (text-properties-at 5))))))
+
+(ert-deftest buffer-snapshot-apply-syntax-properties-property-edit-drops-table ()
+  "Modifying text properties drops the parser-side table."
+  (with-temp-buffer
+    (insert "abcdef")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 1 3 'syntax-table '(1))
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      (with-temp-buffer
+        (insert "abcdef")
+        (buffer-snapshot-apply-syntax-properties carrier)
+        (should (equal (get-text-property 1 'syntax-table) '(1)))
+        (put-text-property 1 2 'face 'bold)
+        ;; The interval tree is authoritative now; the carried syntax
+        ;; values were not copied into it.
+        (should (= (length (buffer-snapshot--syntax-properties)) 0))
+        (should (eq (get-text-property 1 'face) 'bold))
+        (should-not (get-text-property 1 'syntax-table))))))
 
 (ert-deftest buffer-snapshot-syntax-properties-follow-swapped-text ()
   "`buffer-swap-text' moves the parser-side table with the text."
@@ -260,6 +476,7 @@ cached old value across buffers."
             (should (= (length (buffer-snapshot--syntax-properties)) 0))
             (with-current-buffer other
               (should (> (length (buffer-snapshot--syntax-properties)) 0))
+              (should (equal (get-text-property 1 'syntax-table) '(4)))
               (setq-local parse-sexp-lookup-properties t)
               (setq-local syntax-propertize-function nil)
               (setq-local syntax-propertize--done (point-max))
