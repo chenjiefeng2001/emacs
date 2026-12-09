@@ -1525,3 +1525,81 @@ regression from this change.
 
 Raw logs: `bench/results/wvm_bulk_transfer.log`,
 `bench/results/carry_props_heavy_carry_r{1,2}_*.log`.
+
+### 14. Direct interval-tree build for the batch apply (2026-12-10)
+
+Section 13 left apply at ~1.6 us per property because each entry still
+went through `add_text_properties_1': a `find_interval' walk plus two
+rebalancing interval splits.  This increment removes that work when the
+target buffer has no properties at all, which is exactly the snapshot
+consumer's case (it inserts the snapshot text into a fresh buffer).
+
+`buffer-snapshot--apply-syntax-properties` now:
+
+1. sorts the entries (start, then property) and sweeps them into
+   segments: for each elementary range, the active entry of each syntax
+   property, coalescing adjacent equal states;
+2. builds a balanced interval tree top-down from the segment midpoints;
+3. attaches the tree to the buffer;
+4. fills the interval plists in order;
+5. runs the batch `modify_text_properties'/`signal_after_change' once,
+   yielding every YIELD-EVERY nodes.
+
+A buffer that already carries properties, or entries that overlap the
+same property, fall back to the section 13 range-by-range path.  The
+third argument of the subr (`NO-FAST`) forces the fallback and exists
+only so the bench can compare the two.
+
+**GC safety.**  The temporary arrays (`struct snap_prop_entry`,
+`struct snap_prop_segment`) hold only integers: entry indices and
+positions.  Lisp values are re-read from the input vector when the
+plists are built, after the tree is reachable from the buffer.  The
+conservative stack scan keeps the partially built tree and the plist
+conses alive while they are only in C locals.
+
+**Semantics.**  Neither path writes undo records: the batch is meant for
+private snapshot buffers, and new buffers start with `buffer-undo-list'
+bound to t anyway.  A probe (`bench/worker_vm/bt_undo_probe.el') timed
+the section 13 apply with undo recording forced on and off and found no
+consistent difference, so undo was never the cost.  Yielding now also happens while the tree is being
+built and filled; the target buffer must stay private to the worker,
+the same assumption the section 13 apply already made.  Before taking
+the fast path the code rechecks that the buffer is still property-free
+and that `BUF_BEG'/`BUF_Z' are unchanged, so a `before-change-function'
+that edits the buffer gets the fallback path.
+
+**Correctness.**  ERT 8/8, including two new tests: applying to a buffer
+that already has a `face' property (fallback) keeps the face, and the
+directly built tree survives insertions and deletions before the
+properties (interval positions and cached lengths shift correctly).
+`carry_props_check.el` still reports 0 property and 0 `syntax-ppss'
+mismatches on plain and construct-heavy text; textprop 3/3, buffer 423
+pass + 1 skipped, editfns 33/33, threads 52/52.
+
+**Same-session A/B.**  `bulk_transfer_bench.el` now also compares the
+direct build against the range-by-range C apply on two identical
+zero-property buffers.  Heavy text, 100000 properties, 9 rounds:
+direct 113-272 ms, range-by-range 158-272 ms, per-round ratio
+0.85-1.69, median 1.24x.  Two rounds came out below 1.0; the algorithms
+are deterministic, so those are host noise, and the median is the
+result to trust.
+
+**Why only ~1.2x.**  Both strategies end up with the same ~200k
+intervals (one per property run plus one per gap) and the same ~100k
+two-cons plists.  The direct build removes `find_interval' and the two
+rebalancing splits per entry, but interval and plist allocation
+dominates; that allocation cannot be removed while the result has to be
+an interval tree.  So tree navigation is no longer the bottleneck, and
+further speedup needs a different representation for syntax properties
+in the worker (for example a sorted side table consulted by the parser),
+which is an architecture decision, not another tree-op tweak.
+
+**Consumer sweep.**  The heavy pty sweep was run again under a loaded
+host: carry apply 381-505 ms, `noprop' parse floor 873-1006 ms, `base'
+6.6-18 s and `ui_p99' 1.0-1.5 s.  Those numbers are unusable for a
+gate, and are recorded here only as another instance of section 11.6's
+drift; the clean-run UI result from section 13 (carry at the
+no-property floor) stands.
+
+Raw logs: `bench/results/wvm_bulk_transfer_9.log`,
+`bench/results/carry_props_heavy_*_17828_*.log`.

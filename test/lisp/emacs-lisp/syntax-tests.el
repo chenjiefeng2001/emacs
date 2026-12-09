@@ -160,6 +160,61 @@
       (should (= (aref (car multiline) 0) 1))
       (should (= (aref (car multiline) 1) 5)))))
 
+(ert-deftest buffer-snapshot-apply-syntax-properties-preserves-existing-properties ()
+  "Applying to a buffer that already has properties keeps them."
+  (with-temp-buffer
+    (insert "abcdef\n")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 2 4 'syntax-table '(1))
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      (with-temp-buffer
+        (insert "abcdef\n")
+        (put-text-property 1 6 'face 'bold)
+        (buffer-snapshot-apply-syntax-properties carrier)
+        ;; The pre-existing face must survive: the direct tree build is
+        ;; only allowed when the buffer has no properties at all.
+        (should (eq (get-text-property 1 'face) 'bold))
+        (should (eq (get-text-property 5 'face) 'bold))
+        (should (equal (get-text-property 2 'syntax-table) '(1)))
+        (should (equal (get-text-property 3 'syntax-table) '(1)))
+        (should-not (get-text-property 5 'syntax-table))))))
+
+(ert-deftest buffer-snapshot-apply-syntax-properties-survives-edits ()
+  "The directly built interval tree stays consistent across later edits."
+  (with-temp-buffer
+    (insert "0123456789abcdefghij")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 3 5 'syntax-table '(1))
+    (put-text-property 8 12 'syntax-table '(6))
+    ;; Overlap both table runs, to exercise segments that carry two
+    ;; properties at once.
+    (put-text-property 4 9 'syntax-multiline t)
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      (with-temp-buffer
+        (insert "0123456789abcdefghij")
+        (buffer-snapshot-apply-syntax-properties carrier)
+        (should (equal (get-text-property 3 'syntax-table) '(1)))
+        (should-not (get-text-property 3 'syntax-multiline))
+        (should (eq (get-text-property 4 'syntax-multiline) t))
+        (should (eq (get-text-property 8 'syntax-multiline) t))
+        (should (equal (get-text-property 8 'syntax-table) '(6)))
+        (should-not (get-text-property 11 'syntax-multiline))
+        ;; Inserting and deleting before the properties must shift them
+        ;; and keep the tree's cached lengths and positions correct.
+        (goto-char (point-min))
+        (insert "XX")
+        (should (= (buffer-size) 22))
+        (should (equal (get-text-property 5 'syntax-table) '(1)))
+        (should (equal (get-text-property 10 'syntax-table) '(6)))
+        (should (eq (get-text-property 6 'syntax-multiline) t))
+        (should-not (get-text-property 11 'syntax-multiline))
+        (delete-region 1 3)
+        (should (= (buffer-size) 20))
+        (should (equal (get-text-property 3 'syntax-table) '(1)))
+        (should (equal (get-text-property 8 'syntax-table) '(6)))
+        (should (eq (get-text-property 4 'syntax-multiline) t))
+        (should-not (get-text-property 12 'syntax-multiline))))))
+
 (ert-deftest buffer-snapshot-apply-syntax-properties-nil ()
   "A nil carrier is a no-op."
   (with-temp-buffer

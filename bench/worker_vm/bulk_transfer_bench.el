@@ -109,13 +109,21 @@ debt does not land inside this measurement (MPS collects lazily)."
 		  (lambda () (buffer-snapshot-syntax-properties snapshot))
 		  (lambda () (bt--old-capture snapshot)))
       (let ((b-new (generate-new-buffer " *bt-new*"))
-	    (b-old (generate-new-buffer " *bt-old*")))
+	    (b-old (generate-new-buffer " *bt-old*"))
+	    (b-fast (generate-new-buffer " *bt-fast*"))
+	    (b-slow (generate-new-buffer " *bt-slow*")))
 	(unwind-protect
 	    (progn
 	      (with-current-buffer b-new
 		(emacs-lisp-mode)
 		(insert text))
 	      (with-current-buffer b-old
+		(emacs-lisp-mode)
+		(insert text))
+	      (with-current-buffer b-fast
+		(emacs-lisp-mode)
+		(insert text))
+	      (with-current-buffer b-slow
 		(emacs-lisp-mode)
 		(insert text))
 	      (bt--paired "apply" round
@@ -125,9 +133,22 @@ debt does not land inside this measurement (MPS collects lazily)."
 			       new-carrier)))
 			  (lambda ()
 			    (with-current-buffer b-old
-			      (bt--old-apply old-props)))))
+			      (bt--old-apply old-props))))
+	      ;; C apply, direct tree build (new) against C apply,
+	      ;; range by range (old), on identical zero-property buffers.
+	      (bt--paired "capply" round
+			  (lambda ()
+			    (with-current-buffer b-fast
+			      (buffer-snapshot--apply-syntax-properties
+			       new-props 0 nil)))
+			  (lambda ()
+			    (with-current-buffer b-slow
+			      (buffer-snapshot--apply-syntax-properties
+			       new-props 0 t)))))
 	  (kill-buffer b-new)
-	  (kill-buffer b-old)))))
+	  (kill-buffer b-old)
+	  (kill-buffer b-fast)
+	  (kill-buffer b-slow)))))
   (bt--emit "done"))
 
 ;;; bulk_transfer_bench.el ends here

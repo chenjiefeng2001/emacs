@@ -1396,19 +1396,192 @@ This is the raw form consumed by `buffer-snapshot--apply-syntax-properties'.  */
   return vec;
 }
 
+/* Fast path for `buffer-snapshot--apply-syntax-properties'.
+
+   When the target buffer has no properties yet -- the snapshot
+   consumer's case -- the captured entries describe the whole result, so
+   the interval tree can be built directly instead of running one
+   `find_interval' and two rebalancing interval splits per entry.  The
+   tree is built balanced, then attached to the buffer, and only then
+   are the plist conses allocated, so the collector can always reach
+   every interval and every plist.  */
+
+struct snap_prop_entry
+{
+  ptrdiff_t start, end;
+  ptrdiff_t index;		/* Index into the input vector.  */
+  unsigned char slot;		/* 0 = syntax-table, 1 = syntax-multiline.  */
+};
+
+struct snap_prop_segment
+{
+  ptrdiff_t start, end;
+  ptrdiff_t entry[2];		/* Sorted entry index, or -1.  */
+};
+
+static int
+snap_prop_entry_cmp (const void *pa, const void *pb)
+{
+  const struct snap_prop_entry *a = pa, *b = pb;
+  if (a->start != b->start)
+    return a->start < b->start ? -1 : 1;
+  return a->slot - b->slot;
+}
+
+static int
+snap_prop_slot (Lisp_Object prop)
+{
+  if (EQ (prop, Qsyntax_table))
+    return 0;
+  if (EQ (prop, Qsyntax_multiline))
+    return 1;
+  return -1;
+}
+
+/* True if B's interval tree is a single default interval spanning the
+   whole buffer (or missing), i.e. no text properties are set.  */
+static bool
+buffer_has_only_default_interval (struct buffer *b)
+{
+  INTERVAL root = buffer_intervals (b);
+  ptrdiff_t beg = BUF_BEG (b), end = BUF_Z (b);
+  return (!root
+	  || (ONLY_INTERVAL_P (root)
+	      && NILP (root->plist)
+	      && root->position == beg
+	      && LENGTH (root) == end - beg
+	      && !root->write_protect && !root->visible
+	      && !root->front_sticky && !root->rear_sticky));
+}
+
+/* Turn the sorted ENTRIES into the segments of a fresh interval tree.
+   Return the segment count, or -1 if a property overlaps itself, in
+   which case the caller must use the slow path.  */
+static ptrdiff_t
+snap_prop_build_segments (const struct snap_prop_entry *entries, ptrdiff_t n,
+			  ptrdiff_t beg, ptrdiff_t end,
+			  struct snap_prop_segment *segs)
+{
+  ptrdiff_t nsegs = 0, idx = 0, pos = beg;
+  ptrdiff_t cur[2] = { -1, -1 };
+
+  while (pos < end)
+    {
+      for (int s = 0; s < 2; s++)
+	if (cur[s] >= 0 && entries[cur[s]].end <= pos)
+	  cur[s] = -1;
+      while (idx < n && entries[idx].start == pos)
+	{
+	  int s = entries[idx].slot;
+	  if (cur[s] >= 0)
+	    return -1;
+	  cur[s] = idx++;
+	}
+      if (idx < n && entries[idx].start < pos)
+	return -1;
+      ptrdiff_t next = end;
+      if (idx < n)
+	next = min (next, entries[idx].start);
+      for (int s = 0; s < 2; s++)
+	if (cur[s] >= 0)
+	  next = min (next, entries[cur[s]].end);
+      if (next <= pos)
+	return -1;
+      if (nsegs > 0 && segs[nsegs - 1].entry[0] == cur[0]
+	  && segs[nsegs - 1].entry[1] == cur[1])
+	segs[nsegs - 1].end = next;
+      else
+	{
+	  if (nsegs > 0 && segs[nsegs - 1].end != pos)
+	    return -1;
+	  segs[nsegs].start = pos;
+	  segs[nsegs].end = next;
+	  segs[nsegs].entry[0] = cur[0];
+	  segs[nsegs].entry[1] = cur[1];
+	  nsegs++;
+	}
+      pos = next;
+    }
+
+  return nsegs > 0 && segs[nsegs - 1].end == end ? nsegs : -1;
+}
+
+/* Build a balanced tree for SEGS[LO..HI], top-down from the midpoint.  */
+static INTERVAL
+snap_prop_build_intervals (const struct snap_prop_segment *segs,
+			   ptrdiff_t lo, ptrdiff_t hi,
+			   ptrdiff_t every, ptrdiff_t *count)
+{
+  if (lo > hi)
+    return NULL;
+  ptrdiff_t mid = lo + (hi - lo) / 2;
+  INTERVAL node = make_interval ();
+  node->position = segs[mid].start;
+  node->left = snap_prop_build_intervals (segs, lo, mid - 1, every, count);
+  node->right = snap_prop_build_intervals (segs, mid + 1, hi, every, count);
+  if (node->left)
+    set_interval_parent (node->left, node);
+  if (node->right)
+    set_interval_parent (node->right, node);
+  node->total_length = (segs[mid].end - segs[mid].start)
+    + TOTAL_LENGTH0 (node->left) + TOTAL_LENGTH0 (node->right);
+  if (every > 0 && ++*count % every == 0)
+    Fthread_yield ();
+  return node;
+}
+
+/* Fill ROOT's intervals, in order, with the plists described by SEGS.
+   The tree is already attached to its buffer here.  */
+static void
+snap_prop_fill_plists (INTERVAL node, const struct snap_prop_segment *segs,
+		       ptrdiff_t *index,
+		       const struct snap_prop_entry *entries,
+		       Lisp_Object properties,
+		       ptrdiff_t every, ptrdiff_t *count)
+{
+  if (node->left)
+    snap_prop_fill_plists (node->left, segs, index, entries, properties,
+			   every, count);
+  {
+    Lisp_Object plist = Qnil;
+    for (int s = 1; s >= 0; s--)
+      if (segs[*index].entry[s] >= 0)
+	{
+	  Lisp_Object vec = AREF (properties,
+				  entries[segs[*index].entry[s]].index);
+	  plist = Fcons (s ? Qsyntax_multiline : Qsyntax_table,
+			 Fcons (AREF (vec, 3), plist));
+	}
+    set_interval_plist (node, plist);
+  }
+  (*index)++;
+  if (every > 0 && ++*count % every == 0)
+    Fthread_yield ();
+  if (node->right)
+    snap_prop_fill_plists (node->right, segs, index, entries, properties,
+			   every, count);
+}
+
 DEFUN ("buffer-snapshot--apply-syntax-properties",
        Fbuffer_snapshot__apply_syntax_properties,
-       Sbuffer_snapshot__apply_syntax_properties, 1, 2, 0,
+       Sbuffer_snapshot__apply_syntax_properties, 1, 3, 0,
        doc: /* Apply carried syntax properties to the current buffer.
 PROPERTIES is a vector of [START END PROPERTY VALUE] entries, as
 returned by `buffer-snapshot--syntax-properties'.  The current buffer
 must hold the snapshot text at the same positions.
 
 Unlike one `add-text-properties' call per entry, this runs the buffer's
-modification hooks once for the whole batch.  When YIELD-EVERY is a
-positive integer, yield after that many entries, so a worker holding
-the global lock does not starve the main VM.  */)
-  (Lisp_Object properties, Lisp_Object yield_every)
+modification hooks once for the whole batch.  When the buffer has no
+properties yet, the interval tree is built directly from the entries; a
+buffer that already carries properties is updated range by range.  In
+neither case are undo records made for the batch, because snapshots are
+consumed in private buffers.  When YIELD-EVERY is a positive integer,
+yield after that many entries, so a worker holding the global lock does
+not starve the main VM.
+
+NO-FAST disables the direct tree build; it exists to benchmark the two
+strategies against each other.  */)
+  (Lisp_Object properties, Lisp_Object yield_every, Lisp_Object no_fast)
 {
   if (NILP (properties))
     return Qnil;
@@ -1417,29 +1590,90 @@ the global lock does not starve the main VM.  */)
   if (n == 0)
     return Qnil;
   ptrdiff_t every = FIXNUMP (yield_every) ? XFIXNUM (yield_every) : 0;
+  bool try_fast = NILP (no_fast);
 
-  ptrdiff_t low = BUF_Z (current_buffer);
-  ptrdiff_t high = BUF_BEG (current_buffer);
+  ptrdiff_t beg = BUF_BEG (current_buffer);
+  ptrdiff_t end = BUF_Z (current_buffer);
+  ptrdiff_t low = end;
+  ptrdiff_t high = beg;
+  bool plain = true;
+  struct snap_prop_entry *entries = xnmalloc (n, sizeof *entries);
+  struct snap_prop_segment *segs = NULL;
+  ptrdiff_t nentries = 0;
+  ptrdiff_t nsegs = -1;
+  bool pristine = (try_fast && current_buffer->base_buffer == NULL
+		   && buffer_has_only_default_interval (current_buffer));
+
   for (ptrdiff_t k = 0; k < n; k++)
     {
       Lisp_Object entry = AREF (properties, k);
-      CHECK_VECTOR (entry);
-      if (ASIZE (entry) != 4
+      if (!VECTORP (entry) || ASIZE (entry) != 4
 	  || !FIXNUMP (AREF (entry, 0)) || !FIXNUMP (AREF (entry, 1)))
-	error ("Malformed syntax property entry");
+	{
+	  xfree (entries);
+	  error ("Malformed syntax property entry");
+	}
       ptrdiff_t start = XFIXNUM (AREF (entry, 0));
-      ptrdiff_t end = XFIXNUM (AREF (entry, 1));
-      if (start < BUF_BEG (current_buffer) || start > end
-	  || end > BUF_Z (current_buffer))
-	args_out_of_range (AREF (entry, 0), AREF (entry, 1));
+      ptrdiff_t stop = XFIXNUM (AREF (entry, 1));
+      if (start < beg || start > stop || stop > end)
+	{
+	  xfree (entries);
+	  args_out_of_range (AREF (entry, 0), AREF (entry, 1));
+	}
       low = min (low, start);
-      high = max (high, end);
+      high = max (high, stop);
+      if (start == stop)
+	continue;
+      int slot = snap_prop_slot (AREF (entry, 2));
+      if (slot < 0)
+	{
+	  plain = false;
+	  slot = 0;
+	}
+      entries[nentries].start = start;
+      entries[nentries].end = stop;
+      entries[nentries].index = k;
+      entries[nentries].slot = slot;
+      nentries++;
+    }
+
+  if (pristine && plain && nentries > 0)
+    {
+      qsort (entries, nentries, sizeof *entries, snap_prop_entry_cmp);
+      segs = xnmalloc (2 * nentries + 1, sizeof *segs);
+      nsegs = snap_prop_build_segments (entries, nentries, beg, end, segs);
     }
 
   /* Record and announce the batch once, as add-text-properties would
      do for each range.  */
   modify_text_properties (Fcurrent_buffer (), make_fixnum (low),
 			  make_fixnum (high));
+
+  /* Fast path: the buffer still has no properties, so the direct build
+     describes the result exactly.  Recheck after the before-change
+     hooks, which are allowed to change the buffer.  */
+  if (nsegs > 0 && current_buffer->base_buffer == NULL
+      && BUF_BEG (current_buffer) == beg
+      && BUF_Z (current_buffer) == end
+      && buffer_has_only_default_interval (current_buffer))
+    {
+      ptrdiff_t count = 0, index = 0;
+      INTERVAL root = snap_prop_build_intervals (segs, 0, nsegs - 1,
+						 every, &count);
+      set_interval_object (root, Fcurrent_buffer ());
+      set_buffer_intervals (current_buffer, root);
+      snap_prop_fill_plists (root, segs, &index, entries, properties,
+			     every, &count);
+      eassert (index == nsegs);
+      xfree (segs);
+      xfree (entries);
+      signal_after_change (low, high - low, high - low);
+      return Qt;
+    }
+
+  if (segs)
+    xfree (segs);
+  xfree (entries);
 
   for (ptrdiff_t k = 0; k < n; k++)
     {
