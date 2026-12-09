@@ -531,7 +531,7 @@ See `buffer-snapshot-apply-syntax-properties'."
               (when (buffer-snapshot-valid-p snapshot)
                 (list :complete t :properties (nreverse properties))))))))))
 
-(defun buffer-snapshot-apply-syntax-properties (properties)
+(defun buffer-snapshot-apply-syntax-properties (properties &optional yield-every)
   "Apply PROPERTIES, from `buffer-snapshot-syntax-properties', to this buffer.
 The current buffer must hold exactly the snapshot text, at the same
 positions, and should use the same syntax table as the snapshot's
@@ -543,11 +543,24 @@ The buffer is then marked as fully syntax-propertized:
 `syntax-ppss' calls only scan and allocate no propertization state.
 Treat the buffer as an immutable copy afterwards: editing it would
 leave the applied properties stale and the disabled propertize
-function would not repair them."
+function would not repair them.
+
+When YIELD-EVERY is a positive number, call `thread-yield' after every
+YIELD-EVERY properties.  Applying a property set that covers a large
+buffer can take a second or more, and a worker thread holds the global
+lock while it runs, so yielding keeps the main VM responsive.  The
+target buffer must be private to the calling thread for this to be
+safe, which is the case for a snapshot consumer's own copy."
   (when properties
-    (dolist (p (plist-get properties :properties))
-      (add-text-properties (nth 0 p) (nth 1 p)
-                           (list (nth 2 p) (nth 3 p))))
+    (let ((left (if (and yield-every (> yield-every 0)) yield-every 0)))
+      (dolist (p (plist-get properties :properties))
+        (add-text-properties (nth 0 p) (nth 1 p)
+                             (list (nth 2 p) (nth 3 p)))
+        (when (> left 0)
+          (setq left (1- left))
+          (when (= left 0)
+            (setq left yield-every)
+            (thread-yield)))))
     (setq-local parse-sexp-lookup-properties t)
     (setq-local syntax-propertize-function nil)
     (setq-local syntax-propertize--done (point-max)))

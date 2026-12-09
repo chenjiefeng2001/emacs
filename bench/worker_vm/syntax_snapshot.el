@@ -18,6 +18,11 @@
 
 (defconst ss--build (or (getenv "SS_BUILD") "worker-vm"))
 (defconst ss--log (or (getenv "SS_LOG") "/tmp/wvm_syntax_snapshot.log"))
+;; SS_TEXT selects the generated text: "plain" is 100k uniform defuns and
+;; carries no syntax properties; "heavy" has constructs that
+;; `elisp-mode-syntax-propertize' marks, so property carry actually moves
+;; properties (and the worker's parse sees a non-empty property set).
+(defconst ss--text (or (getenv "SS_TEXT") "plain"))
 (defconst ss--lines (string-to-number (or (getenv "SS_LINES") "100000")))
 (defconst ss--mode (or (getenv "SS_MODE") "consumer"))
 (defconst ss--period (string-to-number (or (getenv "SS_PERIOD") "0.05")))
@@ -43,6 +48,12 @@
 ;; WORKER_VM.md section 11.3 option A.  The capture/apply pair lives in
 ;; lisp/emacs-lisp/syntax.el; this file only wires it into the bench.
 (defconst ss--carry-props (equal (getenv "SS_CARRY_PROPS") "1"))
+;; SS_APPLY_BATCH controls cooperative yielding while the worker applies
+;; carried properties: 0 disables it.  A large property set costs
+;; O(#properties) `add-text-properties' calls, and the worker holds the
+;; global lock while they run, so small batches keep UI latency bounded.
+(defconst ss--apply-batch
+  (string-to-number (or (getenv "SS_APPLY_BATCH") "500")))
 
 (defun ss--yield ()
   (thread-yield)
@@ -110,8 +121,18 @@
       (setq ss--timer (run-at-time delay nil #'ss--tick)))))
 
 (defun ss--build-lines (n)
-  (dotimes (i n)
-    (insert (format "(defun f%d (x) \"doc %d\" (+ x %d))\n" i i i))))
+  (if (equal ss--text "heavy")
+      (dotimes (i n)
+        (insert (format "(setq a%d '#s(hash-table data (k %d)))\n" i i))
+        (insert (format "(setq b%d #&%d\"\\377\")\n" i (1+ (% i 8))))
+        (insert (format "(setq c%d #^^[1 2 %d])\n" i i))
+        (insert (format "(setq d%d (list ?\\N{LATIN SMALL LETTER A} %d))\n"
+                        i i))
+        (insert (format "(setq e%d '(|x| ,@(list %d)))\n" i i))
+        (insert (format "(defun g%d (x) \"multi\nline %d\" (+ x %d))\n"
+                        i i i)))
+    (dotimes (i n)
+      (insert (format "(defun f%d (x) \"doc %d\" (+ x %d))\n" i i i)))))
 
 (defun ss--ms-since (t0)
   (* 1000.0 (- (float-time) t0)))
@@ -176,7 +197,7 @@
             (setq insert-ms (ss--ms-since ti))
             (when carrier
               (let ((ta (float-time)))
-                (buffer-snapshot-apply-syntax-properties carrier)
+                (buffer-snapshot-apply-syntax-properties carrier ss--apply-batch)
                 (setq apply-ms (ss--ms-since ta))
                 (ss--yield)))
             (let ((tp (float-time))
@@ -248,8 +269,10 @@
          ;; The capture helper returns nil unless the snapshot's buffer
          ;; is unchanged and propertized through its end; otherwise the
          ;; worker must propertize itself.
+         (tc (float-time))
          (carrier (when ss--carry-props
                     (buffer-snapshot-syntax-properties snap)))
+         (capture-ms (* 1000 (- (float-time) tc)))
          (control (string= ss--mode "control"))
          (handoffs0 (worker-ui-handoffs))
          (lock-waits0 (worker-ui-lock-waits))
@@ -283,6 +306,7 @@
     (ss--emit "props_carried" (if carrier 1.0 0.0))
     (ss--emit "props_count"
               (float (length (plist-get carrier :properties))))
+    (ss--emit "capture_props_ms" capture-ms)
     (ss--emit "igc_pause" (string-to-number (or (getenv "SS_IGC_PAUSE") "0.01")))
     (ss--emit "no_propertize" (if ss--no-propertize 1.0 0.0))
     (ss--emit "plain_parse" (if ss--plain-parse 1.0 0.0))
@@ -322,6 +346,7 @@
           (ss--emit-raw "parse_slow" (nth 13 result))
           (ss--emit-raw "insert_slow" (nth 14 result))
           (ss--emit "apply_props_ms" (float (or (nth 15 result) 0.0)))
+          (ss--emit "apply_batch" (float ss--apply-batch))
           (ss--emit "match" (if (and (numberp (nth 0 result))
                                      (= (nth 0 result) main-car)) 1.0 0.0)))))
     (ss--report-ui ss--samples)))

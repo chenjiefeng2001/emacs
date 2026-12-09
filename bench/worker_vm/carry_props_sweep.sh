@@ -9,21 +9,25 @@
 #             floor of the parse loop)
 #
 # Usage: carry_props_sweep.sh [repeats]
-# Env:   WVM_EMACS, SS_LOG (results dir), SS_LINES, SS_PARSE_CHUNK
+# Env:   WVM_EMACS, SS_LOG (results dir), SS_LINES, SS_PARSE_CHUNK,
+#        SS_TEXT (plain|heavy), SS_APPLY_BATCH
 # Requires running under a pty, which syntax_snapshot_run.sh handles.
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPEATS=${1:-3}
+TEXT=${SS_TEXT:-plain}
 OUT=${SS_SWEEP_LOG:-$HERE/../results/carry_props_sweep.log}
 : > "$OUT"
 
 runone () {
   local tag=$1; shift
-  local log=$HERE/../results/carry_props_${tag}_$$_$(date +%s%N).log
+  local prefix=""
+  [ "$TEXT" != "plain" ] && prefix="${TEXT}_"
+  local log=$HERE/../results/carry_props_${prefix}${tag}_$$_$(date +%s%N).log
   echo "=== $tag ===" | tee -a "$OUT"
-  SS_LOG="$log" "$@" bash "$HERE/syntax_snapshot_run.sh" >/dev/null 2>&1
-  grep -aE '^WVM\|[^|]*\|syntax-snapshot\|(props_carried|props_count|parse_ms|parse_chunk_max_ms|parse_gt5|parse_gt20|worker_total_ms|apply_props_ms|match|ui_p99_ms|ui_over16)\|' "$log" \
+  SS_TEXT="$TEXT" SS_LOG="$log" "$@" bash "$HERE/syntax_snapshot_run.sh" >/dev/null 2>&1
+  grep -aE '^WVM\|[^|]*\|syntax-snapshot\|(props_carried|props_count|capture_props_ms|apply_batch|parse_ms|parse_chunk_max_ms|parse_gt5|parse_gt20|worker_total_ms|apply_props_ms|match|ui_p99_ms|ui_over16)\|' "$log" \
     | sed -E 's/^WVM\|[^|]*\|[^|]*\|//' | tr '\n' ' ' | tee -a "$OUT"
   echo | tee -a "$OUT"
   echo "log=$log" | tee -a "$OUT"

@@ -1182,11 +1182,14 @@ being nil is the load-bearing part.
   `(START END PROPERTY VALUE)`, positions counted from 1 as in
   `buffer-snapshot-text`.  It returns nil otherwise, so a consumer never
   mistakes partial properties for complete ones.
-- `buffer-snapshot-apply-syntax-properties CARRIER` applies PROPS to the
-  current buffer (which must hold exactly the snapshot text at the same
-  positions, with the same syntax table), sets
+- `buffer-snapshot-apply-syntax-properties CARRIER &optional YIELD-EVERY`
+  applies PROPS to the current buffer (which must hold exactly the
+  snapshot text at the same positions, with the same syntax table), sets
   `parse-sexp-lookup-properties` and disables `syntax-propertize-function`
   locally.  The buffer must then be treated as an immutable copy.
+  When YIELD-EVERY is a positive number it calls `thread-yield` after
+  that many properties, which bounds how long a worker holds the global
+  lock while it moves a large property set.
 
 **Correctness.**  `bench/worker_vm/carry_props_check.el` is a
 `--batch` black-box check: it propertizes a source buffer, captures,
@@ -1205,52 +1208,91 @@ strings, so 2500 real properties are moved and 2843 sampled parser
 states agree.  The ERT suite adds the same round trip on a smaller text,
 the "not fully propertized -> nil" case, and the
 "changed since snapshot -> nil" case: `test/lisp/emacs-lisp/syntax-tests.el`
-now has 5 tests, all passing; `test/src/syntax-tests.el` 100/100 and
-`test/lisp/progmodes/elisp-mode-tests.el` 61 pass + 4 skipped still pass.
+now has 5 tests, all passing; `test/src/syntax-tests.el` 100/100,
+`test/lisp/progmodes/elisp-mode-tests.el` 61 pass + 4 skipped,
+`test/src/buffer-tests.el` 423 pass + 1 skipped, and
+`test/src/editfns-tests.el` 33/33 all pass on the same build.
 
 **Timing.**  Same consumer bench, 100k lines, `SS_PARSE_CHUNK=500`, UI
 timer on, 3 runs per variant (`bench/worker_vm/carry_props_sweep.sh`):
 
 | variant | run | parse max ms | chunks >5 ms | chunks >20 ms | match |
 |---------|-----|--------------|--------------|---------------|-------|
-| base | 1 | 28.54 | 6 | 1 | 1 |
-| base | 2 | 30.59 | 3 | 3 | 1 |
-| base | 3 | 13.45 | 7 | 0 | 1 |
-| carry | 1 | 0.386 | 0 | 0 | 1 |
-| carry | 2 | 0.531 | 0 | 0 | 1 |
-| carry | 3 | 0.739 | 0 | 0 | 1 |
-| noprop | 1 | 1.664 | 0 | 0 | 1 |
-| noprop | 2 | 2.573 | 0 | 0 | 1 |
-| noprop | 3 | 0.501 | 0 | 0 | 1 |
+| base | 1 | 19.16 | 5 | 0 | 1 |
+| base | 2 | 34.62 | 2 | 1 | 1 |
+| base | 3 | 34.58 | 2 | 2 | 1 |
+| carry | 1 | 0.413 | 0 | 0 | 1 |
+| carry | 2 | 0.172 | 0 | 0 | 1 |
+| carry | 3 | 0.267 | 0 | 0 | 1 |
+| noprop | 1 | 0.243 | 0 | 0 | 1 |
+| noprop | 2 | 2.849 | 0 | 0 | 1 |
+| noprop | 3 | 0.329 | 0 | 0 | 1 |
 
 `carry` matches the `noprop` floor while staying correct, and removes
 every worker chunk over 5 ms.  The corresponding longest UI lock block
-falls from 19.5/13.5 ms in two base runs to 0.25/0.39 ms in two carry
-runs; one carry run still had a 6.4 ms block whose parse maximum was
-0.74 ms, so that block is not chunk work (handoff or insert, not the
-propertize body).
+falls from 12.3/25.9 ms in two base runs to 0.07/0.03 ms in two carry
+runs; one carry run had a 5.1 ms lock wait but only a 0.07 ms block, so
+that wait is not worker chunk work.  This text carries no syntax
+properties (`props_count` 0), so here carry and `noprop` are the same
+path: the table shows that disabling propertization removes the tail,
+not what moving a non-empty property set costs.  The next section
+measures the latter.
 
-**Scope of the timing result.**  The synthetic 100k-line text used by
-`syntax_snapshot.el` carries no syntax properties at all after
-propertization (`props_count` is 0 in every carry run above), so on that
-text `carry` and `noprop` are the same code path.  The timing table
-therefore proves that *disabling* propertization removes the tail; it
-does not measure the cost of moving a non-empty property set.  That cost
-is measured separately by `carry_props_check.el`, which moves 2500
-properties and still agrees with the source buffer, but it runs under
-`--batch` and reports correctness only, not worker latency.  A timing
-run on a property-heavy text is still outstanding.
+**Property-heavy text (the missing timing run).**  `SS_TEXT=heavy`
+generates `#s(`, `#&N"`, `#^^[`, `?\N{...}`, `,@` and multiline
+strings.  20k iterations give 120k lines, 8.4 MB and 100000 real
+syntax properties.  Same consumer, `SS_PARSE_CHUNK=500`, two
+runs per variant:
 
-**What is still not proven.**  The harness's `ui_p99`/`ui_over16`
-numbers do not become clean: carry runs report `ui_over16` 1/1/1 while
-base reports 1/8/1, and `noprop` - which has no worker tail at all -
-reports 1/1/7.  The noisy run has `ui_tick_lock_wait_max_ms` 0.245 ms,
-so its >16 ms timer lateness is not lock wait; it is WSL2 select/timer
-granularity and thread scheduling.  This environment therefore cannot
-show a clean UI-level 16 ms gate from this change alone.  What it does
-show is that the worker no longer holds the lock for a 20-40 ms
-propertize call, which was the measured lock-block contributor.
+| variant | run | capture ms | apply ms | parse max ms | lock block max ms | ui p99 ms | over16 | match |
+|---------|-----|-----------|----------|--------------|-------------------|-----------|--------|-------|
+| base | 1 | 0 | 0 | 612.5 | 567.8 | 568.0 | 67 | 1 |
+| base | 2 | 0 | 0 | 895.4 | 895.1 | 877.5 | 51 | 1 |
+| carry | 1 | 64.3 | 177.1 | 5.43 | 9.22 | 38.8 | 1 | 1 |
+| carry | 2 | 58.2 | 155.8 | 2.28 | 7.46 | 42.3 | 1 | 1 |
+| noprop | 1 | 0 | 0 | 9.80 | 7.10 | 25.3 | 1 | 1 |
+| noprop | 2 | 0 | 0 | 5.91 | 0.74 | 23.6 | 1 | 1 |
+
+This is the decisive measurement.  On property-heavy text the base
+worker holds the global lock for 568-895 ms, the same range as the
+slowest parse chunk (612-895 ms): the block is the
+`syntax-propertize` body.  Carry removes it: chunks drop to 2.3-5.4 ms
+and the lock block to 7.5-9.2 ms.  All worker results still match the
+main thread.
+
+**The first apply loop was itself a lock holder.**  The first version
+applied all 100000 properties in one `dolist`, i.e. one unyielding
+critical section.  A run of that version reported `apply_props_ms` 1035
+and `ui_p99` 1034: moving the properties had replaced a 600 ms
+propertize block with a 1 s apply block.  `buffer-snapshot-apply-syntax-properties`
+now takes an optional YIELD-EVERY argument and calls `thread-yield`
+after that many properties; the bench passes 500.  Total apply time is
+still 156-177 ms, but the lock is released every few hundred
+properties, so the measured block falls to single-digit ms.  The
+buffer must be private to the calling thread, which a snapshot
+consumer's own copy is.
+
+**Capture cost.**  Walking the source buffer's properties is paid once
+on the main thread per snapshot: 58-64 ms for 100000 properties.  This
+is a real synchronous cost of the feature and is only paid when a
+consumer asks to carry properties.  It is much smaller than the
+600-900 ms worker blocks it removes, but a UI command that snapshots a
+property-heavy buffer will notice it.
+
+**What is still not proven.**  `ui_p99` does not reach 16 ms in this
+environment: carry reports 39-42 ms and `noprop` - with no worker
+property work at all - reports 24-25 ms.  `ui_tick_lock_wait_max_ms` is
+19-22 ms for carry, so part of the remaining lateness is still lock
+related (worker GC during property lookup, or WSL2 timer/select
+granularity); `noprop` has only 0.8-7.3 ms tick lock wait yet the same
+24 ms p99, which points at the environment.  What this change does
+establish is that the multi-hundred-ms lock block is gone on
+property-heavy text and the order of magnitude of p99 improves
+(568-878 -> 39-42 ms).  A clean 16 ms p99 gate cannot be claimed from
+these runs.
 
 Raw logs: `bench/results/carry_props_{base,carry,noprop}_r{1..3}_*.log`,
-`bench/results/carry_props_sweep.log`; correctness output is reproduced
-by `emacs -Q --batch -l bench/worker_vm/carry_props_check.el`.
+`bench/results/carry_props_sweep.log`,
+`bench/results/carry_props_heavy_*_*.log`,
+`bench/results/carry_props_sweep_heavy.log`; correctness output is
+reproduced by `emacs -Q --batch -l bench/worker_vm/carry_props_check.el`.

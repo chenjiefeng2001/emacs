@@ -117,6 +117,8 @@
             (emacs-lisp-mode)
             (insert text)
             (buffer-snapshot-apply-syntax-properties carrier)
+            ;; Exercise the cooperative-yield path too.
+            (buffer-snapshot-apply-syntax-properties carrier 3)
             (should (eq syntax-propertize-function nil))
             (should parse-sexp-lookup-properties)
             (let ((pos 1))
