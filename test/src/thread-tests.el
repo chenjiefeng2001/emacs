@@ -583,6 +583,44 @@
     (should (equal (channel-receive ch) '(1 2 3)))
     (should (eq (channel-receive ch) 'x))))
 
+;; Worker-VM stage 3 consumer: a snapshot crosses into an isolated VM and
+;; is parsed there.  The worker must read the immutable rope, not the main
+;; buffer's live gap text, so the parse stays valid after a main edit.
+(ert-deftest threads-test-snapshot-parse-in-isolated-vm ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'buffer-snapshot-text))
+  (require 'syntax)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert "(a (b) \"str\" ; comment\n (c))\n")
+    (goto-char (point-max))
+    (let* ((snap (buffer-snapshot))
+           (ppss (syntax-ppss (point-max)))
+           (expected (list (nth 0 ppss) (nth 3 ppss)
+                           (nth 4 ppss) (nth 9 ppss)))
+           (ch (make-channel))
+           (worker
+            (make-thread
+             (lambda ()
+               (let ((snap (channel-receive ch)))
+                 (with-temp-buffer
+                   (emacs-lisp-mode)
+                   (insert (buffer-snapshot-text snap))
+                   (garbage-collect)
+                   (let ((p (syntax-ppss (point-max))))
+                     (list (nth 0 p) (nth 3 p) (nth 4 p) (nth 9 p))))))
+             nil nil t)))
+      (channel-send ch snap)
+      ;; Main's text changes while the worker parses the old revision.
+      (goto-char (point-min))
+      (insert "(")
+      (garbage-collect)
+      (should-not (buffer-snapshot-valid-p snap))
+      (should (equal (buffer-snapshot-text snap)
+                     "(a (b) \"str\" ; comment\n (c))\n"))
+      (should (equal (thread-join worker) expected)))))
+
 (defvar threads-test--plain 1)
 
 (ert-deftest threads-test-isolated-vm-plain-symbol ()

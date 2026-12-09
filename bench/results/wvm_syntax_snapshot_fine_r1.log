@@ -1,0 +1,24 @@
+WVM_RUN_BEGIN|1796794286|kind=syntax-snapshot|mode=consumer|lines=100000|period=0.05|insert_chunk=5000|parse_chunk=1000|yield_gap_ms=0
+WVM_RUN_ENV|host=Linux 5.15.153.1-microsoft-standard-WSL2 x86_64
+WVM_RUN_ENV|cpu=12th Gen Intel(R) Core(TM) i7-12700H
+WVM_RUN_ENV|nproc=20
+WVM_RUN_ENV|git_head=abef1760969fa598d4f5edf3968998121bcd2e79
+WVM_RUN_ENV|binary=/home/chenjiefeng/emacs-worker/src/emacs
+WVM_RUN_ENV|loadavg_at_start=0.27 0.29 0.13
+WVM|worker-vm|syntax-snapshot|control|0.0000
+WVM|worker-vm|syntax-snapshot|lines|100000.0000
+WVM|worker-vm|syntax-snapshot|chars|4266671.0000
+WVM|worker-vm|syntax-snapshot|snapshot_first_us|12058.0196
+WVM|worker-vm|syntax-snapshot|snapshot_steady_us|2.1458
+WVM|worker-vm|syntax-snapshot|flatten_ms|2.0676
+WVM|worker-vm|syntax-snapshot|insert_ms|25.8393
+WVM|worker-vm|syntax-snapshot|parse_ms|429.4052
+WVM|worker-vm|syntax-snapshot|worker_total_ms|457.9637
+WVM|worker-vm|syntax-snapshot|match|1.0000
+WVM|worker-vm|syntax-snapshot|ui_n|9.0000
+WVM|worker-vm|syntax-snapshot|ui_p50_ms|2.9132
+WVM|worker-vm|syntax-snapshot|ui_p95_ms|6.1634
+WVM|worker-vm|syntax-snapshot|ui_p99_ms|6.1634
+WVM|worker-vm|syntax-snapshot|ui_max_ms|6.1634
+WVM|worker-vm|syntax-snapshot|ui_over16|0.0000
+WVM_RUN_DONE|rc=0|1796794287

@@ -558,3 +558,114 @@ Honest limits:
   calls `aset' on it could corrupt the buffer's live rope.  Hiding it
   would need a new pseudovector type (print.c, data.c cl-type-of, igc),
   which is deliberately left out of this increment.
+
+## 10. Snapshot consumer: isolated `syntax-ppss` (2026-12-09)
+
+This is the first code that actually consumes `buffer-snapshot'.  It is
+a prototype, not a service API: the main VM takes a snapshot, sends it
+over a channel to an isolated VM, and the worker parses the snapshot
+text with `syntax-ppss' while the main VM keeps its event loop.  No new
+C mechanism was needed; the worker reads the immutable rope, never the
+main buffer's live gap text.
+
+Mechanism and verification:
+
+- `threads-test-snapshot-parse-in-isolated-vm' (thread-tests.el) sends
+  a snapshot to an isolated worker; the worker calls
+  `buffer-snapshot-text', inserts it in a temp buffer, runs
+  `garbage-collect' (proving the old rope survives GC after the main
+  buffer dropped it), parses, and returns the (DEPTH, IN-STRING,
+  IN-COMMENT, LAST-CHANGE) tuple.  The main thread edits its buffer
+  between the send and the join.  The test asserts that the snapshot is
+  stale (`buffer-snapshot-valid-p' nil), that the old revision text is
+  unchanged, and that the worker's tuple equals the main thread's tuple
+  from the pre-edit revision.  49/49 thread tests pass.
+- Bench harness (new): `bench/worker_vm/syntax_snapshot.el' plus
+  `syntax_snapshot_run.sh' (pty, timer-lateness metric like section 8),
+  and `bench/worker_vm/syntax_query.el' plus `syntax_query_run.sh'
+  (batch, per-call latency).  `SS_MODE=control' runs the same startup
+  and timer without a worker, for attribution.
+
+Measurements (100,000 lines / 4,266,671 chars, emacs-lisp-mode, WSL2,
+final binary; raw logs are `bench/results/wvm_syntax_*_r*.log'):
+
+- first snapshot (builds the rope): 12.7-24.3 ms, median 16.5;
+- steady `buffer-snapshot': 2.62-3.81 us, median 3.10 (O(1) reuse);
+- `buffer-snapshot-text' flat copy: 1.42-1.99 ms, median 1.63;
+- worker insert (10,000-char chunks): 50-127 ms, median 70;
+- worker full parse (2,000-char chunks, `thread-yield' between):
+  347-804 ms, median 506; worker total 416-938 ms, median 585;
+- the worker's parse result matched the main thread's in 7/7 runs.
+
+The v2.0 acceptance wording "100k-line `syntax-ppss' < 1 ms" is true
+for a warm per-query call, not for the cold whole-buffer scan:
+
+- warm 1000-call walk (5 runs): average 99.0-101.9 us, p50 89.6-93.9,
+  p99 208.9-248.4 us; 0 calls over 1 ms in all five runs;
+- cold full parse at `point-max': 101.6-122.4 ms.
+
+The distinction is real: 4.27M characters must be scanned at least once,
+so no mechanism can make the first full parse 1 ms without already having
+a persistent parse tree.  `syntax-ppss' already amortizes subsequent
+queries through its cache; the snapshot gives the worker the same warm
+cache behaviour on an immutable revision.
+
+UI responsiveness (same timer-lateness metric as section 8, 50 ms
+period, 7 runs; control is identical except no worker):
+
+- consumer p99: 64.4, 41.7, 70.5, 35.9, 10.5, 26.1, 17.2 ms; median
+  35.9, 6/7 over 16 ms;
+- control p99: 7.07, 4.69, 3.39, 3.13, 2.64, 0.53, 1.64 ms; median
+  3.13, max 7.07, 0/7 over 16.
+
+A second recorded series used finer chunks (insert 5,000, parse 1,000;
+worker total 421-476 ms) and was clean in 3/3 runs: p99 6.16, 4.10,
+3.29 ms, 0/3 over 16 (`wvm_syntax_snapshot_fine_r*.log`).  The two
+series differ in both chunk size and session, so this does not isolate
+the cause; it shows that a passing case exists, but it is not the
+default configuration and it is not deterministic.
+
+So the snapshot/parse mechanism is correct and the per-query target is
+met, but **this prototype does not reliably meet the 16 ms UI p99
+gate**: the recorded default-chunk series failed 6/7.  The
+consumer runs cause the stall, not host jitter (the control is clean in
+the same session).  The cause is the global lock: `thread-yield' does
+not force a handoff while the main thread is idle in
+`accept-process-output'; the UI priority flag only becomes true after
+the main thread tries the lock, and a worker can reacquire first.
+
+Attempted mitigation, recorded and rejected: adding a 1 ms `sleep-for'
+gap after every parse yield (5 runs) reduced some p99s but made the
+worker total 25.9-26.5 s, and 2/5 runs still exceeded 16 ms (22.5 and
+27.0).  `sleep-for' is also the wrong primitive here (it loops on the
+remainder; section 8 already rejected it for the latency metric).
+Those logs are `wvm_syntax_snapshot_gap1_r*.log`.
+
+Honest limits:
+
+- `buffer-snapshot-text' is O(n) (1.4-2.0 ms here); the snapshot is O(1)
+  but the flat export that `syntax-ppss' consumes is not.  A rope-native
+  parser would avoid this copy.
+- The worker uses the same Lisp engine and shared heap, and still takes
+  the one global lock; there is no parallel speedup, only offload of the
+  scan while the main thread is idle.
+- The UI measurements have small n (7-17 samples per run) and the host
+  varies by more than 5x between sessions; the medians above are a
+  description of these runs, not a certified hard bound.
+- The control deliberately runs a fixed 0.35 s window while a consumer
+  run lasts as long as the worker takes (0.4-1.9 s), so the sample
+  counts are not matched.  The control is an attribution aid, not a
+  duration-matched baseline.
+- Chunk size changes how often the worker releases the lock; the
+  default (2,000-char parse chunks) and the fine series (1,000-char)
+  were not run in the same session, so the comparison is suggestive
+  only.
+- No worker service, query protocol, cache eviction, or optimistic
+  commit was added.  A real integration must check
+  `buffer-snapshot-valid-p' before publishing a result, and must define
+  how a stale query is retried.
+- Random-access queries that miss the worker's parse cache are not
+  measured; the query walk is monotonic.
+- The 1 ms gap experiment uses `sleep-for', which this project has
+  already shown to be unsuitable for millisecond scheduling under WSL2;
+  it is evidence that a naive gap does not solve the lock handoff.

@@ -1,0 +1,14 @@
+WVM_RUN_BEGIN|1796793233|kind=syntax-query|lines=100000|samples=1000|span=4000
+WVM_RUN_ENV|host=Linux 5.15.153.1-microsoft-standard-WSL2 x86_64
+WVM_RUN_ENV|git_head=abef1760969fa598d4f5edf3968998121bcd2e79
+WVM_RUN_ENV|binary=/home/chenjiefeng/emacs-worker/src/emacs
+WVM|worker-vm|syntax-query|lines|100000.0000
+WVM|worker-vm|syntax-query|chars|4266671.0000
+WVM|worker-vm|syntax-query|cold_full_ms|108.0337
+WVM|worker-vm|syntax-query|warm_n|1000.0000
+WVM|worker-vm|syntax-query|warm_avg_us|99.0338
+WVM|worker-vm|syntax-query|warm_p50_us|89.6454
+WVM|worker-vm|syntax-query|warm_p99_us|246.2864
+WVM|worker-vm|syntax-query|warm_max_us|678.7777
+WVM|worker-vm|syntax-query|warm_over1ms|0.0000
+WVM_RUN_DONE|rc=0|1796793233
