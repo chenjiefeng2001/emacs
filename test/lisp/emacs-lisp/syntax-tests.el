@@ -22,6 +22,14 @@
 (require 'ert)
 (require 'syntax)
 
+(declare-function make-thread "thread.c"
+                  (function &optional name buffer-disposition isolated))
+(declare-function thread-join "thread.c" (thread &optional timeout))
+(declare-function channel-send "thread.c" (channel value))
+(declare-function channel-receive "thread.c" (channel))
+(declare-function make-channel "thread.c" ())
+(declare-function vm-main-p "thread.c" ())
+
 (ert-deftest syntax-propertize--shift-groups-and-backrefs ()
   "Test shifting of numbered groups and back-references in regexps."
   ;; A numbered group must be shifted.
@@ -279,6 +287,102 @@ as is and answers parser queries from it without rebuilding it."
             (should (car result))
             (should (equal (nth 1 result) expected))))
       (kill-buffer reference))))
+
+(ert-deftest buffer-snapshot-syntax-wire-round-trip ()
+  "A wire carrier decodes to the same tables and parser results."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert syntax-tests--snapshot-text)
+    (syntax-propertize (point-max))
+    (let* ((snapshot (buffer-snapshot))
+           (text (buffer-substring-no-properties (point-min) (point-max)))
+           (expected-props (syntax-tests--prop-signature (current-buffer)))
+           (expected-ppss (syntax-tests--ppss-signature (point-max)))
+           (wire (buffer-snapshot-syntax-properties-wire snapshot)))
+      (should (equal (plist-get wire :complete) t))
+      (should (stringp (plist-get wire :wire)))
+      (with-temp-buffer
+        (emacs-lisp-mode)
+        (insert text)
+        (buffer-snapshot-apply-syntax-properties wire)
+        (should (equal (syntax-tests--prop-signature (current-buffer))
+                       expected-props))
+        (should (equal (syntax-tests--ppss-signature (point-max))
+                       expected-ppss))
+        ;; Applying a carrier marks the buffer fully propertized.
+        (should-not syntax-propertize-function)))))
+
+(ert-deftest buffer-snapshot-syntax-wire-rejects-garbage ()
+  "A malformed wire carrier must signal instead of installing a table."
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t :wire "(buffer-snapshot-syntax-wire 99 [0 nil nil])")))
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t :wire "not a carrier")))
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t
+          :wire "(buffer-snapshot-syntax-wire 1 [0 nil nil]) junk")))
+  ;; A wire is data: `#.' must not evaluate even when the string is
+  ;; attacker-controlled.
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t
+          :wire "#.(setq buffer-snapshot-wire-pwned t)")))
+  (should-not (boundp 'buffer-snapshot-wire-pwned)))
+
+(ert-deftest buffer-snapshot-syntax-table-isolated-vm ()
+  "A raw table captured in the main VM crosses into an isolated VM.
+The worker must run with its own globals, install the same vector, and
+answer parser queries exactly as the main VM does."
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert syntax-tests--snapshot-text)
+    (syntax-propertize (point-max))
+    (let* ((snapshot (buffer-snapshot))
+           (text (buffer-substring-no-properties (point-min) (point-max)))
+           (carrier (buffer-snapshot-syntax-properties snapshot t))
+           (table (plist-get carrier :table))
+           (expected
+            (let (sigs)
+              (let ((pos 1))
+                (while (<= pos (point-max))
+                  (push (cons pos (syntax-tests--ppss-signature pos)) sigs)
+                  (setq pos (+ pos 7))))
+              (nreverse sigs)))
+           (req (make-channel))
+           (out (make-channel))
+           (worker
+            (make-thread
+             (lambda ()
+               (let ((msg (channel-receive req)))
+                 (with-temp-buffer
+                   (emacs-lisp-mode)
+                   (insert (nth 0 msg))
+                   (buffer-snapshot-apply-syntax-properties (nth 1 msg))
+                   (channel-send
+                    out
+                    (list (vm-main-p)
+                          (eq (buffer-snapshot--syntax-table) (nth 2 msg))
+                          (let (sigs)
+                            (dolist (pair (nth 3 msg))
+                              (push (cons (car pair)
+                                          (syntax-tests--ppss-signature
+                                           (car pair)))
+                                    sigs))
+                            (nreverse sigs)))))))
+             "carrier-isolated" nil t)))
+      (channel-send req (list text carrier table expected))
+      (let ((result (channel-receive out)))
+        (thread-join worker)
+        ;; The worker really ran in an isolated VM, saw the same vector
+        ;; object, and produced identical parser state.
+        (should-not (nth 0 result))
+        (should (nth 1 result))
+        (should (equal (nth 2 result) expected))))))
 
 (ert-deftest buffer-snapshot-syntax-table-falls-back ()
   "A raw table applied to a non-pristine buffer uses the entry path."

@@ -2032,3 +2032,109 @@ than a hidden fast path.
 Raw logs: `bench/results/wvm_raw_entries_r*.log`,
 `bench/results/wvm_raw_raw_r*.log` (git-ignored like the other result
 logs).
+
+### 19. Isolated-VM carrier proof and the process-boundary price (2026-12-10)
+
+Section 18 measured the raw carrier in the main VM and in a plain worker
+thread.  Two questions remained: does the carrier really cross into an
+**isolated** VM (private globals, own allocation point), and what would a
+genuinely separate **process** cost?  This section answers both and adds
+the wire form needed for the second.
+
+**Isolated VM, zero-copy.**  `buffer-snapshot-syntax-table-isolated-vm`
+starts the consumer with `make-thread`'s ISOLATED argument.  The worker
+asserts that `vm-main-p` is nil, that
+`buffer-snapshot--syntax-table` is the **same vector object** the main VM
+captured (`eq`, not a copy), and that every sampled `syntax-ppss` field
+matches the main thread.  The channel is intra-process and the heap is
+shared, so no serialization or copy takes place; the cost is only the
+queue cons and the thread switch.  This is the architecture the branch
+actually uses.
+
+**Wire carrier.**  `buffer-snapshot-syntax-properties-wire` returns
+`(:complete t :wire STRING)`, where STRING is
+`(buffer-snapshot-syntax-wire 1 TABLE)` printed with `print-circle nil`
+and `print-escape-nonascii t`.  `buffer-snapshot--decode-syntax-wire`
+checks the marker, version and type, and `buffer-snapshot-apply-syntax-properties`
+accepts `:wire` by decoding it first.  The wire is deliberately general:
+it prints whatever values the table holds, so every readably-printed
+`syntax-table` value survives.  It is not the default; in-process
+consumers keep using `:table` and share the vector.
+
+A genuine two-process check (`bench/worker_vm/wire_proc_check.el`, run
+once in each of two `emacs --batch` processes through three files) read a
+5001-segment heavy table in the second process (3 runs):
+
+| stage | value |
+| --- | --- |
+| text | 105180 chars |
+| wire | 69720 bytes |
+| encode | 1.2-2.6 ms |
+| decode | 1.0-1.9 ms |
+| apply | 0.14-0.18 ms |
+| sampled `syntax-ppss` | match |
+
+**Bench.**  `SS_WIRE=1` sends the wire instead of the raw vector; the
+worker decodes it before timing the install, so `wire_decode_ms` is the
+process-boundary cost and `apply_props_ms` stays comparable.  Same
+harness and knobs as section 18 (`SS_CARRY_PROPS=1`, `SS_SKIP_PARSE=1`,
+`SS_APPLY_BATCH=100`, heavy text, in-process channel, paired runs in one
+session; the runner is `bench/worker_vm/carrier_compare_run.sh`).  Host
+drift remains as in 11.6.
+
+20000 lines (100000 entries / 200001 segments; 3 paired rounds):
+
+| metric | entries | raw table | wire |
+| --- | --- | --- | --- |
+| capture/encode | 9.29-10.13 (median 9.89) | 7.43-9.27 (median 7.80) | 29.76-30.87 (median 30.29) |
+| decode | - | - | 112.90-122.93 (median 114.01) |
+| apply | 7.29-11.05 (median 7.93) | 0.46-0.54 (median 0.46) | 0.52-0.73 (median 0.53) |
+| worker total | 112.8-118.9 (median 117.6) | 89.6-107.9 (median 94.8) | 189.5-221.4 (median 203.4) |
+| wire bytes | - | - | 3149682 |
+
+100000 lines (500000 entries / 1000001 segments; 2 paired rounds):
+
+| metric | entries | raw table | wire |
+| --- | --- | --- | --- |
+| capture/encode | 448.2-1816.6 | 35.1-138.7 | 155.6-176.4 |
+| decode | - | - | 972.0-1011.5 |
+| apply | 76.8-128.5 | 2.39-3.18 | 2.39-2.71 |
+| wire bytes | - | - | 16522114 |
+
+The 100000-line rows have large host drift in insert and in the
+entries capture (448 vs 1817 ms), so only the wire encode/decode pair is
+stable enough to compare directly: encoding the printed table costs
+156-176 ms and decoding it costs 972-1012 ms, against 2.4-3.2 ms to
+install the shared vector.  At 20000 lines the same asymmetry is
+30 + 114 ms versus 0.46 ms.  The wire also allocates 3.1 MB / 16.5 MB in
+the consumer; at 20000 lines the wire runs' `ui_max_ms` (65-89 ms) is
+worse than the raw runs' (41-47 ms), consistent with that allocation and
+decode holding the lock, even though the install itself is unchanged.
+
+**Decision.**  A process boundary is not adopted.  For the same table it
+adds roughly two orders of magnitude of CPU and a multi-megabyte copy,
+while the intra-process isolated VM already has private globals and
+zero-copy handoff.  The wire path is kept as a verified seam for a future
+out-of-process worker, not as a production carrier.  It also documents
+the price a binary codec would have to beat; delta-encoding the starts
+and interning the few distinct values would shrink it, but that codec is
+not implemented.
+
+**Correctness.**  syntax 25/25 (new: wire round-trip, malformed wire
+rejection, and the isolated-VM carrier test), textprop 3/3, buffer 423
+pass + 1 skipped, editfns 33/33, threads 52/52.  `carry_props_check.el`
+now checks plain and heavy text in entries, raw and wire forms and prints
+`RESULT PASS` with 0 property/read/`syntax-ppss` mismatches; the wire form
+also decodes to a table structurally equal to the direct capture.
+
+**Residuals.**  The wire is the naive printed form; a delta/interned
+binary codec is future work and is not claimed.  `print-circle nil`
+means a circular `syntax-table` value would signal while encoding rather
+than travel; objects that `prin1` cannot read back (markers, buffers,
+windows) would make the wire unreadable, though `syntax-table` values are
+normally integers or conses and the in-process `:table` form has no such
+limit.  The wire decodes to a fresh vector, so values are `equal` but not
+`eq` to the producer's.  The 16 ms UI gate is still not decidable on this
+host.
+
+Wire logs: `bench/results/wvm_wire_*_r*.log` (git-ignored).

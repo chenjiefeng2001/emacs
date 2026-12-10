@@ -104,7 +104,7 @@ table just as it does from the interval tree."
           (setq pos (+ pos step)))
         (cons n mismatch)))))
 
-(defun cpc-check (name builder n expect-props &optional raw)
+(defun cpc-check (name builder n expect-props &optional raw wire)
   (let ((main (generate-new-buffer " *cpc-main*"))
         (work (generate-new-buffer " *cpc-work*"))
         (ok t))
@@ -117,8 +117,11 @@ table just as it does from the interval tree."
               ;; Propertize the whole buffer exactly as redisplay would.
               (car (syntax-ppss (point-max)))
               (let* ((snapshot (buffer-snapshot))
-                     (carrier (buffer-snapshot-syntax-properties
-                               snapshot raw))
+                     (carrier (if wire
+                                  (buffer-snapshot-syntax-properties-wire
+                                   snapshot)
+                                (buffer-snapshot-syntax-properties
+                                 snapshot raw)))
                      (text (buffer-substring-no-properties (point-min)
                                                            (point-max))))
                 (with-current-buffer work
@@ -128,16 +131,21 @@ table just as it does from the interval tree."
                   ;; The parser-side table and the values it points to
                   ;; must remain reachable across a collection.
                   (when (fboundp 'igc--collect) (igc--collect)))
-                (let* ((payload (if raw
-                                    (plist-get carrier :table)
-                                  (plist-get carrier :properties)))
-                       (nprops (length payload))
+                (let* ((payload (cond (wire
+                                       (buffer-snapshot--decode-syntax-wire
+                                        (plist-get carrier :wire)))
+                                      (raw (plist-get carrier :table))
+                                      (t (plist-get carrier :properties))))
+                       (tablep (or raw wire))
+                       (nprops (if tablep
+                                   (/ (length payload) 3)
+                                 (length payload)))
                        (pm (cpc-find-prop-mismatch main work))
                        (rm (cpc-find-read-mismatch main work))
                        (pp (cpc-find-ppss-mismatch main work 37)))
                   (cpc-emit "%s%s: chars=%d %s=%d carried=%s prop_mismatch=%S read_mismatch=%S ppss_n=%d ppss_mismatch=%S"
-                            name (if raw "/raw" "")
-                            chars (if raw "segs" "props") nprops
+                            name (cond (wire "/wire") (raw "/raw") (t ""))
+                            chars (if tablep "segs" "props") nprops
                             (if carrier "yes" "no")
                             pm rm (car pp) (cdr pp))
                   (when (and raw carrier (vectorp payload))
@@ -145,6 +153,13 @@ table just as it does from the interval tree."
                       (unless (eq payload
                                   (buffer-snapshot--syntax-table))
                         (cpc-emit "%s/raw: table was rebuilt" name)
+                        (setq ok nil))))
+                  (when (and wire carrier)
+                    ;; The wire decodes to a fresh table; it must still be
+                    ;; structurally the same as a direct capture.
+                    (with-current-buffer main
+                      (unless (equal payload (buffer-snapshot--syntax-table))
+                        (cpc-emit "%s/wire: decoded table differs" name)
                         (setq ok nil))))
                   (unless (and carrier (null pm) (null rm) (null (cdr pp))
                                (or (not expect-props) (> nprops 0)))
@@ -156,8 +171,13 @@ table just as it does from the interval tree."
 (let ((plain (cpc-check "plain" #'cpc-build-plain 2000 nil))
       (heavy (cpc-check "heavy" #'cpc-build-heavy 500 t))
       (plain-raw (cpc-check "plain" #'cpc-build-plain 2000 nil t))
-      (heavy-raw (cpc-check "heavy" #'cpc-build-heavy 500 t t)))
-  (cpc-emit "RESULT %s" (if (and plain heavy plain-raw heavy-raw) "PASS" "FAIL"))
-  (kill-emacs (if (and plain heavy plain-raw heavy-raw) 0 1)))
+      (heavy-raw (cpc-check "heavy" #'cpc-build-heavy 500 t t))
+      (plain-wire (cpc-check "plain" #'cpc-build-plain 2000 nil nil t))
+      (heavy-wire (cpc-check "heavy" #'cpc-build-heavy 500 t nil t)))
+  (cpc-emit "RESULT %s"
+            (if (and plain heavy plain-raw heavy-raw plain-wire heavy-wire)
+                "PASS" "FAIL"))
+  (kill-emacs (if (and plain heavy plain-raw heavy-raw plain-wire heavy-wire)
+                  0 1)))
 
 ;;; carry_props_check.el ends here

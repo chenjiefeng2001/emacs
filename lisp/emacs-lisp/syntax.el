@@ -535,6 +535,70 @@ See `buffer-snapshot-apply-syntax-properties'."
                 (list :complete t (if table :table :properties)
                       properties)))))))))
 
+(defconst buffer-snapshot-syntax-wire-version 1
+  "Version stamped into a `buffer-snapshot-syntax-properties-wire' string.")
+
+(defun buffer-snapshot--encode-syntax-wire (table)
+  "Return the printable wire form of parser-side TABLE.
+TABLE is the vector that `buffer-snapshot-syntax-properties' returns
+under `:table', or nil.  The result is one Lisp string; a process
+boundary can pass its bytes and the receiver can decode it with
+`buffer-snapshot--decode-syntax-wire'.  Printing is bounded by the
+table size, not by GC reachability, so `print-circle' stays nil and
+equal values are repeated instead of shared."
+  (let ((print-length nil)
+        (print-level nil)
+        (print-circle nil)
+        (print-escape-nonascii t))
+    (prin1-to-string (list 'buffer-snapshot-syntax-wire
+                           buffer-snapshot-syntax-wire-version
+                           table))))
+
+(defun buffer-snapshot--decode-syntax-wire (wire)
+  "Decode WIRE, a string from `buffer-snapshot--encode-syntax-wire'.
+Return the parser-side table (possibly nil).  Signal an error when WIRE
+is not a well-formed carrier of this version."
+  (unless (stringp wire)
+    (error "Syntax property wire is not a string"))
+  ;; The wire is data, even when it comes from another process: never let
+  ;; `#.' evaluate and never accept the circular syntax the encoder does
+  ;; not produce.
+  (let* ((read-eval nil)
+         (read-circle nil)
+         (read (read-from-string wire))
+         (form (car read))
+         (end (cdr read)))
+    (unless (and (consp form)
+                 (eq (car form) 'buffer-snapshot-syntax-wire)
+                 (eql (nth 1 form) buffer-snapshot-syntax-wire-version)
+                 (let ((table (nth 2 form)))
+                   (or (null table) (vectorp table)))
+                 ;; Ignore trailing whitespace, but not trailing forms:
+                 ;; a wire is exactly one carrier.
+                 (string-match-p "\\`[ \t\n\r]*\\'"
+                                 (substring wire end)))
+      (error "Malformed syntax property wire"))
+    (nth 2 form)))
+
+(defun buffer-snapshot-syntax-properties-wire (snapshot)
+  "Return SNAPSHOT's syntax properties as a printable wire carrier.
+The value is (:complete t :wire STRING) or nil, with the same
+completeness rules as `buffer-snapshot-syntax-properties'.  STRING is
+the parser-side table in a form a worker in another process can
+`read-from-string'; the receiver passes the plist to
+`buffer-snapshot-apply-syntax-properties'.
+
+This form exists for a process boundary.  Threads in the same process
+share the heap, so the `:table' form is strictly cheaper there: the
+consumer installs the same vector and nothing is printed or read.
+Decoding WIRE allocates a fresh table, so values are `equal' but not
+`eq' to the producer's."
+  (let ((captured (buffer-snapshot-syntax-properties snapshot t)))
+    (when captured
+      (list :complete t
+            :wire (buffer-snapshot--encode-syntax-wire
+                   (plist-get captured :table))))))
+
 (defun buffer-snapshot-apply-syntax-properties (properties &optional yield-every)
   "Apply PROPERTIES, from `buffer-snapshot-syntax-properties', to this buffer.
 The current buffer must hold exactly the snapshot text, at the same
@@ -558,7 +622,8 @@ repair them.
 
 When PROPERTIES was captured with a non-nil TABLE argument, the
 parser-side vector is installed as is instead of being rebuilt from
-entries.
+entries.  When it came from `buffer-snapshot-syntax-properties-wire',
+the wire string is decoded first, yielding a table this process owns.
 
 The whole batch is applied by one C call, which runs the buffer's
 modification hooks once rather than once per property range.  When
@@ -570,7 +635,10 @@ target buffer must be private to the calling thread for this to be
 safe, which is the case for a snapshot consumer's own copy."
   (when properties
     (let ((table (plist-get properties :table))
-          (props (plist-get properties :properties)))
+          (props (plist-get properties :properties))
+          (wire (plist-get properties :wire)))
+      (when (stringp wire)
+        (setq table (buffer-snapshot--decode-syntax-wire wire)))
       (cond
        ((vectorp table)
         (buffer-snapshot--apply-syntax-table table yield-every))

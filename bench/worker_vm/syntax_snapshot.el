@@ -53,6 +53,11 @@
 ;; vector the main VM built instead of rebuilding it (WORKER_VM.md
 ;; section 18).
 (defconst ss--raw-table (equal (getenv "SS_RAW_TABLE") "1"))
+;; SS_WIRE=1 serializes the raw table to a printable string in the main
+;; VM and decodes it in the worker.  This is the carrier a worker in a
+;; separate process would use; the in-process channel needs no such
+;; conversion (WORKER_VM.md section 19).
+(defconst ss--wire (equal (getenv "SS_WIRE") "1"))
 ;; SS_APPLY_BATCH controls cooperative yielding while the worker applies
 ;; carried properties: 0 disables it.  A large property set costs
 ;; O(#properties) `add-text-properties' calls, and the worker holds the
@@ -176,6 +181,8 @@
             (parse-slow nil)
             (insert-slow nil)
             (apply-ms 0.0)
+            (wire-decode-ms 0.0)
+            (wire-bytes 0)
             (t-all (float-time)))
         (with-temp-buffer
           (emacs-lisp-mode)
@@ -209,6 +216,18 @@
               (ss--yield))
             (setq insert-ms (ss--ms-since ti))
             (when carrier
+              ;; A wire carrier arrives as bytes (a string here); decoding
+              ;; allocates the table this VM will own.  Measure it apart
+              ;; from the install so the process-boundary cost is visible.
+              (let ((wire (plist-get carrier :wire)))
+                (when (stringp wire)
+                  (let ((td (float-time)))
+                    (setq carrier
+                          (list :complete t
+                                :table (buffer-snapshot--decode-syntax-wire
+                                        wire))
+                          wire-decode-ms (ss--ms-since td)
+                          wire-bytes (string-bytes wire)))))
               (let ((ta (float-time)))
                 (buffer-snapshot-apply-syntax-properties carrier ss--apply-batch)
                 (when ss--lookup-off
@@ -257,10 +276,11 @@
                                 parse-gt1 parse-gt5 parse-gt20 insert-gt5
                                 (prin1-to-string parse-slow)
                                 (prin1-to-string insert-slow)
-                                apply-ms)))
+                                apply-ms
+                                wire-decode-ms wire-bytes)))
     (error (channel-send out
                          (list 'error err nil nil nil nil nil nil nil
-                               nil nil nil nil nil nil nil)))))
+                               nil nil nil nil nil nil nil nil nil)))))
 
 (message "syntax-snapshot: start")
 ;; Attribution knob: MPS treats pause-time as a target for collector
@@ -287,8 +307,10 @@
          ;; worker must propertize itself.
          (tc (float-time))
          (carrier (when ss--carry-props
-                    (buffer-snapshot-syntax-properties
-                     snap ss--raw-table)))
+                    (if ss--wire
+                        (buffer-snapshot-syntax-properties-wire snap)
+                      (buffer-snapshot-syntax-properties
+                       snap ss--raw-table))))
          (capture-ms (* 1000 (- (float-time) tc)))
          (control (string= ss--mode "control"))
          (handoffs0 (worker-ui-handoffs))
@@ -322,13 +344,17 @@
     (ss--emit "carry_props" (if ss--carry-props 1.0 0.0))
     (ss--emit "props_carried" (if carrier 1.0 0.0))
     (ss--emit "props_count"
-              (float (let ((v (or (plist-get carrier :properties)
-                                  (plist-get carrier :table))))
-                       (if (plist-get carrier :table)
-                           ;; A raw table is three slots per segment.
-                           (/ (length v) 3)
-                         (length v)))))
-    (ss--emit "raw_table" (if ss--raw-table 1.0 0.0))
+              (if ss--wire
+                  -1.0
+                (float (let ((v (or (plist-get carrier :properties)
+                                    (plist-get carrier :table))))
+                         (if (plist-get carrier :table)
+                             ;; A raw table is three slots per segment.
+                             (/ (length v) 3)
+                           (length v))))))
+    (ss--emit "raw_table" (if (or ss--raw-table ss--wire) 1.0 0.0))
+    (ss--emit "wire" (if ss--wire 1.0 0.0))
+    (ss--emit "wire_encode_ms" (if ss--wire capture-ms 0.0))
     (ss--emit "capture_props_ms" capture-ms)
     (ss--emit "igc_pause" (string-to-number (or (getenv "SS_IGC_PAUSE") "0.01")))
     (ss--emit "no_propertize" (if ss--no-propertize 1.0 0.0))
@@ -371,6 +397,8 @@
           (ss--emit-raw "parse_slow" (nth 13 result))
           (ss--emit-raw "insert_slow" (nth 14 result))
           (ss--emit "apply_props_ms" (float (or (nth 15 result) 0.0)))
+          (ss--emit "wire_decode_ms" (float (or (nth 16 result) 0.0)))
+          (ss--emit "wire_bytes" (float (or (nth 17 result) 0.0)))
           (ss--emit "apply_batch" (float ss--apply-batch))
           (ss--emit "match" (if (and (numberp (nth 0 result))
                                      (= (nth 0 result) main-car)) 1.0 0.0)))))
