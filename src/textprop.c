@@ -74,6 +74,19 @@ text_read_only (Lisp_Object propval)
   xsignal0 (Qtext_read_only);
 }
 
+/* Worker-VM: drop a parser-side syntax table from B and, because an
+   indirect buffer edits the shared text, from its base buffer too.  Any
+   property edit makes the interval tree authoritative, so a carried
+   table must not shadow it.  */
+
+static void
+snap_prop_drop_table (struct buffer *b)
+{
+  b->syntax_props_ = Qnil;
+  if (b->base_buffer)
+    b->base_buffer->syntax_props_ = Qnil;
+}
+
 /* Prepare to modify the text properties of BUFFER from START to END.  */
 
 static void
@@ -85,7 +98,7 @@ modify_text_properties (Lisp_Object buffer, Lisp_Object start, Lisp_Object end)
   /* Worker-VM: the interval tree is about to become authoritative.
      Drop a parser-side syntax table so it cannot shadow the values
      being changed; the caller sees a buffer with no carried table.  */
-  buf->syntax_props_ = Qnil;
+  snap_prop_drop_table (buf);
 
   set_buffer_internal (buf);
 
@@ -907,6 +920,25 @@ narrowed and POSITION is at the end of the narrowed buffer, the result
 may be non-nil.  */)
   (Lisp_Object position, Lisp_Object prop, Lisp_Object object)
 {
+  /* Worker-VM: answer the two carried properties from the parser-side
+     table directly.  Going through `Ftext_properties_at' would build a
+     fresh plist just to read one of its two entries.  */
+  if (NILP (object))
+    XSETBUFFER (object, current_buffer);
+  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+    {
+      int slot = snap_prop_slot (prop);
+      if (slot >= 0)
+	{
+	  struct buffer *b = XBUFFER (object);
+	  ptrdiff_t pos = snap_prop_check_position (b, position);
+	  /* No character follows POSITION.  */
+	  if (pos == BUF_Z (b))
+	    return Qnil;
+	  ptrdiff_t seg = snap_prop_table_lookup (b->syntax_props_, pos);
+	  return seg < 0 ? Qnil : AREF (b->syntax_props_, 3 * seg + 1 + slot);
+	}
+    }
   return textget (Ftext_properties_at (position, object), prop);
 }
 
@@ -2006,7 +2038,19 @@ strategies against each other.  */)
 
   if (pristine && plain && nentries > 0)
     {
-      qsort (entries, nentries, sizeof *entries, snap_prop_entry_cmp);
+      /* Capture and table export both emit entries in (start, slot)
+	 order (see `buffer-snapshot--syntax-properties'), so the sort
+	 is only needed for a hand-built vector.  Checking is O(n) and
+	 cheaper than sorting on the hot path.  */
+      bool sorted = true;
+      for (ptrdiff_t k = 1; k < nentries; k++)
+	if (snap_prop_entry_cmp (&entries[k - 1], &entries[k]) > 0)
+	  {
+	    sorted = false;
+	    break;
+	  }
+      if (!sorted)
+	qsort (entries, nentries, sizeof *entries, snap_prop_entry_cmp);
       segs = xnmalloc (2 * nentries + 1, sizeof *segs);
       nsegs = snap_prop_build_segments (entries, nentries, beg, end, segs);
     }
@@ -2153,6 +2197,13 @@ set_text_properties (Lisp_Object start, Lisp_Object end, Lisp_Object properties,
 
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
+
+  /* A carried table is not in the interval tree, so the scans below
+     would not see the values a `set-text-properties' is replacing or
+     removing and could return without dropping the table.  Drop it
+     first, as any property edit does.  */
+  if (BUFFERP (object))
+    snap_prop_drop_table (XBUFFER (object));
 
   /* If we want no properties for a whole string,
      get rid of its intervals.  */
@@ -2333,6 +2384,12 @@ Use `set-text-properties' if you want to remove all text properties.  */)
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
 
+  /* The carried table is not in the interval tree: without dropping it
+     first, the "no properties on this interval" scan below would not see
+     the values being removed and would return without changing it.  */
+  if (BUFFERP (object))
+    snap_prop_drop_table (XBUFFER (object));
+
  retry:
   i = validate_interval_range (object, &start, &end, soft);
   if (!i)
@@ -2459,6 +2516,12 @@ Return t if any property was actually removed, nil otherwise.  */)
 
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
+
+  /* The carried table is not in the interval tree: without dropping it
+     first, the "no properties on this interval" scan below would not see
+     the values being removed and would return without changing it.  */
+  if (BUFFERP (object))
+    snap_prop_drop_table (XBUFFER (object));
 
   i = validate_interval_range (object, &start, &end, soft);
   if (!i)

@@ -330,7 +330,11 @@ cached old value across buffers."
                     (should (equal (with-current-buffer table-buf
                                      (get-char-property pos prop))
                                    (with-current-buffer tree-buf
-                                     (get-char-property pos prop)))))
+                                     (get-char-property pos prop))))
+                    (should (equal (with-current-buffer table-buf
+                                     (get-char-property-and-overlay pos prop))
+                                   (with-current-buffer tree-buf
+                                     (get-char-property-and-overlay pos prop)))))
                   (should (equal (with-current-buffer table-buf
                                    (syntax-tests--plist-signature
                                     (text-properties-at pos)))
@@ -347,6 +351,14 @@ cached old value across buffers."
                                      (previous-property-change pos nil limit))
                                    (with-current-buffer tree-buf
                                      (previous-property-change pos nil limit))))
+                    (should (equal (with-current-buffer table-buf
+                                     (next-char-property-change pos limit))
+                                   (with-current-buffer tree-buf
+                                     (next-char-property-change pos limit))))
+                    (should (equal (with-current-buffer table-buf
+                                     (previous-char-property-change pos limit))
+                                   (with-current-buffer tree-buf
+                                     (previous-char-property-change pos limit))))
                     (dolist (prop '(syntax-table syntax-multiline))
                       (should (equal (with-current-buffer table-buf
                                        (next-single-property-change
@@ -366,7 +378,7 @@ cached old value across buffers."
                                  (next-property-change (1+ i) nil t))))
                 ;; Range queries.
                 (dolist (range (list (cons 1 end) (cons 3 5) (cons 4 9)
-                                     (cons 5 8) (cons 2 end)))
+                                     (cons 5 8) (cons 2 end) (cons 9 4)))
                   (dolist (value (list nil t v1 v6))
                     (dolist (prop '(syntax-table syntax-multiline))
                       (should (equal (with-current-buffer table-buf
@@ -403,13 +415,47 @@ cached old value across buffers."
                                      (text-property-not-all (car range)
                                                             (cdr range)
                                                             prop value)))))))
+              ;; Narrowing bounds the scans, but the character at the
+              ;; narrowed end still reads its properties.
+              (dolist (buf (list table-buf tree-buf))
+                (with-current-buffer buf
+                  (narrow-to-region 4 9)))
+              (dotimes (i 6)
+                (let ((pos (+ 4 i)))
+                  (dolist (prop '(syntax-table syntax-multiline))
+                    (should (equal (with-current-buffer table-buf
+                                     (get-text-property pos prop))
+                                   (with-current-buffer tree-buf
+                                     (get-text-property pos prop))))
+                    (should (equal (with-current-buffer table-buf
+                                     (syntax-tests--plist-signature
+                                      (text-properties-at pos)))
+                                   (with-current-buffer tree-buf
+                                     (syntax-tests--plist-signature
+                                      (text-properties-at pos)))))
+                    (dolist (limit (list nil 6 9))
+                      (should (equal (with-current-buffer table-buf
+                                       (next-single-property-change
+                                        pos prop nil limit))
+                                     (with-current-buffer tree-buf
+                                       (next-single-property-change
+                                        pos prop nil limit))))
+                      (should (equal (with-current-buffer table-buf
+                                       (previous-single-property-change
+                                        pos prop nil limit))
+                                     (with-current-buffer tree-buf
+                                       (previous-single-property-change
+                                        pos prop nil limit)))))))
+              (dolist (buf (list table-buf tree-buf))
+                (with-current-buffer buf
+                  (widen)))
               ;; Copying text does not carry the table values: the
               ;; documented difference from the interval representation.
               (with-current-buffer table-buf
                 (let ((s (buffer-substring 3 5)))
                   (should-not (get-text-property 0 'syntax-table s))))))
         (kill-buffer table-buf)
-        (kill-buffer tree-buf))))))
+        (kill-buffer tree-buf)))))))
 
 (ert-deftest buffer-snapshot-apply-syntax-properties-edits-invalidate-table ()
   "A text change drops the parser-side syntax-property table."
@@ -452,6 +498,59 @@ cached old value across buffers."
         (should (= (length (buffer-snapshot--syntax-properties)) 0))
         (should (eq (get-text-property 1 'face) 'bold))
         (should-not (get-text-property 1 'syntax-table))))))
+
+(ert-deftest buffer-snapshot-apply-syntax-properties-removal-clears-table ()
+  "Removing properties drops the table even though it holds the values."
+  (with-temp-buffer
+    (insert "abcdef")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 1 3 'syntax-table '(1))
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      (dolist (edit (list (lambda ()
+                            (remove-text-properties
+                             1 3 '(syntax-table nil)))
+                          (lambda ()
+                            (remove-list-of-text-properties
+                             1 3 '(syntax-table)))
+                          (lambda ()
+                            (set-text-properties 1 3 nil))))
+        (with-temp-buffer
+          (insert "abcdef")
+          (buffer-snapshot-apply-syntax-properties carrier)
+          (should (equal (get-text-property 1 'syntax-table) '(1)))
+          (funcall edit)
+          ;; The table is indexed by text positions and does not live in
+          ;; the interval tree, so a property edit must drop it.
+          (should (= (length (buffer-snapshot--syntax-properties)) 0))
+          (should-not (get-text-property 1 'syntax-table)))))))
+
+(ert-deftest buffer-snapshot-apply-syntax-properties-indirect-edit-drops-base ()
+  "A property edit through an indirect buffer drops the base's table."
+  (with-temp-buffer
+    (insert "abcdef")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 1 3 'syntax-table '(1))
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      ;; Apply to a fresh buffer, so the fast path really installs the
+      ;; parser-side table rather than the fallback interval path.
+      (with-temp-buffer
+        (insert "abcdef")
+        (buffer-snapshot-apply-syntax-properties carrier)
+        (should (> (length (buffer-snapshot--syntax-properties)) 0))
+        (let ((base (current-buffer))
+              (indirect nil))
+          (unwind-protect
+              (progn
+                (setq indirect (make-indirect-buffer base " *indirect-edit*"))
+                (with-current-buffer indirect
+                  (put-text-property 1 2 'face 'bold))
+                (with-current-buffer base
+                  ;; The edit touched the shared text, hence the base's
+                  ;; table.
+                  (should (= (length (buffer-snapshot--syntax-properties)) 0))
+                  (should-not (get-text-property 1 'syntax-table))))
+            (when (buffer-live-p indirect)
+              (kill-buffer indirect))))))))
 
 (ert-deftest buffer-snapshot-syntax-properties-follow-swapped-text ()
   "`buffer-swap-text' moves the parser-side table with the text."

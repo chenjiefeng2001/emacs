@@ -1803,6 +1803,115 @@ reads the table directly, section 15), so the cost only reaches Lisp
 that reads carried syntax properties and does not touch the consumer's
 hot path.  Caching one plist per segment would remove the allocation and
 give back exactly the memory the table was introduced to save, so the
-4-16% is accepted and recorded rather than optimised away.
+4-16% is accepted and recorded rather than optimised away.  Section 17
+later removes the plist construction from `get-text-property` itself,
+without a per-segment cache.
 
 Raw log: `bench/results/wvm_side_table_read.log`.
+
+### 17. Apply/read micro-optimisations and a property-edit audit (2026-12-10)
+
+Two small optimisations, then the first audit of the table lifecycle after
+sections 15 and 16.  The audit found two real ways to leave a stale table
+behind; both are fixed here.
+
+**Sort skip in the batch apply.**  Capture and the table export both emit
+entries in `(start, slot)` order, so the fast path now checks that order in
+O(n) and only calls `qsort` for a hand-built vector that is not sorted.
+The segment builder still rejects overlapping same-property entries, so the
+fallback behaviour is unchanged.
+
+Same bench as section 15 (20000 lines, 4606680 chars, 100000 entries,
+7 rounds): table install 3.1-9.0 ms (median 3.6, first round cold), public
+apply 3.2-9.9 ms (median 3.6), capture 7.3-15.2 ms.  Section 15 recorded
+8.1-13.3 ms for the install with the unconditional `qsort`.  The two runs
+are different sessions and section 11.6 warns of 1.5-2x host drift, so the
+comparison is only indicative; the mechanism (linear check instead of a
+comparison sort on already-sorted input) is strictly cheaper.
+
+**`get-text-property` reads the table directly.**  `Fget_text_property` now
+answers `syntax-table` and `syntax-multiline` from the covering segment
+itself, with the same position/narrowing rules as `Ftext_properties_at`,
+instead of building a fresh plist and running `textget` on it.  The read
+bench (7 rounds): `get` ratio (tree/table) 0.65-1.01, median 0.97, against
+0.87-0.96 in section 16.  The wall-time difference is not resolvable above
+host noise, but the two conses per call are gone.  The other reads are
+unchanged.
+
+**Audit finding: property removal was a no-op on a table buffer.**
+`remove-text-properties`, `remove-list-of-text-properties` and
+`set-text-properties` inspect the interval tree to decide whether anything
+needs changing.  The table is invisible to that scan, so on a table buffer
+they returned without clearing it: `(remove-text-properties ... '(syntax-table nil))`
+left the carried values readable and visible to the parser.  These
+functions now drop the table (for the whole buffer) before the scan.  This
+matches the existing contract that any property edit discards the table; it
+is not materialised into intervals, so carried values outside the edited
+range go too.  A new ERT test applies a carrier to a fresh buffer and
+removes it with both APIs, asserting the table is empty and the read is nil.
+
+**Audit finding: an indirect-buffer property edit did not clear the base's
+table.**  `modify_text_properties` cleared only the buffer it was given, but
+an indirect buffer shares its base's text and interval tree.  Editing a
+property through an indirect buffer therefore left the base's table alive
+next to newly non-default intervals, breaking the exclusivity that the read
+and parse paths rely on.  A new `snap_prop_drop_table` clears the buffer and
+its base, and is now used by `modify_text_properties` and the removal/set
+functions.  A test applies to a fresh base, creates an indirect buffer,
+edits a property there, and checks that the base's table is gone.
+
+Still different: an indirect buffer does not inherit the table.  Reads and
+parsing on the indirect buffer see none of the carried values even though
+the base does.  The consumer contract is one private parse copy per query
+and never creates indirect buffers, so this is recorded rather than fixed;
+making every lookup fall back to `base_buffer->syntax_props_` would close it.
+
+**Other audit results, no change made.**
+
+- GC and dump: `syntax_props_` is a Lisp slot before
+  `cursor_in_non_selected_windows_`, so `fix_vectorlike`/`fix_buffer` scans
+  it, `ALLOCATE_PSEUDOVECTOR`'s size covers it, and the dump sees it.  The
+  temporary entry/segment arrays hold only integers and indexes; the table
+  vector is a C local pinned by the conservative stack scan across
+  `thread-yield`.  No new root is needed.
+- Invalidation coverage: text change (`buffer_rope_before_change`, base
+  too), property edit (`modify_text_properties` and the removal/set
+  functions, base too), `set-buffer-multibyte`, `buffer-swap-text`, and
+  `reset_buffer`.  `set-buffer-multibyte` and `buffer-swap-text` reject
+  indirect buffers.  Narrowing and widening do not touch the table because
+  positions are absolute.  The interval reset in `decide_coding_unwind`
+  only runs on a buffer that was empty before the read, so no table can be
+  stale there.
+- Error-path leak: `Fbuffer_snapshot__apply_syntax_properties` allocates
+  `entries`/`segs` before `modify_text_properties`, whose before-change
+  hooks (or a read-only buffer) can signal; those allocations are then not
+  freed.  Cold path, left as is.
+- An all-empty carrier leaves `low = BUF_Z` and `high = BUF_BEG` and calls
+  `modify_text_properties` with a reversed range.  It is harmless
+  (`verify_interval_modification` swaps, and no text changes) but it bumps
+  MODIFF and runs the hooks for nothing.  Left as is.
+- `get-text-property`'s direct branch does not merge a stray interval plist
+  the way `Ftext_properties_at` does.  The exclusivity invariant makes that
+  unreachable, and the indirect-edit fix closes the one path that could
+  have broken it.
+- NO-FAST consistency: the fallback installs real intervals and runs the
+  per-entry modification hooks, i.e. the old path; the fast path runs them
+  once for the whole batch.  Both mark the buffer fully propertized in
+  Lisp.  The differential ERT test compares every read API at every
+  position and they agree.
+- The parser only consults the table when `parse_sexp_lookup_properties` is
+  non-nil; apply sets it.  Clearing it makes the parser ignore both
+  representations consistently.
+- Text copying (`buffer-substring`, insertion inheritance) still does not
+  carry the table values, as recorded in sections 15 and 16 and in the Lisp
+  docstring.
+
+**Correctness.**  syntax 15/15 (two new lifecycle tests; the differential
+test now also covers `get-char-property-and-overlay`,
+`next`/`previous-char-property-change`, reads while narrowed, and a reversed
+range), textprop 3/3, buffer 423 pass + 1 skipped, editfns 33/33, threads
+52/52.  `carry_props_check.el` PASSes on plain and heavy text with 0
+property/read/`syntax-ppss` mismatches.
+
+Raw logs: `bench/results/wvm_bulk_transfer.log`,
+`bench/results/wvm_side_table_read.log`.
