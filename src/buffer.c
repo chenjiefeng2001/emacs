@@ -1708,6 +1708,10 @@ buffer as BUFFER.  */)
 
 #define ROPE_NODE_SIZE 6
 
+/* Nominal leaf size, in characters.  Seam coalescing may make a leaf up
+   to twice this size (see rope_leaves_mergeable_p).  */
+enum { ROPE_LEAF_CHARS = 4096 };
+
 enum
 {
   ROPE_LEFT,
@@ -1720,6 +1724,8 @@ enum
 
 /* Leaves are strings (or nil for the empty rope); nodes are vectors of
    ROPE_NODE_SIZE elements.  Nodes are never mutated after creation.  */
+static ptrdiff_t rope_leaf_count (Lisp_Object);
+
 static bool
 rope_node_p (Lisp_Object x)
 {
@@ -1832,9 +1838,9 @@ rope_balance (Lisp_Object left, Lisp_Object right)
   return rope_node (left, right);
 }
 
-/* Balanced concatenation.  */
+/* Balanced concatenation, without coalescing the seam leaves.  */
 static Lisp_Object
-rope_join (Lisp_Object a, Lisp_Object b)
+rope_join_raw (Lisp_Object a, Lisp_Object b)
 {
   if (NILP (a))
     return b;
@@ -1846,15 +1852,114 @@ rope_join (Lisp_Object a, Lisp_Object b)
     {
       eassert (rope_node_p (a));
       return rope_balance (AREF (a, ROPE_LEFT),
-			   rope_join (AREF (a, ROPE_RIGHT), b));
+			   rope_join_raw (AREF (a, ROPE_RIGHT), b));
     }
   if (hb > ha + 1)
     {
       eassert (rope_node_p (b));
-      return rope_balance (rope_join (a, AREF (b, ROPE_LEFT)),
+      return rope_balance (rope_join_raw (a, AREF (b, ROPE_LEFT)),
 			   AREF (b, ROPE_RIGHT));
     }
   return rope_node (a, b);
+}
+
+/* The extreme leaves of ROOT, which may be nil for an empty rope.  */
+static Lisp_Object
+rope_leftmost_leaf (Lisp_Object root)
+{
+  while (rope_node_p (root))
+    root = AREF (root, ROPE_LEFT);
+  return root;
+}
+
+static Lisp_Object
+rope_rightmost_leaf (Lisp_Object root)
+{
+  while (rope_node_p (root))
+    root = AREF (root, ROPE_RIGHT);
+  return root;
+}
+
+/* Return true when the two leaves on a join seam should be replaced by
+   one leaf.  The left side of the test keeps bulk construction cheap:
+   a fresh rope is built from full leaves and only its last, partial
+   leaf is merged.  The size cap lets an edited leaf absorb its
+   neighbours up to twice the nominal size, which is what keeps the
+   leaf count from growing by one per edit.  */
+static bool
+rope_leaves_mergeable_p (Lisp_Object a, Lisp_Object b)
+{
+  if (!STRINGP (a) || !STRINGP (b)
+      || STRING_MULTIBYTE (a) != STRING_MULTIBYTE (b))
+    return false;
+  ptrdiff_t ac = SCHARS (a), bc = SCHARS (b);
+  return (ac < ROPE_LEAF_CHARS || bc < ROPE_LEAF_CHARS)
+    && ac + bc <= 2 * ROPE_LEAF_CHARS;
+}
+
+static Lisp_Object
+rope_merge_leaves (Lisp_Object a, Lisp_Object b)
+{
+  ptrdiff_t ac = SCHARS (a), bc = SCHARS (b);
+  ptrdiff_t ab = SBYTES (a), bb = SBYTES (b);
+  Lisp_Object s = (STRING_MULTIBYTE (a)
+		   ? make_uninit_multibyte_string (ac + bc, ab + bb)
+		   : make_uninit_string (ab + bb));
+  memcpy (SDATA (s), SDATA (a), ab);
+  memcpy (SDATA (s) + ab, SDATA (b), bb);
+  return s;
+}
+
+/* Remove the extreme leaf of ROOT, keeping the AVL invariant.  */
+static Lisp_Object
+rope_drop_rightmost (Lisp_Object root)
+{
+  if (STRINGP (root))
+    return Qnil;
+  eassert (rope_node_p (root));
+  Lisp_Object left = AREF (root, ROPE_LEFT);
+  Lisp_Object right = AREF (root, ROPE_RIGHT);
+  if (STRINGP (right))
+    return left;
+  return rope_balance (left, rope_drop_rightmost (right));
+}
+
+static Lisp_Object
+rope_drop_leftmost (Lisp_Object root)
+{
+  if (STRINGP (root))
+    return Qnil;
+  eassert (rope_node_p (root));
+  Lisp_Object left = AREF (root, ROPE_LEFT);
+  Lisp_Object right = AREF (root, ROPE_RIGHT);
+  if (STRINGP (left))
+    return right;
+  return rope_balance (rope_drop_leftmost (left), right);
+}
+
+/* Balanced concatenation that also merges the two leaves on the seam
+   when the result stays within two nominal leaves.  Each merge removes
+   a leaf, so the recursion terminates; in practice it stops after one
+   or two steps, which is what prevents an edit from adding a leaf.
+   Recursive joins use rope_join_raw so a merge never triggers an
+   unbounded cascade.  */
+static Lisp_Object
+rope_join (Lisp_Object a, Lisp_Object b)
+{
+  if (NILP (a))
+    return b;
+  if (NILP (b))
+    return a;
+
+  Lisp_Object la = rope_rightmost_leaf (a);
+  Lisp_Object lb = rope_leftmost_leaf (b);
+  if (rope_leaves_mergeable_p (la, lb))
+    {
+      Lisp_Object merged = rope_merge_leaves (la, lb);
+      Lisp_Object rest = rope_join_raw (rope_drop_rightmost (a), merged);
+      return rope_join_raw (rest, rope_drop_leftmost (b));
+    }
+  return rope_join_raw (a, b);
 }
 
 /* Split a string into an immutable prefix and suffix at character K.  */
@@ -1976,20 +2081,29 @@ rope_leaf_from_buffer (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
 }
 
 /* Build a balanced rope for characters [CS,CE) of B's text.  */
-enum { ROPE_LEAF_CHARS = 4096 };
 
-/* Number of incremental edits allowed before the rope is rebuilt from
-   the gap buffer.  A rope that is edited incrementally can accumulate
-   one small leaf per edit, even when the text size does not grow, and
-   both diff and text extraction walk the leaves.  Dropping the rope
-   after one ideal-leaf-set worth of edits keeps the leaf count within
-   about twice the compact count and amortizes the rebuild to about
-   ROPE_LEAF_CHARS bytes of copying per edit.  */
+/* The leaf count is checked every this many incremental edits.  The
+   check itself walks the tree, so it must not run on every keystroke;
+   coalescing keeps the tree compact in between.  */
 static ptrdiff_t
-rope_edit_budget (struct buffer *b)
+rope_leaf_check_interval (struct buffer *b)
 {
   ptrdiff_t chars = BUF_Z (b) - BUF_BEG (b);
   return max (1024, chars / ROPE_LEAF_CHARS);
+}
+
+/* Leaves a maintained rope may have before it is considered
+   fragmented.  Coalescing makes a leaf up to twice the nominal size,
+   so a healthy tree has at least `chars / (2 * ROPE_LEAF_CHARS)'
+   leaves; allow twice the nominal count plus a fixed slack for small
+   buffers.  */
+static ptrdiff_t
+rope_leaf_limit (struct buffer *b)
+{
+  if (FIXNUMP (Vbuffer_snapshot_rope_leaf_limit))
+    return XFIXNUM (Vbuffer_snapshot_rope_leaf_limit);
+  ptrdiff_t chars = BUF_Z (b) - BUF_BEG (b);
+  return max (16, 2 * (chars / ROPE_LEAF_CHARS + 1));
 }
 
 static Lisp_Object
@@ -1999,7 +2113,15 @@ rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
   for (ptrdiff_t p = cs; p < ce; )
     {
       ptrdiff_t e = min (ce, p + ROPE_LEAF_CHARS);
-      root = rope_join (root, rope_leaf_from_buffer (b, p, e));
+      Lisp_Object leaf = rope_leaf_from_buffer (b, p, e);
+      /* Bulk construction emits full leaves, which are never worth
+         coalescing; only the final, possibly short leaf is.  Using the
+         raw join for the full ones keeps the build at one height walk
+         per leaf instead of adding a merge probe.  */
+      if (e < ce)
+	root = rope_join_raw (root, leaf);
+      else
+	root = rope_join (root, leaf);
       p = e;
     }
   return root;
@@ -2007,8 +2129,10 @@ rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
 
 /* Diagnostic counter: how many times a snapshot had to rebuild the
    rope from the gap buffer instead of reusing an incrementally updated
-   one.  Exposed to Lisp so tests can prove the fast path is taken.  */
-static uintmax_t rope_rebuild_count;
+   one.  Exposed to Lisp so tests can prove the fast path is taken.
+   Rebuilds can run in different threads, so the counter is updated
+   atomically; it is diagnostic, and a relaxed order is enough.  */
+static unsigned int rope_rebuild_count;
 
 /* Return the rope matching B's current text, rebuilding it if a change
    was not applied incrementally.  */
@@ -2019,7 +2143,7 @@ buffer_rope_sync (struct buffer *b)
       && b->text->rope_modiff == b->text->chars_modiff)
     return b->text->rope;
 
-  rope_rebuild_count++;
+  __atomic_add_fetch (&rope_rebuild_count, 1, __ATOMIC_RELAXED);
   Lisp_Object root = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
   b->text->rope = root;
   b->text->rope_modiff = b->text->chars_modiff;
@@ -2084,14 +2208,19 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
       return;
     }
 
-  /* Stop maintaining a rope that has fragmented after many small
-     edits; the next snapshot rebuilds a compact tree.  The edit that
-     trips the budget is not applied here, but the buffer text already
-     contains it, so the rebuild picks it up.  */
-  if (b->text->rope_edit_count >= rope_edit_budget (b))
+  /* Coalescing on every join keeps the tree compact, so this is a
+     periodic safety check rather than the primary fragmentation
+     defence.  A rope built by a path that skipped the coalescing
+     (an old dump, or hooks that were bypassed) is dropped here and
+     rebuilt from the text by the next snapshot.  */
+  if (b->text->rope_edit_count >= rope_leaf_check_interval (b))
     {
-      buffer_rope_drop (b);
-      return;
+      if (rope_leaf_count (b->text->rope) > rope_leaf_limit (b))
+	{
+	  buffer_rope_drop (b);
+	  return;
+	}
+      b->text->rope_edit_count = 0;
     }
 
   ptrdiff_t off = charpos - BUF_BEG (b);
@@ -2599,18 +2728,35 @@ DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
 A snapshot normally reuses the incrementally maintained immutable rope;
 this counts the fallbacks: first use, a change that bypassed the
-modification hooks, or a rope dropped after reaching its edit budget.
-Intended for tests and diagnostics.  */)
+modification hooks, a multibyte representation change, or a rope that
+exceeded its leaf limit and was dropped.  Intended for tests and
+diagnostics.  */)
   (void)
 {
-  return make_fixnum (rope_rebuild_count);
+  return make_fixnum (__atomic_load_n (&rope_rebuild_count, __ATOMIC_RELAXED));
+}
+
+DEFUN ("buffer-snapshot-rope-leaves", Fbuffer_snapshot_rope_leaves,
+       Sbuffer_snapshot_rope_leaves, 1, 1, 0,
+       doc: /* Return the number of leaf strings in SNAPSHOT's rope.
+This walks the tree, so it is O(number of leaves); it exists to check
+that incremental edits keep the rope compact.  Intended for tests and
+diagnostics.  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  return make_fixnum (rope_leaf_count (XBUFFER_SNAPSHOT (snapshot)->rope));
 }
 
 DEFUN ("buffer-snapshot-valid-p", Fbuffer_snapshot_valid_p,
        Sbuffer_snapshot_valid_p, 1, 1, 0,
        doc: /* Non-nil if SNAPSHOT's buffer has not changed since the snapshot.
-A stale snapshot is not an error: the optimistic-commit rule is to
-discard the result computed from it.  */)
+Only the buffer *text* is tracked: a change that edits text properties
+without changing characters does not make the snapshot stale, and
+`buffer-snapshot-diff' never reports property changes.  The worker VM is
+a text channel; the main VM keeps the authoritative property and
+syntax state.  A stale snapshot is not an error: the optimistic-commit
+rule is to discard the result computed from it.  */)
   (Lisp_Object snapshot)
 {
   CHECK_BUFFER_SNAPSHOT (snapshot);
@@ -7141,6 +7287,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_substring);
   defsubr (&Sbuffer_snapshot_diff);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
+  defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
   defsubr (&Srename_buffer);
   defsubr (&Sother_buffer);
@@ -7174,6 +7321,14 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Soverlay_get);
   defsubr (&Soverlay_put);
   defsubr (&Srestore_buffer_modified_p);
+
+  DEFVAR_LISP ("buffer-snapshot-rope--leaf-limit",
+	       Vbuffer_snapshot_rope_leaf_limit,
+	       doc: /* Internal.  Override the snapshot rope's leaf limit.
+When nil, the limit is computed from the buffer size.  A fixnum forces
+the fragmentation fallback at the next periodic check; tests use this.
+Do not set this in user code.  */);
+  Vbuffer_snapshot_rope_leaf_limit = Qnil;
 
   DEFSYM (Qautosaved, "autosaved");
 

@@ -8902,34 +8902,51 @@ Finally, kill the buffer and its temporary file."
               (setq text ctext
                     prev cur))))))))
 
-(ert-deftest buffer-snapshot-rope-edit-budget ()
-  "A long edit run drops and compacts the rope, and diffs stay correct."
+(ert-deftest buffer-snapshot-rope-coalesces-edits ()
+  "Scattered small edits do not add a leaf per edit."
   (with-temp-buffer
     (insert (make-string 5000 ?a))
     (let* ((prev (buffer-snapshot))
            (text (buffer-snapshot-text prev))
            (reb0 (buffer-snapshot-rope-rebuilds)))
-      ;; The budget floor is 1024 edits, so 1500 scattered inserts cross it.
-      (dotimes (i 1500)
+      ;; 2 000 edits grow the text by 2 000 characters, i.e. at most one
+      ;; nominal leaf; a rope that gained one leaf per edit would have
+      ;; thousands.
+      (dotimes (i 2000)
         (goto-char (1+ (% (* i 37) (buffer-size))))
         (insert "x")
         (let* ((cur (buffer-snapshot))
                (ctext (buffer-snapshot-text cur))
                (diff (buffer-snapshot-diff prev cur)))
-          ;; This includes the diff across a compaction, where the two
-          ;; ropes share no leaves and the prefix walk compares bytes.
+          ;; This includes diffs across coalesced leaves, where the two
+          ;; snapshots share only the untouched subtrees.
           (should (equal (buffer-snapshot--apply-diff text diff) ctext))
           (setq prev cur
                 text ctext)))
-      (should (> (- (buffer-snapshot-rope-rebuilds) reb0) 0))
-      ;; A fresh budget starts at the rebuilt rope: 50 further edits do
-      ;; not rebuild it again.
-      (let ((reb1 (buffer-snapshot-rope-rebuilds)))
-        (dotimes (i 50)
-          (goto-char (1+ (% (* i 11) (buffer-size))))
-          (insert "y"))
-        (buffer-snapshot)
-        (should (= (buffer-snapshot-rope-rebuilds) reb1))))))
+      (let ((limit (* 2 (1+ (/ (buffer-size) 4096)))))
+        (should (<= (buffer-snapshot-rope-leaves prev) limit)))
+      ;; Coalescing keeps the rope under its limit, so no fallback
+      ;; rebuild is needed.
+      (should (= (buffer-snapshot-rope-rebuilds) reb0)))))
+
+(ert-deftest buffer-snapshot-rope-fragmentation-fallback ()
+  "A rope over the leaf limit is dropped and rebuilt."
+  (with-temp-buffer
+    (insert (make-string 20000 ?a))
+    (let ((buffer-snapshot-rope--leaf-limit 1))
+      (let* ((prev (buffer-snapshot))
+             (reb0 (buffer-snapshot-rope-rebuilds))
+             (text (buffer-snapshot-text prev)))
+        (dotimes (i 1200)
+          (goto-char (1+ (% (* i 37) (buffer-size))))
+          (insert "x")
+          (let* ((cur (buffer-snapshot))
+                 (ctext (buffer-snapshot-text cur))
+                 (diff (buffer-snapshot-diff prev cur)))
+            (should (equal (buffer-snapshot--apply-diff text diff) ctext))
+            (setq prev cur
+                  text ctext)))
+        (should (> (buffer-snapshot-rope-rebuilds) reb0))))))
 
 (ert-deftest buffer-snapshot-diff-type-check ()
   (with-temp-buffer
@@ -9192,5 +9209,24 @@ Finally, kill the buffer and its temporary file."
         (should (equal (buffer-snapshot-text (buffer-snapshot))
                        (buffer-string)))
         (should (= (buffer-snapshot-rope-rebuilds) rebuilds))))))
+
+(ert-deftest buffer-snapshot-property-edits-are-not-text ()
+  "Pin the deliberate text-only boundary of the worker snapshot.
+The worker VM carries characters, not intervals: a property-only edit
+neither invalidates the snapshot nor shows up in its diff, while a
+character edit after it is still detected."
+  (with-temp-buffer
+    (insert "abc")
+    (let ((s0 (buffer-snapshot))
+          (rebuilds (buffer-snapshot-rope-rebuilds)))
+      (put-text-property 1 2 'face 'bold)
+      (should (buffer-snapshot-valid-p s0))
+      (should-not (buffer-snapshot-diff s0 (buffer-snapshot)))
+      (goto-char (point-max))
+      (insert "d")
+      (should-not (buffer-snapshot-valid-p s0))
+      (should (equal (buffer-snapshot-diff s0 (buffer-snapshot))
+                     [3 3 "d"]))
+      (should (= (buffer-snapshot-rope-rebuilds) rebuilds)))))
 
 ;;; buffer-tests.el ends here

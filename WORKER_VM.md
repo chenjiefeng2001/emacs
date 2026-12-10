@@ -2764,3 +2764,126 @@ Bench: `bench/worker_vm/rope_frag.el` (fragmentation and rebuild);
 `bench/worker_vm/snapshot_diff.el` (components).  Probes live outside
 the repository; the measurements above are reproducible with the same
 batch binary and the sizes stated.
+
+### 24. Coalescing instead of budgeting: closing the section 23 residuals (2026-12-11)
+
+Section 23 bounded the one-leaf-per-edit defect with an edit budget that
+threw the rope away and rebuilt it.  That fixed the unbounded case but
+left an O(text) rebuild, and a linear first diff, every
+`chars / 4096` edits.  This section removes the cause instead of
+amortising it: `rope_join` now coalesces the two leaves on the join
+seam, so an edit reuses one leaf instead of adding a small one.  The
+budget is therefore gone; what remains is a periodic leaf-count check
+that only fires on a rope built by a path that bypassed coalescing.
+This section supersedes the fragmentation residuals in 23.6.
+
+#### 24.1 The change
+
+- `rope_join` (the balanced concatenation) now finds the rightmost leaf
+  of the left operand and the leftmost leaf of the right operand, and
+  replaces them with one string when the result stays within
+  `2 * ROPE_LEAF_CHARS`.  At least one side must be under the nominal
+  4 096 characters, so two full leaves are never copied.  The merge
+  runs two `rope_join_raw` calls, which cannot cascade; one merge per
+  join keeps a normal edit from adding a leaf.  A leaf that has grown
+  to the 8 192-character cap does split, so the count can still creep
+  up slowly, but only after thousands of edits into one leaf.
+- `rope_from_buffer_range` (bulk build) uses the raw join for all but
+  the final leaf, so the initial build still costs one height walk per
+  leaf.  Only the last, possibly short, leaf is coalesced.
+- `struct buffer_text.rope_edit_count` is now a *sampling* counter, not
+  a budget: `buffer_rope_after_change` checks the real leaf count every
+  `max (1024, chars / 4096)` edits and drops the rope only if it is
+  above `max (16, 2 * (chars / 4096 + 1))`.  Coalescing normally keeps
+  the count near `chars / 8192`, so the check never triggers; a rope
+  that skipped coalescing (an old dump, a bypassed hook) is still
+  caught.
+- `rope_rebuild_count` is now `unsigned int` updated with
+  `__atomic_add_fetch`/`__atomic_load_n` (relaxed): it is diagnostic,
+  but the old `++` could lose increments across threads.
+- `buffer-snapshot-rope-leaves` exposes the leaf count for tests; the
+  internal variable `buffer-snapshot-rope--leaf-limit` forces the
+  fallback in the fragmentation test.  `buffer-snapshot-valid-p`'s doc
+  string now states the text-only boundary (property edits are not
+  seen) and an ERT pins it.
+- No `buffer_text` layout change: the existing counter is reused.
+
+#### 24.2 Leaf growth is gone
+
+`bench/worker_vm/rope_frag.el', 20 000 scattered one-character inserts,
+one process per size; "fresh" is the same text inserted into a new
+buffer in the same process (the host-independent comparison):
+
+| chars | edited leaves | fresh leaves | edited diff p50 | fresh diff p50 | edited text | fresh text | rebuild delta |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 M | 131 | 249 | 5.7 us | 7.6 us | 165 us | 249 us | 0 |
+| 10 M | 1 268 | 2 446 | 16.5 us | 34.3 us | 1.9 ms | 2.6 ms | 0 |
+| 40 M | 5 056 | 9 770 | 59.8 us | 150.4 us | 7.8 ms | 8.1 ms | 0 |
+
+The edited rope has *fewer* leaves than a fresh one, because coalescing
+lets leaves grow to 8 192 characters; the snapshot after the edit run is
+O(1) (8-17 us across runs), not a rebuild.  Before this change the same
+1 MB run performed about 19 rebuilds (20 000 / 1 024).  Diffs and text
+extraction are at parity with a fresh rope of the same text, which is
+the property section 23 could only reach by rebuilding.
+
+#### 24.3 The rebuild tail is now a fallback
+
+A rebuild can still be forced (first snapshot, a change that bypassed
+the modification hooks, a multibyte toggle, or the leaf-limit check).
+This host drifted by 2-8x during the session, so absolute numbers below
+are ranges over runs and must be read within a run, not against section
+23:
+
+| chars | clean first snapshot | forced rebuild with a live previous snapshot | first diff after it |
+| --- | --- | --- | --- |
+| 1 M | 3.4-9.2 ms | 31-35 ms | 0.8-1.8 ms |
+| 10 M | 56-122 ms | 83 ms | 11.6-13.6 ms |
+| 40 M | 400-609 ms | 360 ms | 35.4 ms |
+
+The clean rebuild is the same order as section 23 (it is the rope build
+from the gap buffer).  The forced column is larger because the previous
+snapshot keeps the old rope alive while the new one is allocated, and
+MPS then takes a collection inside the timed region; the audit now
+calls `garbage-collect` before timing, but the allocation burst itself
+can still collect.  That is the known MPS pause tail, not extra rope
+work.  Its practical weight is now low: ordinary editing no longer
+rebuilds, so the tail is paid only when a fallback fires.
+
+#### 24.4 Residual disposition
+
+| section 23 residual | disposition |
+| --- | --- |
+| O(n) rebuild tail once per `chars / 4096` edits | **fixed in frequency**: seam coalescing keeps the leaf count at or below the compact count, so the periodic rebuild is gone (0 rebuilds in 20 000 edits at 1-40 MB).  A fallback rebuild is still O(text) and remains an MPS-pause-attributable tail. |
+| Linear first diff after a rebuild | **accepted, now rare**: it costs ~0.8 us/KB and only follows a fallback rebuild.  Skipping it would need content-hashed or persistently identified leaves, whose per-edit cost would exceed the rare rebuild; the main remaining trigger (the multibyte toggle) is a wholesale replacement anyway. |
+| Budget counts edits, not leaves | **fixed**: the fallback compares the real leaf count; the edit interval is only the sampling rate. |
+| Small-buffer floor can accumulate 1 024 leaves | **fixed**: the limit is `max (16, ...)`, and coalescing keeps a small buffer at one or two leaves. |
+| Text-property-only edits are invisible | **accepted and pinned**: the worker protocol is a character channel and the main VM owns intervals; an ERT records it and the `buffer-snapshot-valid-p` doc states it. |
+| Non-atomic `rope_rebuild_count` | **fixed**: relaxed atomic add/load. |
+| Single span for scattered edits | **accepted**: it is the documented API; the span is still minimal for one span, and a caller needing hunks can diff more often. |
+| No UI p99 claim | **still residual**: the 16 ms gate is undecidable on this WSL2 host (section 11.6). |
+
+#### 24.5 Verification
+
+- ERT: 30/30 `buffer-snapshot*` tests, including the new
+  `buffer-snapshot-rope-coalesces-edits`,
+  `buffer-snapshot-rope-fragmentation-fallback` and
+  `buffer-snapshot-property-edits-are-not-text`.  The old
+  `buffer-snapshot-rope-edit-budget` is gone with the budget.
+- Suites: textprop 3/3, buffer 437 + 1 skipped (438), editfns 33/33,
+  syntax 27/27, threads 53/53, alloc 4/4, undo 19/19, eval 27/27,
+  lread 55/55, comp-cstr 93/93; build `make_rc=0`, no warnings.
+- Probes: `audit_diff` (3 000 random multibyte cycles, GC, killed
+  snapshots, shape-only differences) all applied; `audit_spans` minimal
+  and multibyte-toggle cases; `audit_ops` 20 primitives, 0 failures,
+  rebuilds only on the two multibyte toggles; `audit_worker2` 400 + 400
+  steps, `fail=0`, `rebuilds=1`, patches 207/202; `rope_frag` and
+  `audit_compact` as tabulated.
+- Coalescing at scale: `bench/worker_vm/audit_coalesce.el` drives
+  20 000 mixed inserts and deletes over 50 KB, 1 MB and 40 MB buffers
+  and applies every sampled diff to the previous text.  All applied,
+  0 failures, 0 rebuilds; final leaves 4 / 138 / 6 351 against limits
+  16 / 478 / 19 522.
+
+Nothing is pushed.  The branch is `feature/worker-vm`; the work in this
+section is a local commit on top of `e5cc3ce006a`.

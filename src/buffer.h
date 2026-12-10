@@ -320,9 +320,11 @@ struct buffer_text
     Lisp_Object rope;
     modiff_count rope_modiff;
     modiff_count rope_pre_modiff;
-    /* Incremental edits applied since the rope was last rebuilt.  Each
-       edit can add a leaf, so the rope is dropped once this reaches a
-       budget proportional to the text size; see rope_edit_budget.  */
+    /* Incremental edits since the leaf count was last checked.  Seam
+       coalescing keeps the tree compact; every this many edits the
+       count is compared with a leaf budget, and a rope that is still
+       fragmented is dropped for a rebuild.  See rope_leaf_check_interval
+       and rope_leaf_limit.  */
     ptrdiff_t rope_edit_count;
     bool_bf rope_valid : 1;
     bool_bf rope_before_valid : 1;
