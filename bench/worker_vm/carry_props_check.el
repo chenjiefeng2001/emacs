@@ -104,7 +104,7 @@ table just as it does from the interval tree."
           (setq pos (+ pos step)))
         (cons n mismatch)))))
 
-(defun cpc-check (name builder n expect-props)
+(defun cpc-check (name builder n expect-props &optional raw)
   (let ((main (generate-new-buffer " *cpc-main*"))
         (work (generate-new-buffer " *cpc-work*"))
         (ok t))
@@ -117,7 +117,8 @@ table just as it does from the interval tree."
               ;; Propertize the whole buffer exactly as redisplay would.
               (car (syntax-ppss (point-max)))
               (let* ((snapshot (buffer-snapshot))
-                     (carrier (buffer-snapshot-syntax-properties snapshot))
+                     (carrier (buffer-snapshot-syntax-properties
+                               snapshot raw))
                      (text (buffer-substring-no-properties (point-min)
                                                            (point-max))))
                 (with-current-buffer work
@@ -127,26 +128,36 @@ table just as it does from the interval tree."
                   ;; The parser-side table and the values it points to
                   ;; must remain reachable across a collection.
                   (when (fboundp 'igc--collect) (igc--collect)))
-                (let ((pm (cpc-find-prop-mismatch main work))
-                      (rm (cpc-find-read-mismatch main work))
-                      (pp (cpc-find-ppss-mismatch main work 37)))
-                  (cpc-emit "%s: chars=%d props=%d carried=%s prop_mismatch=%S read_mismatch=%S ppss_n=%d ppss_mismatch=%S"
-                            name chars
-                            (length (plist-get carrier :properties))
+                (let* ((payload (if raw
+                                    (plist-get carrier :table)
+                                  (plist-get carrier :properties)))
+                       (nprops (length payload))
+                       (pm (cpc-find-prop-mismatch main work))
+                       (rm (cpc-find-read-mismatch main work))
+                       (pp (cpc-find-ppss-mismatch main work 37)))
+                  (cpc-emit "%s%s: chars=%d %s=%d carried=%s prop_mismatch=%S read_mismatch=%S ppss_n=%d ppss_mismatch=%S"
+                            name (if raw "/raw" "")
+                            chars (if raw "segs" "props") nprops
                             (if carrier "yes" "no")
                             pm rm (car pp) (cdr pp))
+                  (when (and raw carrier (vectorp payload))
+                    (with-current-buffer work
+                      (unless (eq payload
+                                  (buffer-snapshot--syntax-table))
+                        (cpc-emit "%s/raw: table was rebuilt" name)
+                        (setq ok nil))))
                   (unless (and carrier (null pm) (null rm) (null (cdr pp))
-                               (or (not expect-props)
-                                   (> (length (plist-get carrier :properties))
-                                      0)))
+                               (or (not expect-props) (> nprops 0)))
                     (setq ok nil)))))))
       (kill-buffer main)
       (kill-buffer work))
     ok))
 
 (let ((plain (cpc-check "plain" #'cpc-build-plain 2000 nil))
-      (heavy (cpc-check "heavy" #'cpc-build-heavy 500 t)))
-  (cpc-emit "RESULT %s" (if (and plain heavy) "PASS" "FAIL"))
-  (kill-emacs (if (and plain heavy) 0 1)))
+      (heavy (cpc-check "heavy" #'cpc-build-heavy 500 t))
+      (plain-raw (cpc-check "plain" #'cpc-build-plain 2000 nil t))
+      (heavy-raw (cpc-check "heavy" #'cpc-build-heavy 500 t t)))
+  (cpc-emit "RESULT %s" (if (and plain heavy plain-raw heavy-raw) "PASS" "FAIL"))
+  (kill-emacs (if (and plain heavy plain-raw heavy-raw) 0 1)))
 
 ;;; carry_props_check.el ends here

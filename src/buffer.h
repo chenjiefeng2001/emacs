@@ -337,6 +337,8 @@ extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
 /* Worker-VM v2.0 parser-side syntax table (implemented in textprop.c).
    Look up the segment of a `syntax_props_' table that covers POS.  */
 extern ptrdiff_t snap_prop_table_lookup (Lisp_Object, ptrdiff_t);
+/* The table to read for B, following an indirect buffer to its base.  */
+extern Lisp_Object snap_prop_table_for_read (struct buffer *);
 
 /* Max number of builtin per-buffer variables.  */
 enum { MAX_PER_BUFFER_VARS = 50 };

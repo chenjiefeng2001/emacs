@@ -102,6 +102,25 @@ can compare the two representations."
       (syntax-propertize (point-max))
       (should (buffer-snapshot-syntax-properties snapshot)))))
 
+(ert-deftest buffer-snapshot-syntax-properties-narrowing-needs-full ()
+  "Narrowing must not make a partly-propertized buffer look complete.
+The snapshot text is the whole buffer, so capture must require
+propertization through the widened end."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert syntax-tests--snapshot-text)
+    (let ((snapshot (buffer-snapshot)))
+      ;; Pretend only the first five characters were propertized.
+      (setq-local syntax-propertize--done 5)
+      (save-restriction
+        (narrow-to-region 1 5)
+        ;; Before the fix this passed because `point-max' was 5 while
+        ;; capture walked the widened interval tree.
+        (should-not (buffer-snapshot-syntax-properties snapshot))
+        (should-not (buffer-snapshot-syntax-properties snapshot t)))
+      (setq-local syntax-propertize--done (point-max))
+      (should (buffer-snapshot-syntax-properties snapshot)))))
+
 (ert-deftest buffer-snapshot-syntax-properties-invalid-after-change ()
   "A text change between snapshot and capture prevents carrying."
   (with-temp-buffer
@@ -157,6 +176,189 @@ can compare the two representations."
                                  (syntax-tests--ppss-signature pos))))
                 (setq pos (+ pos 7))))))
       (kill-buffer reference))))
+
+(ert-deftest buffer-snapshot-syntax-table-round-trip ()
+  "A raw parser-side table carries exactly the same values as entries."
+  (let ((reference (generate-new-buffer " *syntax-ref*"))
+        (text nil)
+        (entries nil)
+        (raw nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer reference
+            (emacs-lisp-mode)
+            (insert syntax-tests--snapshot-text)
+            (syntax-propertize (point-max))
+            (setq text (buffer-substring-no-properties (point-min) (point-max)))
+            (let ((snapshot (buffer-snapshot)))
+              (setq entries (buffer-snapshot-syntax-properties snapshot)
+                    raw (buffer-snapshot-syntax-properties snapshot t))))
+          (should (vectorp (plist-get raw :table)))
+          (should-not (plist-member raw :properties))
+          (with-temp-buffer
+            (emacs-lisp-mode)
+            (insert text)
+            (buffer-snapshot-apply-syntax-properties raw)
+            ;; The fast path installs the captured vector itself.
+            (should (eq (plist-get raw :table)
+                        (buffer-snapshot--syntax-table)))
+            (should (eq syntax-propertize-function nil))
+            (should parse-sexp-lookup-properties)
+            (should (equal (syntax-tests--prop-signature (current-buffer))
+                           (syntax-tests--prop-signature reference)))
+            (let ((pos 1))
+              (while (<= pos (point-max))
+                (should (equal (get-text-property pos 'syntax-table)
+                               (with-current-buffer reference
+                                 (get-text-property pos 'syntax-table))))
+                (should (equal (get-text-property pos 'syntax-multiline)
+                               (with-current-buffer reference
+                                 (get-text-property pos 'syntax-multiline))))
+                (should (equal (syntax-tests--ppss-signature pos)
+                               (with-current-buffer reference
+                                 (syntax-tests--ppss-signature pos))))
+                (setq pos (+ pos 7))))
+            ;; The entry path must produce the same table of values.
+            (let ((raw-sig (syntax-tests--prop-signature (current-buffer))))
+              (with-temp-buffer
+                (emacs-lisp-mode)
+                (insert text)
+                (buffer-snapshot-apply-syntax-properties entries)
+                (should (equal (syntax-tests--prop-signature
+                                (current-buffer))
+                               raw-sig))))))
+      (kill-buffer reference))))
+
+(ert-deftest buffer-snapshot-syntax-table-cross-thread ()
+  "A raw table captured on the main thread installs in a worker thread.
+The table is a shared, immutable Lisp vector, so the worker installs it
+as is and answers parser queries from it without rebuilding it."
+  (let ((reference (generate-new-buffer " *syntax-ref*"))
+        (text nil)
+        (raw nil)
+        (expected nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer reference
+            (emacs-lisp-mode)
+            (insert syntax-tests--snapshot-text)
+            (syntax-propertize (point-max))
+            (setq text (buffer-substring-no-properties (point-min) (point-max)))
+            (setq raw (buffer-snapshot-syntax-properties (buffer-snapshot) t))
+            (setq expected
+                  (let (sigs)
+                    (let ((pos 1))
+                      (while (<= pos (point-max))
+                        (push (cons pos (syntax-tests--ppss-signature pos)) sigs)
+                        (setq pos (+ pos 5))))
+                    (nreverse sigs))))
+          (let* ((result nil)
+                 (table (plist-get raw :table))
+                 (thread (make-thread
+                          (lambda ()
+                            (with-temp-buffer
+                              (emacs-lisp-mode)
+                              (insert text)
+                              (buffer-snapshot-apply-syntax-properties raw)
+                              (setq result
+                                    (list
+                                     ;; The captured vector itself was
+                                     ;; installed, not a rebuild.
+                                     (eq (buffer-snapshot--syntax-table)
+                                         table)
+                                     (let (sigs)
+                                       (dolist (pair expected)
+                                         (push (cons
+                                                (car pair)
+                                                (syntax-tests--ppss-signature
+                                                 (car pair)))
+                                               sigs))
+                                       (nreverse sigs))))))
+                          "carrier-apply")))
+            (thread-join thread)
+            (should (car result))
+            (should (equal (nth 1 result) expected))))
+      (kill-buffer reference))))
+
+(ert-deftest buffer-snapshot-syntax-table-falls-back ()
+  "A raw table applied to a non-pristine buffer uses the entry path."
+  (with-temp-buffer
+    (insert "abcdefghij")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 3 6 'syntax-table '(1))
+    (let ((raw (buffer-snapshot-syntax-properties (buffer-snapshot) t)))
+      (should (vectorp (plist-get raw :table)))
+      (with-temp-buffer
+        (insert "abcdefghij")
+        (put-text-property 1 10 'face 'bold)
+        (buffer-snapshot-apply-syntax-properties raw)
+        ;; Pre-existing properties survive, and the values are applied.
+        (should (eq (get-text-property 1 'face) 'bold))
+        (should (equal (get-text-property 3 'syntax-table) '(1)))
+        (should (equal (get-text-property 5 'syntax-table) '(1)))
+        (should-not (get-text-property 6 'syntax-table))
+        (should (equal (get-text-property 3 'face) 'bold))))))
+
+(ert-deftest buffer-snapshot-syntax-table-indirect-shares-base ()
+  "An indirect buffer's raw table is its base's vector."
+  (with-temp-buffer
+    (insert "abcdef")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 2 4 'syntax-table '(1))
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      (with-temp-buffer
+        (insert "abcdef")
+        (buffer-snapshot-apply-syntax-properties carrier)
+        (let ((base (current-buffer))
+              (indirect nil)
+              (base-table (buffer-snapshot--syntax-table)))
+          (unwind-protect
+              (progn
+                (setq indirect (make-indirect-buffer base " *indirect-raw*"))
+                (with-current-buffer indirect
+                  (should (eq (buffer-snapshot--syntax-table) base-table))))
+            (when (buffer-live-p indirect)
+              (kill-buffer indirect))))))))
+
+(ert-deftest buffer-snapshot-apply-syntax-properties-error-path-cleans-up ()
+  "A signalling modification hook must not leave a partial table behind.
+The C apply function allocates its temporaries before running the
+before-change hooks; the regression this guards is a leak (and, on the
+fast path, a stale or half-built table) when those hooks unwind."
+  (with-temp-buffer
+    (insert "abcdef")
+    (setq-local syntax-propertize--done (point-max))
+    (put-text-property 2 4 'syntax-table '(1))
+    (let ((entries (buffer-snapshot-syntax-properties (buffer-snapshot)))
+          (raw (buffer-snapshot-syntax-properties (buffer-snapshot) t)))
+      (dolist (carrier (list entries raw))
+        (with-temp-buffer
+          (insert "abcdef")
+          (let ((calls 0))
+            (dotimes (_ 25)
+              (let ((before-change-functions
+                     (list (lambda (&rest _)
+                             (setq calls (1+ calls))
+                             (error "before-change boom")))))
+                (should-error
+                 (buffer-snapshot-apply-syntax-properties carrier))))
+            (should (= calls 25))
+            ;; Nothing was installed, and no partial property tree was
+            ;; left behind by the aborted batch.
+            (should-not (buffer-snapshot--syntax-table))
+            (should (= (length (buffer-snapshot--syntax-properties)) 0))
+            (should-not (get-text-property 2 'syntax-table)))
+          ;; The same buffer accepts a clean apply afterwards, so the
+          ;; aborted attempts did not corrupt its state.
+          (buffer-snapshot-apply-syntax-properties carrier)
+          (should (equal (get-text-property 2 'syntax-table) '(1))))
+        ;; A malformed entry signals without installing anything.
+        (with-temp-buffer
+          (insert "abcdef")
+          (should-error
+           (buffer-snapshot--apply-syntax-properties
+            (vector (vector 1 2 'syntax-table))))
+          (should (= (length (buffer-snapshot--syntax-properties)) 0)))))))
 
 (ert-deftest buffer-snapshot-syntax-properties-cons-after-prior-scan ()
   "A carried cons value survives a previous scan of another buffer.
@@ -549,6 +751,57 @@ cached old value across buffers."
                   ;; table.
                   (should (= (length (buffer-snapshot--syntax-properties)) 0))
                   (should-not (get-text-property 1 'syntax-table))))
+            (when (buffer-live-p indirect)
+              (kill-buffer indirect))))))))
+
+(ert-deftest buffer-snapshot-apply-syntax-properties-indirect-inherits-reads ()
+  "An indirect buffer reads the base buffer's parser-side table."
+  (with-temp-buffer
+    (insert "abcdef")
+    (setq-local syntax-propertize--done (point-max))
+    ;; 2..3 opens a level; 1..2 is multiline.
+    (put-text-property 2 4 'syntax-table '(4))
+    (put-text-property 1 3 'syntax-multiline t)
+    (let ((carrier (buffer-snapshot-syntax-properties (buffer-snapshot))))
+      (with-temp-buffer
+        (insert "abcdef")
+        (buffer-snapshot-apply-syntax-properties carrier)
+        (let ((base (current-buffer))
+              (indirect nil))
+          (unwind-protect
+              (progn
+                (setq indirect (make-indirect-buffer base " *indirect-read*"))
+                (with-current-buffer indirect
+                  (should (equal (get-text-property 2 'syntax-table) '(4)))
+                  (should (eq (get-text-property 2 'syntax-multiline) t))
+                  (should (equal (plist-get (text-properties-at 2)
+                                            'syntax-table)
+                                 '(4)))
+                  (should (= (next-single-property-change
+                              1 'syntax-table)
+                             2))
+                  (should (= (previous-single-property-change
+                              3 'syntax-table)
+                             2))
+                  (should (= (next-single-property-change
+                              2 'syntax-multiline)
+                             3))
+                  ;; `text-property-any' compares values with `eq', so
+                  ;; pass the very object that was carried.
+                  (let ((value (get-text-property 2 'syntax-table)))
+                    (should (equal value '(4)))
+                    (should (= (text-property-any 1 6 'syntax-table value)
+                               2))
+                    (should (= (text-property-not-all
+                                1 6 'syntax-table value)
+                               1)))
+                  (narrow-to-region 2 5)
+                  (should (equal (get-text-property 2 'syntax-table) '(4)))
+                  (widen)
+                  (setq-local parse-sexp-lookup-properties t)
+                  (setq-local syntax-propertize-function nil)
+                  (setq-local syntax-propertize--done (point-max))
+                  (should (= (nth 0 (syntax-ppss 4)) 2))))
             (when (buffer-live-p indirect)
               (kill-buffer indirect))))))))
 

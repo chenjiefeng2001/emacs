@@ -622,12 +622,25 @@ snap_prop_table_lookup (Lisp_Object table, ptrdiff_t pos)
   return lo;
 }
 
-/* The plist of carried properties at POS in B, in capture order.  */
+/* The parser-side table that describes B's syntax properties, or nil.
+   An indirect buffer shares its base buffer's text, so it reads the
+   base's table when it has none of its own.  Tables are immutable, so
+   sharing the vector is safe.  */
 
-static Lisp_Object
-snap_prop_table_plist (struct buffer *b, ptrdiff_t pos)
+Lisp_Object
+snap_prop_table_for_read (struct buffer *b)
 {
   Lisp_Object table = b->syntax_props_;
+  if (NILP (table) && b->base_buffer)
+    table = b->base_buffer->syntax_props_;
+  return table;
+}
+
+/* The plist of carried properties at POS in TABLE, in capture order.  */
+
+static Lisp_Object
+snap_prop_table_plist (Lisp_Object table, ptrdiff_t pos)
+{
   ptrdiff_t seg = snap_prop_table_lookup (table, pos);
   if (seg < 0)
     return Qnil;
@@ -683,10 +696,9 @@ snap_prop_check_range (struct buffer *b, Lisp_Object start, Lisp_Object end,
 /* `next-single-property-change' for the table's SLOT.  */
 
 static Lisp_Object
-snap_prop_next_single (struct buffer *b, Lisp_Object position, int slot,
-		       Lisp_Object limit)
+snap_prop_next_single (struct buffer *b, Lisp_Object table,
+		       Lisp_Object position, int slot, Lisp_Object limit)
 {
-  Lisp_Object table = b->syntax_props_;
   ptrdiff_t nseg = ASIZE (table) / 3;
   ptrdiff_t pos = snap_prop_check_position (b, position);
   ptrdiff_t stop = NILP (limit) ? BUF_ZV (b) : XFIXNUM (limit);
@@ -707,10 +719,10 @@ snap_prop_next_single (struct buffer *b, Lisp_Object position, int slot,
 /* `previous-single-property-change' for the table's SLOT.  */
 
 static Lisp_Object
-snap_prop_previous_single (struct buffer *b, Lisp_Object position, int slot,
+snap_prop_previous_single (struct buffer *b, Lisp_Object table,
+			   Lisp_Object position, int slot,
 			   Lisp_Object limit)
 {
-  Lisp_Object table = b->syntax_props_;
   ptrdiff_t pos = snap_prop_check_position (b, position);
   ptrdiff_t beg = BUF_BEGV (b);
   if (pos <= beg)
@@ -737,9 +749,9 @@ snap_prop_previous_single (struct buffer *b, Lisp_Object position, int slot,
 /* `next-property-change' for a buffer whose properties are in a table.  */
 
 static Lisp_Object
-snap_prop_next_any (struct buffer *b, Lisp_Object position, Lisp_Object limit)
+snap_prop_next_any (struct buffer *b, Lisp_Object table,
+		    Lisp_Object position, Lisp_Object limit)
 {
-  Lisp_Object table = b->syntax_props_;
   ptrdiff_t nseg = ASIZE (table) / 3;
   ptrdiff_t pos = snap_prop_check_position (b, position);
   ptrdiff_t seg = snap_prop_table_lookup (table, pos);
@@ -769,10 +781,9 @@ snap_prop_next_any (struct buffer *b, Lisp_Object position, Lisp_Object limit)
    table.  */
 
 static Lisp_Object
-snap_prop_previous_any (struct buffer *b, Lisp_Object position,
-			Lisp_Object limit)
+snap_prop_previous_any (struct buffer *b, Lisp_Object table,
+			Lisp_Object position, Lisp_Object limit)
 {
-  Lisp_Object table = b->syntax_props_;
   ptrdiff_t pos = snap_prop_check_position (b, position);
   ptrdiff_t beg = BUF_BEGV (b);
   if (pos <= beg)
@@ -801,10 +812,10 @@ snap_prop_previous_any (struct buffer *b, Lisp_Object position,
 /* `text-property-any' for the table's SLOT.  */
 
 static Lisp_Object
-snap_prop_text_property_any (struct buffer *b, ptrdiff_t s, ptrdiff_t e,
+snap_prop_text_property_any (struct buffer *b, Lisp_Object table,
+			     ptrdiff_t s, ptrdiff_t e,
 			     int slot, Lisp_Object value)
 {
-  Lisp_Object table = b->syntax_props_;
   ptrdiff_t nseg = ASIZE (table) / 3;
   if (s == e)
     return Qnil;
@@ -827,10 +838,10 @@ snap_prop_text_property_any (struct buffer *b, ptrdiff_t s, ptrdiff_t e,
 /* `text-property-not-all' for the table's SLOT.  */
 
 static Lisp_Object
-snap_prop_text_property_not_all (struct buffer *b, ptrdiff_t s, ptrdiff_t e,
+snap_prop_text_property_not_all (struct buffer *b, Lisp_Object table,
+				 ptrdiff_t s, ptrdiff_t e,
 				 int slot, Lisp_Object value)
 {
-  Lisp_Object table = b->syntax_props_;
   ptrdiff_t nseg = ASIZE (table) / 3;
   if (s == e)
     return Qnil;
@@ -874,26 +885,30 @@ form, use the `describe-text-properties' command.  */)
 
   /* Worker-VM: read carried syntax properties from the parser-side
      table when there is one.  */
-  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+  if (BUFFERP (object))
     {
       struct buffer *b = XBUFFER (object);
-      ptrdiff_t pos = snap_prop_check_position (b, position);
-      /* No character follows POSITION.  */
-      if (pos == BUF_Z (b))
-	return Qnil;
-      Lisp_Object plist = snap_prop_table_plist (b, pos);
-      /* The two representations are exclusive, but keep any interval
-	 plist should that ever change.  */
-      INTERVAL root = buffer_intervals (b);
-      if (root)
+      Lisp_Object table = snap_prop_table_for_read (b);
+      if (!NILP (table))
 	{
-	  INTERVAL at = find_interval (root, pos);
-	  if (at && !NILP (at->plist))
-	    plist = NILP (plist)
-	      ? at->plist
-	      : CALLN (Fappend, plist, at->plist);
+	  ptrdiff_t pos = snap_prop_check_position (b, position);
+	  /* No character follows POSITION.  */
+	  if (pos == BUF_Z (b))
+	    return Qnil;
+	  Lisp_Object plist = snap_prop_table_plist (table, pos);
+	  /* The two representations are exclusive, but keep any interval
+	     plist should that ever change.  */
+	  INTERVAL root = buffer_intervals (b);
+	  if (root)
+	    {
+	      INTERVAL at = find_interval (root, pos);
+	      if (at && !NILP (at->plist))
+		plist = NILP (plist)
+		  ? at->plist
+		  : CALLN (Fappend, plist, at->plist);
+	    }
+	  return plist;
 	}
-      return plist;
     }
 
   i = validate_interval_range (object, &position, &position, soft);
@@ -925,18 +940,19 @@ may be non-nil.  */)
      fresh plist just to read one of its two entries.  */
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
-  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+  if (BUFFERP (object))
     {
+      struct buffer *b = XBUFFER (object);
+      Lisp_Object table = snap_prop_table_for_read (b);
       int slot = snap_prop_slot (prop);
-      if (slot >= 0)
+      if (!NILP (table) && slot >= 0)
 	{
-	  struct buffer *b = XBUFFER (object);
 	  ptrdiff_t pos = snap_prop_check_position (b, position);
 	  /* No character follows POSITION.  */
 	  if (pos == BUF_Z (b))
 	    return Qnil;
-	  ptrdiff_t seg = snap_prop_table_lookup (b->syntax_props_, pos);
-	  return seg < 0 ? Qnil : AREF (b->syntax_props_, 3 * seg + 1 + slot);
+	  ptrdiff_t seg = snap_prop_table_lookup (table, pos);
+	  return seg < 0 ? Qnil : AREF (table, 3 * seg + 1 + slot);
 	}
     }
   return textget (Ftext_properties_at (position, object), prop);
@@ -1311,8 +1327,13 @@ past position LIMIT; return LIMIT if nothing is found before LIMIT.  */)
   if (!NILP (limit) && !EQ (limit, Qt))
     CHECK_FIXNUM_COERCE_MARKER (limit);
 
-  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
-    return snap_prop_next_any (XBUFFER (object), position, limit);
+  if (BUFFERP (object))
+    {
+      struct buffer *b = XBUFFER (object);
+      Lisp_Object table = snap_prop_table_for_read (b);
+      if (!NILP (table))
+	return snap_prop_next_any (b, table, position, limit);
+    }
 
   i = validate_interval_range (object, &position, &position, soft);
 
@@ -1381,12 +1402,13 @@ past position LIMIT; return LIMIT if nothing is found before LIMIT.  */)
   if (!NILP (limit))
     CHECK_FIXNUM_COERCE_MARKER (limit);
 
-  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+  if (BUFFERP (object))
     {
+      struct buffer *b = XBUFFER (object);
+      Lisp_Object table = snap_prop_table_for_read (b);
       int slot = snap_prop_slot (prop);
-      if (slot >= 0)
-	return snap_prop_next_single (XBUFFER (object), position, slot,
-				      limit);
+      if (!NILP (table) && slot >= 0)
+	return snap_prop_next_single (b, table, position, slot, limit);
     }
 
   i = validate_interval_range (object, &position, &position, soft);
@@ -1436,8 +1458,13 @@ back past position LIMIT; return LIMIT if nothing is found until LIMIT.  */)
   if (!NILP (limit))
     CHECK_FIXNUM_COERCE_MARKER (limit);
 
-  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
-    return snap_prop_previous_any (XBUFFER (object), position, limit);
+  if (BUFFERP (object))
+    {
+      struct buffer *b = XBUFFER (object);
+      Lisp_Object table = snap_prop_table_for_read (b);
+      if (!NILP (table))
+	return snap_prop_previous_any (b, table, position, limit);
+    }
 
   i = validate_interval_range (object, &position, &position, soft);
   if (!i)
@@ -1489,12 +1516,13 @@ back past position LIMIT; return LIMIT if nothing is found until LIMIT.  */)
   if (!NILP (limit))
     CHECK_FIXNUM_COERCE_MARKER (limit);
 
-  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+  if (BUFFERP (object))
     {
+      struct buffer *b = XBUFFER (object);
+      Lisp_Object table = snap_prop_table_for_read (b);
       int slot = snap_prop_slot (prop);
-      if (slot >= 0)
-	return snap_prop_previous_single (XBUFFER (object), position, slot,
-					  limit);
+      if (!NILP (table) && slot >= 0)
+	return snap_prop_previous_single (b, table, position, slot, limit);
     }
 
   i = validate_interval_range (object, &position, &position, soft);
@@ -1678,7 +1706,7 @@ Return t if any property value actually changed, nil otherwise.  */)
    a vector of [START END PROPERTY VALUE] entries, and apply writes them
    all under a single hook invocation.  See WORKER_VM.md.  */
 
-static Lisp_Object snap_prop_table_to_vector (struct buffer *);
+static Lisp_Object snap_prop_table_to_vector (Lisp_Object, ptrdiff_t);
 
 DEFUN ("buffer-snapshot--syntax-properties",
        Fbuffer_snapshot__syntax_properties,
@@ -1693,8 +1721,9 @@ This is the raw form consumed by `buffer-snapshot--apply-syntax-properties'.  */
   (Lisp_Object buffer)
 {
   struct buffer *b = decode_buffer (buffer);
-  if (!NILP (b->syntax_props_))
-    return snap_prop_table_to_vector (b);
+  Lisp_Object table = snap_prop_table_for_read (b);
+  if (!NILP (table))
+    return snap_prop_table_to_vector (table, BUF_Z (b));
   INTERVAL root = buffer_intervals (b);
   /* `next_interval' walks in-order successors, so start at the leftmost
      interval rather than at the tree root.  */
@@ -1892,9 +1921,8 @@ snap_prop_build_table (const struct snap_prop_segment *segs, ptrdiff_t nsegs,
    vectors that capture produces, coalescing adjacent equal runs.  */
 
 static Lisp_Object
-snap_prop_table_to_vector (struct buffer *b)
+snap_prop_table_to_vector (Lisp_Object table, ptrdiff_t z)
 {
-  Lisp_Object table = b->syntax_props_;
   ptrdiff_t nseg = ASIZE (table) / 3;
   Lisp_Object props[2] = { Qsyntax_table, Qsyntax_multiline };
   Lisp_Object last_value[2] = { Qunbound, Qunbound };
@@ -1905,7 +1933,7 @@ snap_prop_table_to_vector (struct buffer *b)
     {
       ptrdiff_t end = (i + 1 < nseg
 		       ? XFIXNUM (AREF (table, 3 * (i + 1)))
-		       : BUF_Z (b));
+		       : z);
       for (int j = 0; j < 2; j++)
 	{
 	  Lisp_Object value = AREF (table, 3 * i + 1 + j);
@@ -1933,7 +1961,7 @@ snap_prop_table_to_vector (struct buffer *b)
       ptrdiff_t start_i = XFIXNUM (start);
       ptrdiff_t end_i = (i + 1 < nseg
 			 ? XFIXNUM (AREF (table, 3 * (i + 1)))
-			 : BUF_Z (b));
+			 : z);
       Lisp_Object end = make_fixnum (end_i);
       for (int j = 0; j < 2; j++)
 	{
@@ -1958,6 +1986,107 @@ snap_prop_table_to_vector (struct buffer *b)
 	}
     }
   return vec;
+}
+
+/* Build a parser-side table that describes B's syntax properties,
+   directly from the interval tree.  Segment I covers START to the start
+   of segment I+1; the last one implicitly covers to BUF_Z.  Return nil
+   when no interval carries a non-nil syntax value.  */
+
+static Lisp_Object
+snap_prop_table_from_intervals (struct buffer *b)
+{
+  INTERVAL root = buffer_intervals (b);
+  ptrdiff_t beg = BUF_BEG (b);
+  if (!root)
+    return Qnil;
+  INTERVAL first = find_interval (root, beg);
+  Lisp_Object props[2] = { Qsyntax_table, Qsyntax_multiline };
+  /* Intervals tile the buffer, but keep a leading nil segment if the
+     first one somehow starts after BEG.  */
+  bool lead = first && first->position > beg;
+  ptrdiff_t nseg = lead ? 1 : 0;
+  bool any = false;
+  Lisp_Object prev[2] = { Qnil, Qnil };
+
+  for (INTERVAL p = first; p; p = next_interval (p))
+    {
+      Lisp_Object v[2];
+      bool diff = nseg == 0;
+      for (int j = 0; j < 2; j++)
+	{
+	  v[j] = property_value (p->plist, props[j]);
+	  if (EQ (v[j], Qunbound) || NILP (v[j]))
+	    v[j] = Qnil;
+	  else
+	    any = true;
+	  if (!EQ (v[j], prev[j]))
+	    diff = true;
+	}
+      if (diff)
+	{
+	  nseg++;
+	  prev[0] = v[0];
+	  prev[1] = v[1];
+	}
+    }
+  if (!any || nseg == 0)
+    return Qnil;
+
+  Lisp_Object table = make_vector (3 * nseg, Qnil);
+  ptrdiff_t k = 0;
+  if (lead)
+    {
+      ASET (table, 0, make_fixnum (beg));
+      k = 1;
+    }
+  prev[0] = prev[1] = Qnil;
+  for (INTERVAL p = first; p; p = next_interval (p))
+    {
+      Lisp_Object v[2];
+      bool diff = k == 0;
+      for (int j = 0; j < 2; j++)
+	{
+	  v[j] = property_value (p->plist, props[j]);
+	  if (EQ (v[j], Qunbound) || NILP (v[j]))
+	    v[j] = Qnil;
+	  if (!EQ (v[j], prev[j]))
+	    diff = true;
+	}
+      if (diff)
+	{
+	  ASET (table, 3 * k, make_fixnum (p->position));
+	  ASET (table, 3 * k + 1, v[0]);
+	  ASET (table, 3 * k + 2, v[1]);
+	  k++;
+	  prev[0] = v[0];
+	  prev[1] = v[1];
+	}
+    }
+  eassert (k == nseg);
+  return table;
+}
+
+DEFUN ("buffer-snapshot--syntax-table",
+       Fbuffer_snapshot__syntax_table,
+       Sbuffer_snapshot__syntax_table, 0, 1, 0,
+       doc: /* Return BUFFER's syntax properties as a parser-side table.
+BUFFER defaults to the current buffer.  The value is either nil or a
+vector [START TABLE MULTILINE ...]; segment I covers START to the START
+of segment I+1, and the last segment covers to the end of the buffer.
+It is the same representation that the syntax parser reads directly
+when the vector is installed in a buffer, so it is cheaper to hand to
+`buffer-snapshot--apply-syntax-table' than to unpack into entries first.
+
+When BUFFER already has such a table, including through its base
+buffer if it is indirect, that vector is returned as is.  */)
+  (Lisp_Object buffer)
+{
+  struct buffer *b = decode_buffer (buffer);
+  Lisp_Object table = snap_prop_table_for_read (b);
+  if (!NILP (table))
+    return table;
+  return snap_prop_table_from_intervals (b);
 }
 
 DEFUN ("buffer-snapshot--apply-syntax-properties",
@@ -2002,23 +2131,22 @@ strategies against each other.  */)
   ptrdiff_t nsegs = -1;
   bool pristine = (try_fast && current_buffer->base_buffer == NULL
 		   && buffer_has_only_default_interval (current_buffer));
+  /* The before-change hooks can signal, so free the temporaries on any
+     non-local exit.  `unbind_to' below discards these when the function
+     completes normally.  */
+  specpdl_ref specpdl_count = SPECPDL_INDEX ();
+  record_unwind_protect_ptr (xfree, entries);
 
   for (ptrdiff_t k = 0; k < n; k++)
     {
       Lisp_Object entry = AREF (properties, k);
       if (!VECTORP (entry) || ASIZE (entry) != 4
 	  || !FIXNUMP (AREF (entry, 0)) || !FIXNUMP (AREF (entry, 1)))
-	{
-	  xfree (entries);
-	  error ("Malformed syntax property entry");
-	}
+	error ("Malformed syntax property entry");
       ptrdiff_t start = XFIXNUM (AREF (entry, 0));
       ptrdiff_t stop = XFIXNUM (AREF (entry, 1));
       if (start < beg || start > stop || stop > end)
-	{
-	  xfree (entries);
-	  args_out_of_range (AREF (entry, 0), AREF (entry, 1));
-	}
+	args_out_of_range (AREF (entry, 0), AREF (entry, 1));
       low = min (low, start);
       high = max (high, stop);
       if (start == stop)
@@ -2052,6 +2180,7 @@ strategies against each other.  */)
       if (!sorted)
 	qsort (entries, nentries, sizeof *entries, snap_prop_entry_cmp);
       segs = xnmalloc (2 * nentries + 1, sizeof *segs);
+      record_unwind_protect_ptr (xfree, segs);
       nsegs = snap_prop_build_segments (entries, nentries, beg, end, segs);
     }
 
@@ -2072,19 +2201,17 @@ strategies against each other.  */)
       Lisp_Object table = snap_prop_build_table (segs, nsegs, entries,
 						 properties, every, &count);
       current_buffer->syntax_props_ = table;
-      xfree (segs);
-      xfree (entries);
+      unbind_to (specpdl_count, Qnil);
       signal_after_change (low, high - low, high - low);
       return Qt;
     }
 
-  if (segs)
-    xfree (segs);
-  xfree (entries);
+  unbind_to (specpdl_count, Qnil);
 
   /* A buffer that cannot use the parser-side table must not keep a
-     stale one: the interval path below is what the parser will read.  */
-  current_buffer->syntax_props_ = Qnil;
+     stale one: the interval path below is what the parser will read.
+     An indirect buffer shares its base's text, so clear both.  */
+  snap_prop_drop_table (current_buffer);
 
   for (ptrdiff_t k = 0; k < n; k++)
     {
@@ -2098,6 +2225,88 @@ strategies against each other.  */)
 
   signal_after_change (low, high - low, high - low);
   return Qt;
+}
+
+DEFUN ("buffer-snapshot--apply-syntax-table",
+       Fbuffer_snapshot__apply_syntax_table,
+       Sbuffer_snapshot__apply_syntax_table, 1, 2, 0,
+       doc: /* Install TABLE, a parser-side syntax table, in the current buffer.
+TABLE is a vector [START TABLE MULTILINE ...], as returned by
+`buffer-snapshot--syntax-table'.  The current buffer must hold the
+same text, at the same positions, and must not have been given any text
+property yet; otherwise TABLE is expanded into entries and applied
+range by range, exactly like `buffer-snapshot--apply-syntax-properties'.
+
+On the fast path the vector itself is installed, with no per-entry
+allocation, so a table produced by the main VM can be consumed without
+being rebuilt.  Tables are immutable, so the producer and the consumer
+may share one vector.
+
+YIELD-EVERY is passed through to the fallback; it is not used when the
+table is installed directly.  */)
+  (Lisp_Object table, Lisp_Object yield_every)
+{
+  if (NILP (table))
+    return Qnil;
+  CHECK_VECTOR (table);
+  ptrdiff_t size = ASIZE (table);
+  if (size == 0 || size % 3 != 0)
+    error ("Malformed syntax property table");
+  ptrdiff_t nseg = size / 3;
+  ptrdiff_t beg = BUF_BEG (current_buffer);
+  ptrdiff_t end = BUF_Z (current_buffer);
+  ptrdiff_t prev = -1;
+  ptrdiff_t low = end, high = beg;
+
+  for (ptrdiff_t i = 0; i < nseg; i++)
+    {
+      Lisp_Object start = AREF (table, 3 * i);
+      if (!FIXNUMP (start))
+	error ("Malformed syntax property table");
+      ptrdiff_t pos = XFIXNUM (start);
+      if (pos < beg || pos > end || (i > 0 && pos <= prev))
+	error ("Malformed syntax property table");
+      prev = pos;
+      if (!NILP (AREF (table, 3 * i + 1))
+	  || !NILP (AREF (table, 3 * i + 2)))
+	{
+	  ptrdiff_t stop = (i + 1 < nseg
+			    ? XFIXNUM (AREF (table, 3 * (i + 1)))
+			    : end);
+	  low = min (low, pos);
+	  high = max (high, stop);
+	}
+    }
+
+  /* No carried value: nothing to install and nothing to announce,
+     matching the entries path with an empty vector.  */
+  if (low >= high)
+    return Qnil;
+
+  if (current_buffer->base_buffer != NULL
+      || !buffer_has_only_default_interval (current_buffer))
+    return Fbuffer_snapshot__apply_syntax_properties
+      (snap_prop_table_to_vector (table, end), yield_every, Qnil);
+
+  /* Record and announce the batch once, as the entries path does.  */
+  modify_text_properties (Fcurrent_buffer (), make_fixnum (low),
+			  make_fixnum (high));
+
+  /* Recheck after the before-change hooks.  The table only describes
+     the text it was captured from, and only while the interval tree is
+     still the default one.  */
+  if (current_buffer->base_buffer == NULL
+      && BUF_BEG (current_buffer) == beg
+      && BUF_Z (current_buffer) == end
+      && buffer_has_only_default_interval (current_buffer))
+    {
+      current_buffer->syntax_props_ = table;
+      signal_after_change (low, high - low, high - low);
+      return Qt;
+    }
+
+  return Fbuffer_snapshot__apply_syntax_properties
+    (snap_prop_table_to_vector (table, end), yield_every, Qnil);
 }
 
 /* Callers note, this can GC when OBJECT is a buffer (or nil).  */
@@ -2643,16 +2852,17 @@ markers).  If OBJECT is a string, START and END are 0-based indices into it.  */
 
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
-  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+  if (BUFFERP (object))
     {
+      struct buffer *b = XBUFFER (object);
+      Lisp_Object table = snap_prop_table_for_read (b);
       int slot = snap_prop_slot (property);
-      if (slot >= 0)
+      if (!NILP (table) && slot >= 0)
 	{
-	  struct buffer *b = XBUFFER (object);
 	  ptrdiff_t s, e;
 	  if (!snap_prop_check_range (b, start, end, &s, &e))
 	    return Qnil;
-	  return snap_prop_text_property_any (b, s, e, slot, value);
+	  return snap_prop_text_property_any (b, table, s, e, slot, value);
 	}
     }
   i = validate_interval_range (object, &start, &end, soft);
@@ -2691,16 +2901,18 @@ markers).  If OBJECT is a string, START and END are 0-based indices into it.  */
 
   if (NILP (object))
     XSETBUFFER (object, current_buffer);
-  if (BUFFERP (object) && !NILP (XBUFFER (object)->syntax_props_))
+  if (BUFFERP (object))
     {
+      struct buffer *b = XBUFFER (object);
+      Lisp_Object table = snap_prop_table_for_read (b);
       int slot = snap_prop_slot (property);
-      if (slot >= 0)
+      if (!NILP (table) && slot >= 0)
 	{
-	  struct buffer *b = XBUFFER (object);
 	  ptrdiff_t s, e;
 	  if (!snap_prop_check_range (b, start, end, &s, &e))
 	    return Qnil;
-	  return snap_prop_text_property_not_all (b, s, e, slot, value);
+	  return snap_prop_text_property_not_all (b, table, s, e, slot,
+						  value);
 	}
     }
   i = validate_interval_range (object, &start, &end, soft);
@@ -3303,7 +3515,9 @@ inherits it if NONSTICKINESS is nil.  The `front-sticky' and
   defsubr (&Sprevious_single_property_change);
   defsubr (&Sadd_text_properties);
   defsubr (&Sbuffer_snapshot__syntax_properties);
+  defsubr (&Sbuffer_snapshot__syntax_table);
   defsubr (&Sbuffer_snapshot__apply_syntax_properties);
+  defsubr (&Sbuffer_snapshot__apply_syntax_table);
   defsubr (&Sput_text_property);
   defsubr (&Sset_text_properties);
   defsubr (&Sadd_face_text_property);

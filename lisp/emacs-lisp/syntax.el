@@ -491,7 +491,7 @@ It's also used so that `syntax-ppss-flush-cache' can be used from within
 ;; the buffer already (redisplay does it), so its `syntax-table' and
 ;; `syntax-multiline' properties can travel with the snapshot instead.
 
-(defun buffer-snapshot-syntax-properties (snapshot)
+(defun buffer-snapshot-syntax-properties (snapshot &optional table)
   "Return SNAPSHOT's syntax text properties, or nil if they cannot travel.
 SNAPSHOT is a buffer snapshot as returned by `buffer-snapshot'.
 
@@ -500,6 +500,12 @@ vector of [START END PROPERTY VALUE] for every `syntax-table' and
 `syntax-multiline' property in the snapshot's buffer, with START and
 END counted from 1 as in `buffer-snapshot-text'.  The vector is
 captured by walking the interval tree directly in C.
+
+When TABLE is non-nil, the plist is (:complete t :table TABLE-VECTOR)
+instead.  TABLE-VECTOR is the compact parser-side representation that
+`buffer-snapshot--apply-syntax-table' installs without rebuilding it;
+it is cheaper to capture and to apply, but is meant for the consumer
+helper rather than for Lisp code that inspects the values.
 
 Return nil when the snapshot's buffer has changed since the snapshot,
 or has not been propertized through its end.  In that case a consumer
@@ -512,16 +518,22 @@ See `buffer-snapshot-apply-syntax-properties'."
                      (aref snapshot 0))))
     (when (and (bufferp buffer) (buffer-live-p buffer))
       (with-current-buffer buffer
-        (when (and (buffer-snapshot-valid-p snapshot)
-                   (>= syntax-propertize--done (point-max)))
-          (save-restriction
-            (widen)
+        (save-restriction
+          (widen)
+          ;; The snapshot ignores narrowing and the C walk below captures
+          ;; the whole interval tree, so completeness must be judged
+          ;; against the full buffer, not the accessible range.
+          (when (and (buffer-snapshot-valid-p snapshot)
+                     (>= syntax-propertize--done (point-max)))
             ;; The C walk below does not yield, and the second validity
             ;; check proves the properties still describe exactly the
             ;; text in SNAPSHOT rather than a newer version of the buffer.
-            (let ((properties (buffer-snapshot--syntax-properties)))
+            (let ((properties (if table
+                                  (buffer-snapshot--syntax-table)
+                                (buffer-snapshot--syntax-properties))))
               (when (buffer-snapshot-valid-p snapshot)
-                (list :complete t :properties properties)))))))))
+                (list :complete t (if table :table :properties)
+                      properties)))))))))
 
 (defun buffer-snapshot-apply-syntax-properties (properties &optional yield-every)
   "Apply PROPERTIES, from `buffer-snapshot-syntax-properties', to this buffer.
@@ -539,9 +551,14 @@ tree.  The parser and the text-property read functions
 \(`get-text-property', `next-single-property-change', ...) see the same
 values either way, but `buffer-substring' and text insertion do not
 copy them, and both a text change and any text-property change discard
-the table.  Treat the buffer as an immutable copy afterwards: editing
-it would leave the applied properties stale and the disabled propertize
-function would not repair them.
+the table.  An indirect buffer reads its base buffer's table.  Treat
+the buffer as an immutable copy afterwards: editing it would leave the
+applied properties stale and the disabled propertize function would not
+repair them.
+
+When PROPERTIES was captured with a non-nil TABLE argument, the
+parser-side vector is installed as is instead of being rebuilt from
+entries.
 
 The whole batch is applied by one C call, which runs the buffer's
 modification hooks once rather than once per property range.  When
@@ -552,9 +569,13 @@ lock while it runs, so yielding keeps the main VM responsive.  The
 target buffer must be private to the calling thread for this to be
 safe, which is the case for a snapshot consumer's own copy."
   (when properties
-    (let ((props (plist-get properties :properties)))
-      (when (and (vectorp props) (> (length props) 0))
-        (buffer-snapshot--apply-syntax-properties props yield-every)))
+    (let ((table (plist-get properties :table))
+          (props (plist-get properties :properties)))
+      (cond
+       ((vectorp table)
+        (buffer-snapshot--apply-syntax-table table yield-every))
+       ((and (vectorp props) (> (length props) 0))
+        (buffer-snapshot--apply-syntax-properties props yield-every))))
     (syntax-ppss-flush-cache (point-min))
     (setq-local parse-sexp-lookup-properties t)
     (setq-local syntax-propertize-function nil)

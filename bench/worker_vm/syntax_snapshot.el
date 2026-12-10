@@ -48,6 +48,11 @@
 ;; WORKER_VM.md section 11.3 option A.  The capture/apply pair lives in
 ;; lisp/emacs-lisp/syntax.el; this file only wires it into the bench.
 (defconst ss--carry-props (equal (getenv "SS_CARRY_PROPS") "1"))
+;; SS_RAW_TABLE=1 hands the worker the compact parser-side vector instead
+;; of [START END PROPERTY VALUE] entries, so the worker installs the
+;; vector the main VM built instead of rebuilding it (WORKER_VM.md
+;; section 18).
+(defconst ss--raw-table (equal (getenv "SS_RAW_TABLE") "1"))
 ;; SS_APPLY_BATCH controls cooperative yielding while the worker applies
 ;; carried properties: 0 disables it.  A large property set costs
 ;; O(#properties) `add-text-properties' calls, and the worker holds the
@@ -282,7 +287,8 @@
          ;; worker must propertize itself.
          (tc (float-time))
          (carrier (when ss--carry-props
-                    (buffer-snapshot-syntax-properties snap)))
+                    (buffer-snapshot-syntax-properties
+                     snap ss--raw-table)))
          (capture-ms (* 1000 (- (float-time) tc)))
          (control (string= ss--mode "control"))
          (handoffs0 (worker-ui-handoffs))
@@ -316,7 +322,13 @@
     (ss--emit "carry_props" (if ss--carry-props 1.0 0.0))
     (ss--emit "props_carried" (if carrier 1.0 0.0))
     (ss--emit "props_count"
-              (float (length (plist-get carrier :properties))))
+              (float (let ((v (or (plist-get carrier :properties)
+                                  (plist-get carrier :table))))
+                       (if (plist-get carrier :table)
+                           ;; A raw table is three slots per segment.
+                           (/ (length v) 3)
+                         (length v)))))
+    (ss--emit "raw_table" (if ss--raw-table 1.0 0.0))
     (ss--emit "capture_props_ms" capture-ms)
     (ss--emit "igc_pause" (string-to-number (or (getenv "SS_IGC_PAUSE") "0.01")))
     (ss--emit "no_propertize" (if ss--no-propertize 1.0 0.0))

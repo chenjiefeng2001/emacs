@@ -1915,3 +1915,120 @@ property/read/`syntax-ppss` mismatches.
 
 Raw logs: `bench/results/wvm_bulk_transfer.log`,
 `bench/results/wvm_side_table_read.log`.
+
+### 18. Raw table carrier and the section 17 residuals (2026-12-10)
+
+Section 17 closed the table lifecycle with two recorded residuals: an
+indirect buffer did not inherit the table, and the apply error path leaked
+its temporary arrays.  This increment closes both, then adds a second
+carrier representation that skips the rebuild on the consumer side.  It
+changes no interval semantics and keeps the empty-carrier behaviour.
+
+**Indirect buffers read the base's table.**  The parser-side table is
+immutable, so sharing the vector is safe: `snap_prop_table_for_read`
+returns `buffer->syntax_props_`, or the base buffer's when the buffer is
+indirect and has none of its own.  Every read API, `syntax.c`'s
+`update_syntax_table_from_props`, and the C capture helper now go through
+it.  An indirect buffer therefore sees the carried values without a
+per-buffer copy.  A text or property edit through either buffer still
+clears both (section 17's `snap_prop_drop_table`), so exclusivity holds.
+Tests cover reads while narrowed, the parser depth, and the raw vector
+being the base's own object.
+
+**The apply error path no longer leaks.**  `Fbuffer_snapshot__apply_syntax_properties`
+allocates `entries` and, on the pristine fast path, `segs` before calling
+`modify_text_properties`, whose before-change hooks, read-only check or
+`verify_interval_modification` can signal.  Both arrays are now registered
+with `record_unwind_protect_ptr` and released by a single `unbind_to`
+before `signal_after_change`; the slow path re-reads the Lisp `properties`
+vector rather than the freed C array.  A regression test signals from
+`before-change-functions` 25 times per carrier and then applies cleanly,
+checking that no table or partial interval tree is left behind.  (Note
+that `signal_before_change` resets `before-change-functions` to nil on the
+first error, so the test re-binds the hook each iteration.)
+
+**Audit finding: narrowing could fake completeness.**  The Lisp capture
+wrapper required `syntax-propertize--done >= (point-max)` before widening,
+then walked the widened interval tree.  On a narrowed buffer whose
+narrowed end had been propertized but whose full end had not, the check
+passed and the helper returned a `:complete t` carrier that was incomplete
+beyond the old narrowing, which then suppressed propertization in the
+consumer.  The wrapper now widens first and judges completeness against
+the full buffer.  A regression test sets `syntax-propertize--done` to 5,
+narrows to 1..5, and requires capture to return nil in both carriers.
+
+**Raw table carrier.**  `snap_prop_table_from_intervals` builds the
+parser-side vector `[START TABLE MULTILINE ...]` directly from the interval
+tree in one allocation, with no per-run `[START END PROPERTY VALUE]`
+vectors.  `buffer-snapshot--syntax-table` exposes it, and
+`buffer-snapshot-syntax-properties` takes an optional TABLE argument that
+returns `(:complete t :table VECTOR)` instead of `(:properties ENTRIES)`.
+
+On the consumer side, `buffer-snapshot--apply-syntax-table` validates the
+vector once, then installs that same vector into a pristine buffer, so the
+producer and consumer share one immutable object and no segments or
+entries are rebuilt.  A buffer that already has properties, or an indirect
+buffer, expands the table back to entries and uses the section 13 path, so
+the fallback semantics are unchanged.  This is an internal representation
+for the consumer helper; Lisp code that needs to inspect values should use
+the default `:properties` form.
+
+**Measurements.**  Same harness as section 17
+(`bench/worker_vm/syntax_snapshot.el`, heavy text, `SS_SKIP_PARSE=1`,
+`SS_APPLY_BATCH=100`, in-process `channel-send`).  Host drift applies as in
+section 11.6; these are paired runs of the same session, not a cross-host
+comparison.
+
+20000 lines (100000 entries / 200001 segments, 5 paired rounds):
+
+| metric | entries (ms) | raw table (ms) |
+| --- | --- | --- |
+| capture | 8.14-9.34 (median 8.27) | 7.07-9.74 (median 8.67) |
+| apply | 5.70-8.98 (median 7.49) | 0.41-0.63 (median 0.55) |
+| worker total | 102-131 (median 116) | 84-98 (median 89) |
+
+100000 lines (500000 entries / 1000001 segments, 3 paired rounds):
+
+| metric | entries (ms) | raw table (ms) |
+| --- | --- | --- |
+| capture | 546-1566 (median 777) | 42-117 (median 46) |
+| apply | 51.0-61.1 (median 53.1) | 2.77-3.50 (median 3.36) |
+
+Apply is ~13x cheaper at 20000 lines and ~16x cheaper at 100000: the
+entries fast path has to sort-check and rebuild every segment, while the
+raw path installs the vector as is.  Capture is unchanged at 20000 lines
+(the two walks are the same shape) but ~17x cheaper at 100000 because the
+entries form allocates 500000 small vectors and the raw form allocates one
+flat vector: same order of bytes, far fewer objects and GC scans.  The
+worker-total difference at 20000 lines (median 116 -> 89 ms) is consistent
+with the apply saving but is partly insert/lock contention; it is not a
+claim about UI latency.  `ui_max_ms` and `ui_over16` were not improved by
+this change and remain dominated by the host floor recorded in section
+10.1, so the 16 ms UI gate is still not decidable here.
+
+**Correctness.**  syntax 22/22 (new tests: raw round-trip, raw fallback on
+a non-pristine buffer, indirect raw sharing, cross-thread install and
+parser agreement, the error-path loop, and the narrowing completeness
+check), textprop 3/3, buffer 423 pass
++ 1 skipped, editfns 33/33, threads 52/52.  `carry_props_check.el` now
+checks plain and heavy text in both carriers and prints `RESULT PASS` with
+0 property/read/`syntax-ppss` mismatches; the raw run also asserts that
+the installed table is the captured object.  The cross-thread ERT applies
+the main thread's raw vector in a worker thread and compares every sampled
+`syntax-ppss` field with the main buffer.  A separate 300-case randomized
+differential run (random runs of `syntax-table`/`syntax-multiline`,
+including leading/trailing bare text, both carriers) matched the source
+interval tree at every position; it is a check, not a committed test,
+because its input is random.
+
+**Residuals.**  Text copying (`buffer-substring`, insertion inheritance)
+still does not carry table values; the all-empty carrier still calls
+`modify_text_properties` with a reversed range (harmless, recorded in
+section 17); the 16 ms UI p99 gate remains undecidable on this WSL2 host.
+Raw tables are only installed on a pristine, direct buffer; any other
+consumer expands them, which is the intended correctness fallback rather
+than a hidden fast path.
+
+Raw logs: `bench/results/wvm_raw_entries_r*.log`,
+`bench/results/wvm_raw_raw_r*.log` (git-ignored like the other result
+logs).

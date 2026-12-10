@@ -28,6 +28,7 @@ APPLY_BATCH=${SS_APPLY_BATCH:-100}
 SKIP_PARSE=${SS_SKIP_PARSE:-0}
 LOOKUP_OFF=${SS_LOOKUP_OFF:-0}
 TEXT=${SS_TEXT:-plain}
+RAW_TABLE=${SS_RAW_TABLE:-0}
 
 if ! test -r "$CORE"; then
   echo "SS_RUN_ABORT|harness-not-readable|$CORE" >&2
@@ -40,7 +41,7 @@ fi
 
 : > "$LOG"
 {
-  echo "WVM_RUN_BEGIN|$(date +%s)|kind=syntax-snapshot|mode=$MODE|text=$TEXT|lines=$LINES|period=$PERIOD|insert_chunk=$INSERT_CHUNK|parse_chunk=$PARSE_CHUNK|yield_gap_ms=$YIELD_GAP|ui_timer=$UI_TIMER|carry_props=$CARRY_PROPS|apply_batch=$APPLY_BATCH|skip_parse=$SKIP_PARSE|lookup_off=$LOOKUP_OFF|no_propertize=$NO_PROPERTIZE|plain_parse=$PLAIN_PARSE"
+  echo "WVM_RUN_BEGIN|$(date +%s)|kind=syntax-snapshot|mode=$MODE|text=$TEXT|lines=$LINES|period=$PERIOD|insert_chunk=$INSERT_CHUNK|parse_chunk=$PARSE_CHUNK|yield_gap_ms=$YIELD_GAP|ui_timer=$UI_TIMER|carry_props=$CARRY_PROPS|raw_table=$RAW_TABLE|apply_batch=$APPLY_BATCH|skip_parse=$SKIP_PARSE|lookup_off=$LOOKUP_OFF|no_propertize=$NO_PROPERTIZE|plain_parse=$PLAIN_PARSE"
   echo "WVM_RUN_ENV|host=$(uname -srm)"
   echo "WVM_RUN_ENV|cpu=$(awk -F': ' '/model name/{print $2; exit}' /proc/cpuinfo)"
   echo "WVM_RUN_ENV|nproc=$(nproc)"
@@ -56,6 +57,7 @@ TERM=xterm-256color \
   SS_CARRY_PROPS="$CARRY_PROPS" SS_NO_PROPERTIZE="$NO_PROPERTIZE" \
   SS_APPLY_BATCH="$APPLY_BATCH" SS_TEXT="$TEXT" SS_PLAIN_PARSE="$PLAIN_PARSE" \
   SS_SKIP_PARSE="$SKIP_PARSE" SS_LOOKUP_OFF="$LOOKUP_OFF" \
+  SS_RAW_TABLE="$RAW_TABLE" \
   timeout 300 script -qec "$EMACS -nw -Q --no-site-file -l $CORE" \
   /dev/null >/dev/null 2>&1
 rc=$?

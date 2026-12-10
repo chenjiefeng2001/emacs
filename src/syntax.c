@@ -333,7 +333,7 @@ update_syntax_table_from_props (ptrdiff_t charpos, Lisp_Object object)
   else
     return false;
 
-  Lisp_Object table = buf->syntax_props_;
+  Lisp_Object table = snap_prop_table_for_read (buf);
   if (!VECTORP (table))
     return false;
   ptrdiff_t nseg = ASIZE (table) / 3;
