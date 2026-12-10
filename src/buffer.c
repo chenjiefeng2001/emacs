@@ -1131,6 +1131,7 @@ reset_buffer (register struct buffer *b)
   b->own_text.rope = Qnil;
   b->own_text.rope_modiff = 0;
   b->own_text.rope_pre_modiff = 0;
+  b->own_text.rope_edit_count = 0;
   b->own_text.rope_valid = false;
   b->own_text.rope_before_valid = false;
 
@@ -1977,6 +1978,20 @@ rope_leaf_from_buffer (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
 /* Build a balanced rope for characters [CS,CE) of B's text.  */
 enum { ROPE_LEAF_CHARS = 4096 };
 
+/* Number of incremental edits allowed before the rope is rebuilt from
+   the gap buffer.  A rope that is edited incrementally can accumulate
+   one small leaf per edit, even when the text size does not grow, and
+   both diff and text extraction walk the leaves.  Dropping the rope
+   after one ideal-leaf-set worth of edits keeps the leaf count within
+   about twice the compact count and amortizes the rebuild to about
+   ROPE_LEAF_CHARS bytes of copying per edit.  */
+static ptrdiff_t
+rope_edit_budget (struct buffer *b)
+{
+  ptrdiff_t chars = BUF_Z (b) - BUF_BEG (b);
+  return max (1024, chars / ROPE_LEAF_CHARS);
+}
+
 static Lisp_Object
 rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
 {
@@ -2009,6 +2024,7 @@ buffer_rope_sync (struct buffer *b)
   b->text->rope = root;
   b->text->rope_modiff = b->text->chars_modiff;
   b->text->rope_pre_modiff = 0;
+  b->text->rope_edit_count = 0;
   b->text->rope_valid = true;
   return root;
 }
@@ -2041,6 +2057,7 @@ buffer_rope_drop (struct buffer *b)
   b->text->rope = Qnil;
   b->text->rope_modiff = 0;
   b->text->rope_pre_modiff = 0;
+  b->text->rope_edit_count = 0;
   b->text->rope_valid = false;
   b->text->rope_before_valid = false;
 }
@@ -2062,6 +2079,16 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
 
   if (!had_before
       || b->text->rope_pre_modiff != b->text->rope_modiff)
+    {
+      buffer_rope_drop (b);
+      return;
+    }
+
+  /* Stop maintaining a rope that has fragmented after many small
+     edits; the next snapshot rebuilds a compact tree.  The edit that
+     trips the budget is not applied here, but the buffer text already
+     contains it, so the rebuild picks it up.  */
+  if (b->text->rope_edit_count >= rope_edit_budget (b))
     {
       buffer_rope_drop (b);
       return;
@@ -2097,6 +2124,7 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
 
   b->text->rope = joined;
   b->text->rope_modiff = b->text->chars_modiff;
+  b->text->rope_edit_count++;
 }
 
 /* Append the bytes of ROOT to *P in text order.  */
@@ -2570,8 +2598,9 @@ DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
 A snapshot normally reuses the incrementally maintained immutable rope;
-this counts the fallbacks (first use, or a change that bypassed the
-modification hooks).  Intended for tests and diagnostics.  */)
+this counts the fallbacks: first use, a change that bypassed the
+modification hooks, or a rope dropped after reaching its edit budget.
+Intended for tests and diagnostics.  */)
   (void)
 {
   return make_fixnum (rope_rebuild_count);
@@ -3701,6 +3730,7 @@ current buffer is cleared.  */)
   current_buffer->text->rope = Qnil;
   current_buffer->text->rope_modiff = 0;
   current_buffer->text->rope_pre_modiff = 0;
+  current_buffer->text->rope_edit_count = 0;
   current_buffer->text->rope_valid = false;
   current_buffer->text->rope_before_valid = false;
 

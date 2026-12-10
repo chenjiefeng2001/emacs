@@ -3079,6 +3079,7 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
       dump_field_lv (ctx, out, buffer, &buffer->own_text.rope, WEIGHT_NORMAL);
       DUMP_FIELD_COPY (out, buffer, own_text.rope_modiff);
       DUMP_FIELD_COPY (out, buffer, own_text.rope_pre_modiff);
+      DUMP_FIELD_COPY (out, buffer, own_text.rope_edit_count);
       DUMP_FIELD_COPY (out, buffer, own_text.rope_valid);
       DUMP_FIELD_COPY (out, buffer, own_text.rope_before_valid);
       DUMP_FIELD_COPY (out, buffer, own_text.inhibit_shrinking);

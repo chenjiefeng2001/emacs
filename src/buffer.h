@@ -320,6 +320,10 @@ struct buffer_text
     Lisp_Object rope;
     modiff_count rope_modiff;
     modiff_count rope_pre_modiff;
+    /* Incremental edits applied since the rope was last rebuilt.  Each
+       edit can add a leaf, so the rope is dropped once this reaches a
+       budget proportional to the text size; see rope_edit_budget.  */
+    ptrdiff_t rope_edit_count;
     bool_bf rope_valid : 1;
     bool_bf rope_before_valid : 1;
   };

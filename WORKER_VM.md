@@ -2507,8 +2507,13 @@ peak RSS 2.55 GB for the harness, including both cache buffers and the
 38 MB text copies.
 
 So a local edit costs about 0.23 ms of diff work instead of 10-32 ms of
-byte copying, and the worker's cache refresh drops from about 16 ms to
-about 48 us in the same run.  The scattered-edit row is the negative
+byte copying, and the worker's cache mutation costs about 48 us instead
+of about 16 ms in the same run.  Those two rows time only the cache
+mutation: the full row starts from an already-extracted text and the
+patch row starts from an already-computed diff.  They are component
+numbers, not end-to-end ones; section 23 measures the whole refresh and
+corrects the 327x figure that an earlier draft of this paragraph
+derived from them.  The scattered-edit row is the negative
 case: when the changed span is the whole buffer the diff is a copy plus
 a small traversal, and the incremental cache patch only helps when the
 worker queries between local edits.  The 100-char burst row shows the
@@ -2521,10 +2526,241 @@ the 1-character case is 232 us rather than a few microseconds.  The one
 contiguous span is a deliberate limitation; a caller that needs
 multiple hunks must diff more often or accept the torn span.  A
 multibyte change always replaces the whole text.  The replacement is a
-fresh string, so the changed span is still copied once, and a rope that
+fresh string, so the changed span is still copied once.  A rope that
 was dropped and rebuilt (the fallback path) shares no leaves with its
-predecessor, making the whole text the diff span.  The 16 ms UI p99
+predecessor, so that one diff compares bytes across the unchanged text
+(about 0.5 us/KB); the span it returns is still minimal, because the
+prefix and suffix walks compare content when identity is unavailable.
+Section 23 bounds how often a rebuild can happen.  The 16 ms UI p99
 gate remains undecidable on this host and is still reported as a
 residual, not as a pass.
 
 Bench: `bench/worker_vm/snapshot_diff.el`.
+
+### 23. Re-audit: probe results, leaf growth, and honest end-to-end cost (2026-12-11)
+
+This section is the re-audit requested before any push.  It covers the
+implementation in sections 21-22, not the UI path; every number is
+batch, C-level, on the same WSL2 host.  Two things came out of it.  The
+main one is a real defect: an incrementally maintained rope accumulates
+one leaf per edit, so after enough edits the diff and text paths get
+slower without bound, and section 22's complexity claim was only true
+for a bounded number of leaves.  This commit fixes that with an edit
+budget that drops the rope and rebuilds it compactly.  The second is a
+reporting error: the 327x figure in section 22 compared two component
+timings (cache mutation only for both full and patch) and is not an
+end-to-end measurement.  The corrected numbers are below.
+
+#### 23.1 What the probes covered
+
+All probes are batch `--with-mps', O2 builds.  The source text for the
+editing probes contains `飞', `中', `é', comments and strings, and the
+worker probe compares every reply with the main buffer's `syntax-ppss'.
+
+| probe | what it drives | result |
+| --- | --- | --- |
+| diff audit | 3 000 random multibyte insert/delete/replace cycles, applying each diff back to the previous text; empty snapshots; snapshots whose buffer was killed; two rope shapes over identical text; GC between capture and diff | all applied diffs equal the new text; identical text across different shapes gives nil; killed snapshots remain readable |
+| span audit | prefix and suffix crossing differently shaped leaves; ASCII text toggled between multibyte and unibyte; a deliberately fragmented rope | minimal spans in every case; the toggle yields the wholesale span `[0 3 "abc"]' |
+| operation audit | insert, delete, `subst-char-in-region', `replace-string', upcase, transpose, `insert-file-contents', base64/coding, narrowed insert, `combine-after-change', undo, `erase-buffer', multibyte toggle, indirect buffer | all 20 steps apply and diff back correctly; the only rebuilds are the two multibyte toggles; 0 failures |
+| worker audit | 400 mixed edits in a multibyte source and 400 in a unibyte one, querying the worker after each | `fail=0' in both; rebuild=1 (the initial build); patch=207 (multibyte) and 202 (unibyte); the rest are no-op edits and reuse |
+| ERT | the 28 `buffer-snapshot*' tests, including the seven diff tests from section 22 and the new budget test | 28/28 |
+| suites | textprop, buffer, editfns, syntax, threads, alloc, undo, eval, lread, comp-cstr | all green (buffer 435 + 1 skipped, the others 3/3, 33/33, 27/27, 53/53, 4/4, 19/19, 27/27, 55/55, 93/93) |
+
+The worker counts need one caveat: a redisplay or a query does not edit
+the source, and some generated edits are no-ops on a short buffer, so
+patches are fewer than steps without indicating a missed path.  The
+probe also checks that every reply still matches `syntax-ppss'; a missed
+patch would show up as a wrong reply, not just as a count.
+
+#### 23.2 The defect: one leaf per edit
+
+Rope nodes are immutable vectors and leaves are strings.  A change
+splits the tree at the edit, replaces the middle, and joins the pieces;
+the join does not coalesce adjacent strings.  The initial build cuts
+the text into 4 096-character leaves (`ROPE_LEAF_CHARS'), so a 1 MB
+buffer starts with about 244 leaves.  Every incremental edit then adds
+one small leaf (and a few internal nodes), while a deletion only
+removes whole leaves when it removes a whole range.  The leaf count is
+therefore roughly `initial_leaves + edits', independent of the text
+size.
+
+Both the diff and `buffer-snapshot-text' walk the leaves: the diff
+collects both leaf arrays and compares from the ends, skipping shared
+leaves by identity but comparing the bytes of the boundary leaves.
+With no coalescing, the identity fast path still works for most leaves
+after an edit, but the arrays themselves grow with the edit history.
+
+The pre-fix measurement used the build at `0bae1689603' (no budget) and
+a pre-fix copy of the fragmentation harness that is now
+`bench/worker_vm/rope_frag.el': 1 000 000 characters, then 20 000
+scattered one-character inserts, then ten one-character diffs.  The diff p50 went from 7.4 us to 3 341 us (452x),
+and the same text in a fresh buffer diffs in 6.0 us (560x faster than
+the edited rope).  Text extraction went from 1 146 us to 2 199 us.
+These numbers are noisy, but the trend is not: after 20 000 edits the
+diff had already lost to copying the whole 1 MB text once.  A longer
+session makes it worse.
+
+#### 23.3 The fix: drop the rope after a budget of edits
+
+`struct buffer_text' now carries `rope_edit_count'.  It is incremented
+only when `buffer_rope_after_change' successfully patches the rope, and
+reset by `buffer_rope_sync' (when it rebuilds), by `buffer_rope_drop',
+by `reset_buffer', and by `set-buffer-multibyte'.  It is copied in the
+dumper with the other rope fields.  Before applying a change,
+`buffer_rope_after_change' compares it with
+
+    max (1024, chars / ROPE_LEAF_CHARS)
+
+and, when the budget is reached, drops the rope instead of patching it.
+The edit itself still happened in the gap buffer; the next snapshot
+sees `rope_valid' false and rebuilds a compact tree from the text.  If
+no snapshot follows, the rope simply stays dropped and no work is done.
+A compact tree has about `chars / 4096' leaves, so the budget keeps the
+leaf count within about twice the compact count: the tree is never more
+than one rebuild behind its text.
+
+The floor matters for small buffers: a 4 KB buffer has one leaf, and
+without the floor it would rebuild on nearly every edit.  At 1 024
+edits the worst case is 1 024 extra pointers per diff, which is tens of
+microseconds for a buffer that small.  The largest tested buffer, 40 MB,
+gets a budget of about 9 766 edits.
+
+The trade is explicit: the budget turns unbounded leaf growth into an
+O(text) rebuild once per `chars / 4096' edits.  It also loses leaf
+sharing with the worker's previous snapshot at each rebuild, so the
+first diff afterwards compares bytes across the unchanged text.  The
+next subsection measures both costs.
+
+#### 23.4 Cost after the fix
+
+`bench/worker_vm/rope_frag.el' now includes the fix.  Two runs of its
+1 MB configuration (20 000 edits, ten one-character diffs) gave:
+
+| metric | edited rope | fresh rope | ratio |
+| --- | --- | --- | --- |
+| diff p50 | 5.2-6.0 us | 4.1-11.2 us | 0.7-1.3 |
+| text p50 | 554-1 160 us | 425-1 136 us | noisy, 0.5-2.7 |
+| first snapshot after the edit run | 3.7-9.8 ms rebuild | - | - |
+
+The 40 MB configuration (20 000 edits) gave diff p50 246 us against
+254 us fresh, and a 278-373 ms rebuild at the first snapshot.  The
+ratio is the point: after the budget, the edited rope is within the
+run-to-run noise of a fresh rope of the same text, instead of 450x
+slower.  The text row is a single copy per run and is dominated by
+allocation and GC, so its ratio is not meaningful; the diff row is a
+median of ten.
+
+The rebuild itself and the first diff after it were measured
+separately, inserting at `point-max' so the gap does not move (the
+budget is crossed in every case):
+
+| chars | edits | budget | rebuild | first diff | later 1-char diff p50 |
+| --- | --- | --- | --- | --- | --- |
+| 1 M | 2 000 | 1 024 | 2.5-4.2 ms | 516 us | 5.7 us |
+| 10 M | 4 000 | 2 441 | 40.5 ms | 4.5 ms | 47.9 us |
+| 40 M | 10 000 | 9 766 | 223-373 ms | 23.0 ms | 303 us |
+
+The first diff after a rebuild costs about 0.5-0.6 us per KB of
+unchanged text, because the two ropes share no leaves and the prefix
+and suffix walks compare bytes; the returned span is still minimal
+(the probe applies it back and compares).  Later diffs regain the
+identity fast path.  The rebuild is roughly 7-9 ns per character
+(2.5-4.2 ms per MB, 223-373 ms for 40 MB), i.e. the same order as the
+first snapshot of that buffer (172 ms for 40 MB in section 22), and it
+is amortized over the budget: about 2.4-4.1 us per edit at 1 MB,
+16.6 us at 10 MB, and 23-38 us per edit at 40 MB.  These are batch
+numbers; on the UI thread a 40 MB rebuild would be a visible pause if
+it happened between keystrokes, which is why it is listed as a residual
+rather than hidden.
+
+#### 23.5 Honest end-to-end refresh, correcting section 22
+
+The committed bench times `refresh-full' as `erase-buffer' + `insert'
+of an already-extracted string, and `refresh-patch' as `delete-region'
++ `insert' of an already-computed diff.  It does not include
+`buffer-snapshot-text' in the full path or `buffer-snapshot-diff' in
+the patch path.  Section 22's "16 ms to 48 us, 327x" compared those
+two rows, so it was a component-to-component ratio, not an end-to-end
+one.
+
+A separate probe runs the whole refresh on the same 40 000 000
+character, 1 000 000-line buffer, 20 one-character edits, timing every
+phase in the same iteration:
+
+| phase | p50, run A | p50, run B |
+| --- | --- | --- |
+| extract-text | 8 291 us | 7 531 us |
+| full: erase + insert, after extraction | 2 723 us | 2 484 us |
+| diff | 269 us | 274 us |
+| patch: delete + insert | 125 us | 118 us |
+
+- full refresh = extract + mutation = 10.0-11.0 ms
+- patch refresh = diff + mutation = 0.39-0.40 ms
+- ratio = 25-28x
+
+Both caches were verified equal to the source text after the run, and
+the patch spans one character.  So the defensible end-to-end statement
+is "about 10-11 ms down to about 0.4 ms, roughly 25-28x", not 327x.
+The bench's own `refresh-full' rows (13.3-15.8 ms) are slower than the
+2.5-2.7 ms mutation in this probe for the same operation; the
+difference is allocator/GC state, and it is another reason not to
+compare rows taken in different phases.  The patch still avoids the
+40 MB extraction, which is the dominant term; the 25-28x figure is
+conservative because it charges the full path only one extraction.
+
+#### 23.6 Residuals and limits
+
+- **O(n) rebuild tail.** One rebuild per budget is O(text): 2.5-4.2 ms
+  at 1 MB, 40.5 ms at 10 MB, 223-373 ms at 40 MB.  It is not O(1), and
+  a UI-thread snapshot taken right after a long edit run pays it.  An
+  incremental coalescing pass (merging small adjacent leaves) would
+  remove the tail; the budget is the cheaper first step.
+- **One byte-compare diff per rebuild.** The first diff after a
+  compaction shares no leaves with the worker's cached snapshot, so it
+  costs about 0.5-0.6 us per KB even for a one-character change.  The
+  span stays minimal, so the worker still patches one character; only
+  the search is linear.
+- **Budget counts edits, not leaves.** A single large insertion adds
+  many full-size leaves and counts as one edit; those leaves are not
+  fragmentation, because they are full.  The edit count is a proxy for
+  fragmentation, not a direct leaf counter.
+- **Small-buffer floor.** A 1-byte buffer may accumulate up to 1 024
+  leaves before a rebuild; diff and text then walk 1 024 pointers.
+  That is tens of microseconds and only matters for very small buffers
+  queried at high frequency.
+- **Text-property-only edits are invisible.** They do not bump
+  `chars_modiff', so the diff is nil and the worker reuses its text.
+  The carried syntax table is invalidated by every edit, so the parser
+  falls back to the interval tree for property edits; this is the
+  documented limit of a character-only snapshot, not a regression.
+- **Multibyte toggle is a rebuild plus a wholesale replacement.** The
+  audit sees exactly one rebuild per toggle and none for the ordinary
+  operations, including combine-after-change, undo and indirect-buffer
+  edits.
+- **Diagnostic counter.** `rope_rebuild_count' is a plain
+  `uintmax_t', not atomic.  Under threads it can lose increments; the
+  tests that assert on it run single-threaded, and it is a diagnostic,
+  not a correctness mechanism.
+- **Single span.** Scattered edits still produce one span from the
+  first to the last edit; a caller that needs multiple hunks must diff
+  more often.
+- **No UI claim.** Everything here is batch C-level.  The 16 ms UI p99
+  gate remains undecidable on this host (section 11.6) and is still a
+  residual.
+
+#### 23.7 Verdict
+
+The snapshot, accessor and diff implementations pass the random,
+boundary, operation, worker and ERT probes; the worker's `rebuild' /
+`patch' / `reuse' paths behave as documented and every reply matched
+the main buffer.  The end-to-end worker refresh saving is real but
+about 25-28x on a 40 MB buffer, not 327x.  The unbounded leaf growth
+found by the audit is now bounded by an edit budget at the cost of an
+O(n) rebuild once per `chars / 4096' edits and a linear first diff
+after each rebuild; those are recorded as residuals, not as measured
+passes.  Nothing was pushed.
+
+Bench: `bench/worker_vm/rope_frag.el` (fragmentation and rebuild);
+`bench/worker_vm/snapshot_diff.el` (components).  Probes live outside
+the repository; the measurements above are reproducible with the same
+batch binary and the sizes stated.

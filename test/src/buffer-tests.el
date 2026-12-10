@@ -8902,6 +8902,35 @@ Finally, kill the buffer and its temporary file."
               (setq text ctext
                     prev cur))))))))
 
+(ert-deftest buffer-snapshot-rope-edit-budget ()
+  "A long edit run drops and compacts the rope, and diffs stay correct."
+  (with-temp-buffer
+    (insert (make-string 5000 ?a))
+    (let* ((prev (buffer-snapshot))
+           (text (buffer-snapshot-text prev))
+           (reb0 (buffer-snapshot-rope-rebuilds)))
+      ;; The budget floor is 1024 edits, so 1500 scattered inserts cross it.
+      (dotimes (i 1500)
+        (goto-char (1+ (% (* i 37) (buffer-size))))
+        (insert "x")
+        (let* ((cur (buffer-snapshot))
+               (ctext (buffer-snapshot-text cur))
+               (diff (buffer-snapshot-diff prev cur)))
+          ;; This includes the diff across a compaction, where the two
+          ;; ropes share no leaves and the prefix walk compares bytes.
+          (should (equal (buffer-snapshot--apply-diff text diff) ctext))
+          (setq prev cur
+                text ctext)))
+      (should (> (- (buffer-snapshot-rope-rebuilds) reb0) 0))
+      ;; A fresh budget starts at the rebuilt rope: 50 further edits do
+      ;; not rebuild it again.
+      (let ((reb1 (buffer-snapshot-rope-rebuilds)))
+        (dotimes (i 50)
+          (goto-char (1+ (% (* i 11) (buffer-size))))
+          (insert "y"))
+        (buffer-snapshot)
+        (should (= (buffer-snapshot-rope-rebuilds) reb1))))))
+
 (ert-deftest buffer-snapshot-diff-type-check ()
   (with-temp-buffer
     (insert "x")
