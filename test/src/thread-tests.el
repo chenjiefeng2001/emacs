@@ -654,23 +654,30 @@
       (should (equal (thread-join worker) expected)))))
 
 ;; Worker-VM service prototype: one isolated VM answers `syntax-ppss'
-;; queries about a snapshot (WORKER_VM.md section 11).  This lives in the
-;; test file on purpose: it is a verifiable prototype, not a stable
-;; public API.  The worker keeps the last snapshot's text in a buffer,
-;; keyed by the rope root and modiff, so repeated queries reuse both the
-;; inserted text and the `syntax-ppss' cache.  A result is only published
-;; while `buffer-snapshot-valid-p' still holds; otherwise the caller
-;; retakes the snapshot and retries.
+;; queries about a snapshot (WORKER_VM.md sections 11 and 22).  This
+;; lives in the test file on purpose: it is a verifiable prototype, not
+;; a stable public API.  The worker keeps the last snapshot's text in a
+;; buffer, keyed by the source buffer and modiff, so repeated queries
+;; reuse both the inserted text and the `syntax-ppss' cache.  When the
+;; source changed, it refreshes the cache with `buffer-snapshot-diff',
+;; so typing one character copies that character instead of the whole
+;; buffer; only a different source buffer rebuilds from scratch.  The
+;; reply carries the action (`rebuild', `patch' or `reuse') so the
+;; caller and the tests can see which path ran.  A result is only
+;; published while `buffer-snapshot-valid-p' still holds; otherwise the
+;; caller retakes the snapshot and retries.
 
 (defvar worker-vm-service--conn nil)
 (defvar worker-vm-service--next-id 0)
 (defvar worker-vm-service--retries 0)
 (defvar worker-vm-service--rebuilds 0)
+(defvar worker-vm-service--patches 0)
 (defvar worker-vm-service-after-reply-hook nil)
 
 (defun worker-vm-service--worker (req out)
   (let ((cache-source nil)
         (cache-modiff nil)
+        (cache-snapshot nil)
         (cache-buffer nil))
     (catch 'worker-vm-service-stop
       (condition-case err
@@ -687,21 +694,41 @@
                        (pos (nth 3 msg))
                        (source (buffer-snapshot-buffer snap))
                        (modiff (buffer-snapshot-modiff snap))
-                       (rebuilt nil))
-                  (unless (and cache-buffer
-                               (eq cache-source source)
-                               (eql cache-modiff modiff))
+                       (action nil))
+                  (cond
+                   ((or (null cache-buffer)
+                        (not (eq cache-source source)))
+                    (setq action 'rebuild)
                     (when (buffer-live-p cache-buffer)
                       (kill-buffer cache-buffer))
                     (setq cache-buffer
                           (generate-new-buffer " *worker-vm snapshot*")
                           cache-source source
                           cache-modiff modiff
-                          rebuilt t)
+                          cache-snapshot snap)
                     (with-current-buffer cache-buffer
                       (emacs-lisp-mode)
                       (insert (buffer-snapshot-text snap))
                       (set-buffer-modified-p nil)))
+                   ((eql cache-modiff modiff)
+                    ;; Same text tick; a property-only change lands here.
+                    (setq action 'reuse))
+                   (t
+                    ;; The source text changed: patch the cache with the
+                    ;; rope diff instead of reinserting the whole text.
+                    (let ((diff (buffer-snapshot-diff cache-snapshot snap)))
+                      (if (null diff)
+                          (setq action 'reuse)
+                        (setq action 'patch)
+                        (with-current-buffer cache-buffer
+                          (let ((beg (1+ (aref diff 0)))
+                                (end (1+ (aref diff 1))))
+                            (delete-region beg end)
+                            (goto-char beg)
+                            (insert (aref diff 2)))
+                          (set-buffer-modified-p nil))))
+                    (setq cache-modiff modiff
+                          cache-snapshot snap)))
                   (with-current-buffer cache-buffer
                     (setq pos (min (max 1 pos) (point-max)))
                     (let ((p (syntax-ppss pos)))
@@ -709,7 +736,7 @@
                                     (list 'reply id
                                           (nth 0 p) (nth 3 p)
                                           (nth 4 p) (nth 9 p)
-                                          rebuilt))))))))
+                                          action))))))))
         (error (channel-send out (list 'error err)))))))
 
 (defun worker-vm-service-start (&optional buffer)
@@ -726,6 +753,7 @@
           worker-vm-service--next-id 0
           worker-vm-service--retries 0
           worker-vm-service--rebuilds 0
+          worker-vm-service--patches 0
           worker-vm-service-after-reply-hook nil)
     worker-vm-service--conn))
 
@@ -787,9 +815,11 @@
                       (worker-vm-service--receive id))))
         (when (eq (car reply) 'error)
           (error "Worker error: %S" (nth 1 reply)))
-        (when (nth 6 reply)
-          (setq worker-vm-service--rebuilds
-                (1+ worker-vm-service--rebuilds)))
+        (pcase (nth 6 reply)
+          ('rebuild (setq worker-vm-service--rebuilds
+                          (1+ worker-vm-service--rebuilds)))
+          ('patch (setq worker-vm-service--patches
+                        (1+ worker-vm-service--patches))))
         (when worker-vm-service-after-reply-hook
           (funcall worker-vm-service-after-reply-hook snap))
         (if (buffer-snapshot-valid-p snap)
@@ -820,6 +850,7 @@
           (should (equal second first))
           ;; Two queries, one snapshot text: the worker reused its buffer.
           (should (= worker-vm-service--rebuilds 1))
+          (should (= worker-vm-service--patches 0))
           (should (= worker-vm-service--retries 0)))
       (worker-vm-service-stop))))
 
@@ -847,14 +878,45 @@
                    (want (syntax-ppss (point-max))))
               (should edited)
               ;; The first reply was discarded; one retry committed a
-              ;; result computed from a fresh snapshot.
+              ;; result computed from a fresh snapshot, and the cache was
+              ;; refreshed with the one-character rope diff.
               (should (= worker-vm-service--retries 1))
-              (should (= worker-vm-service--rebuilds 2))
+              (should (= worker-vm-service--rebuilds 1))
+              (should (= worker-vm-service--patches 1))
               (should (equal got
                              (list (nth 0 want) (nth 3 want)
                                    (nth 4 want) (nth 9 want))))))
         (setq worker-vm-service-after-reply-hook nil)
         (worker-vm-service-stop)))))
+
+(ert-deftest threads-worker-vm-service-incremental ()
+  "An edit between queries is applied to the worker cache as a rope diff."
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'buffer-snapshot-diff))
+  (require 'syntax)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert "(a (b) \"str\" ; comment\n (c))\n")
+    (worker-vm-service-start (current-buffer))
+    (unwind-protect
+        (progn
+          (worker-vm-service-query (point-max))
+          (should (= worker-vm-service--rebuilds 1))
+          (should (= worker-vm-service--patches 0))
+          ;; Change the text, then ask about the new revision.  The
+          ;; worker patches its cached buffer instead of reinserting.
+          (goto-char (point-min))
+          (insert "(")
+          (let ((got (worker-vm-service-query (point-max)))
+                (want (syntax-ppss (point-max))))
+            (should (= worker-vm-service--rebuilds 1))
+            (should (= worker-vm-service--patches 1))
+            (should (= worker-vm-service--retries 0))
+            (should (equal got
+                           (list (nth 0 want) (nth 3 want)
+                                 (nth 4 want) (nth 9 want))))))
+      (worker-vm-service-stop))))
 
 (defvar threads-test--plain 1)
 

@@ -2117,6 +2117,238 @@ rope_write_bytes (Lisp_Object root, unsigned char **p)
   rope_write_bytes (AREF (root, ROPE_RIGHT), p);
 }
 
+/* Worker-VM v2.0: character ranges and snapshot diffs over the rope.
+   These never touch the gap buffer, so they also work after the source
+   buffer has been killed.  */
+
+/* Return the byte offset of character position POS in ROOT.  */
+static ptrdiff_t
+rope_char_to_byte (Lisp_Object root, ptrdiff_t pos)
+{
+  if (NILP (root))
+    return 0;
+  if (STRINGP (root))
+    return STRING_MULTIBYTE (root) ? string_char_to_byte (root, pos) : pos;
+  eassert (rope_node_p (root));
+  Lisp_Object left = AREF (root, ROPE_LEFT);
+  ptrdiff_t nl = rope_chars (left);
+  if (pos <= nl)
+    return rope_char_to_byte (left, pos);
+  return rope_bytes (left)
+    + rope_char_to_byte (AREF (root, ROPE_RIGHT), pos - nl);
+}
+
+/* Append characters [FROM,TO) of ROOT to *P.  */
+static void
+rope_write_range (Lisp_Object root, ptrdiff_t from, ptrdiff_t to,
+		  unsigned char **p)
+{
+  if (from >= to || NILP (root))
+    return;
+  if (STRINGP (root))
+    {
+      bool mb = STRING_MULTIBYTE (root);
+      ptrdiff_t b0 = mb ? string_char_to_byte (root, from) : from;
+      ptrdiff_t b1 = mb ? string_char_to_byte (root, to) : to;
+      memcpy (*p, SDATA (root) + b0, b1 - b0);
+      *p += b1 - b0;
+      return;
+    }
+  eassert (rope_node_p (root));
+  Lisp_Object left = AREF (root, ROPE_LEFT);
+  ptrdiff_t nl = rope_chars (left);
+  if (to <= nl)
+    rope_write_range (left, from, to, p);
+  else if (from >= nl)
+    rope_write_range (AREF (root, ROPE_RIGHT), from - nl, to - nl, p);
+  else
+    {
+      rope_write_range (left, from, nl, p);
+      rope_write_range (AREF (root, ROPE_RIGHT), 0, to - nl, p);
+    }
+}
+
+/* Return characters [FROM,TO) of ROOT as a fresh string.  */
+static Lisp_Object
+rope_substring (Lisp_Object root, ptrdiff_t from, ptrdiff_t to, bool mb)
+{
+  eassert (0 <= from && from <= to && to <= rope_chars (root));
+  ptrdiff_t b0 = rope_char_to_byte (root, from);
+  ptrdiff_t b1 = rope_char_to_byte (root, to);
+  Lisp_Object s = (mb ? make_uninit_multibyte_string (to - from, b1 - b0)
+		   : make_uninit_string (b1 - b0));
+  unsigned char *p = SDATA (s);
+  rope_write_range (root, from, to, &p);
+  eassert (p == SDATA (s) + (b1 - b0));
+  return s;
+}
+
+static ptrdiff_t
+rope_leaf_count (Lisp_Object root)
+{
+  if (NILP (root))
+    return 0;
+  if (STRINGP (root))
+    return 1;
+  return rope_leaf_count (AREF (root, ROPE_LEFT))
+    + rope_leaf_count (AREF (root, ROPE_RIGHT));
+}
+
+/* Collect the leaves of ROOT in text order.  OUT must have room for
+   rope_leaf_count (ROOT) entries.  */
+static void
+rope_collect_leaves (Lisp_Object root, Lisp_Object *out, ptrdiff_t *n)
+{
+  if (NILP (root))
+    return;
+  if (STRINGP (root))
+    {
+      out[(*n)++] = root;
+      return;
+    }
+  eassert (rope_node_p (root));
+  rope_collect_leaves (AREF (root, ROPE_LEFT), out, n);
+  rope_collect_leaves (AREF (root, ROPE_RIGHT), out, n);
+}
+
+/* Number of leading characters common to SA[FA,TA) and SB[FB,TB).
+   Both ranges have the same character length.  Prefix comparison is
+   byte-based; the result is rounded down to a character boundary.  */
+static ptrdiff_t
+rope_prefix_chars (Lisp_Object sa, ptrdiff_t fa, ptrdiff_t ta,
+		   Lisp_Object sb, ptrdiff_t fb, ptrdiff_t tb)
+{
+  bool mb = STRING_MULTIBYTE (sa);
+  if (mb != STRING_MULTIBYTE (sb))
+    return 0;
+  ptrdiff_t ba = mb ? string_char_to_byte (sa, fa) : fa;
+  ptrdiff_t ea = mb ? string_char_to_byte (sa, ta) : ta;
+  ptrdiff_t bb = mb ? string_char_to_byte (sb, fb) : fb;
+  ptrdiff_t eb = mb ? string_char_to_byte (sb, tb) : tb;
+  ptrdiff_t n = min (ea - ba, eb - bb);
+  const unsigned char *pa = SDATA (sa), *pb = SDATA (sb);
+  ptrdiff_t i = 0;
+  while (i < n && pa[ba + i] == pb[bb + i])
+    i++;
+  if (mb && i < n)
+    while (i > 0 && !CHAR_HEAD_P (pa[ba + i]))
+      i--;
+  return mb ? string_byte_to_char (sa, ba + i) - fa : i;
+}
+
+/* Number of trailing characters common to SA[FA,TA) and SB[FB,TB).
+   Both ranges have the same character length.  The byte suffix is
+   rounded up to a character boundary, and the character count is taken
+   from SA; the identical suffix bytes make the count valid for SB.  */
+static ptrdiff_t
+rope_suffix_chars (Lisp_Object sa, ptrdiff_t fa, ptrdiff_t ta,
+		   Lisp_Object sb, ptrdiff_t fb, ptrdiff_t tb)
+{
+  bool mb = STRING_MULTIBYTE (sa);
+  if (mb != STRING_MULTIBYTE (sb))
+    return 0;
+  ptrdiff_t ba = mb ? string_char_to_byte (sa, fa) : fa;
+  ptrdiff_t ea = mb ? string_char_to_byte (sa, ta) : ta;
+  ptrdiff_t bb = mb ? string_char_to_byte (sb, fb) : fb;
+  ptrdiff_t eb = mb ? string_char_to_byte (sb, tb) : tb;
+  ptrdiff_t n = min (ea - ba, eb - bb);
+  const unsigned char *pa = SDATA (sa), *pb = SDATA (sb);
+  ptrdiff_t i = 0;
+  while (i < n && pa[ea - 1 - i] == pb[eb - 1 - i])
+    i++;
+  if (!mb)
+    return i;
+  ptrdiff_t start = ea - i;
+  while (start < ea && !CHAR_HEAD_P (pa[start]))
+    start++;
+  return ta - string_byte_to_char (sa, start);
+}
+
+/* Common prefix of two leaf arrays, skipping leaves that are the same
+   string object.  */
+static ptrdiff_t
+rope_leaves_prefix (Lisp_Object *la, ptrdiff_t na,
+		    Lisp_Object *lb, ptrdiff_t nb)
+{
+  ptrdiff_t ia = 0, ib = 0, offa = 0, offb = 0, prefix = 0;
+  while (ia < na && ib < nb)
+    {
+      Lisp_Object sa = la[ia], sb = lb[ib];
+      ptrdiff_t ca = SCHARS (sa), cb = SCHARS (sb);
+      if (BASE_EQ (sa, sb) && offa == 0 && offb == 0)
+	{
+	  prefix += ca;
+	  ia++;
+	  ib++;
+	  continue;
+	}
+      ptrdiff_t m = min (ca - offa, cb - offb);
+      ptrdiff_t d = rope_prefix_chars (sa, offa, offa + m,
+				       sb, offb, offb + m);
+      prefix += d;
+      if (d < m)
+	return prefix;
+      offa += m;
+      offb += m;
+      if (offa == ca)
+	{
+	  ia++;
+	  offa = 0;
+	}
+      if (offb == cb)
+	{
+	  ib++;
+	  offb = 0;
+	}
+    }
+  return prefix;
+}
+
+/* Common suffix of two leaf arrays, scanning from the end.  */
+static ptrdiff_t
+rope_leaves_suffix (Lisp_Object *la, ptrdiff_t na,
+		    Lisp_Object *lb, ptrdiff_t nb)
+{
+  ptrdiff_t ia = na - 1, ib = nb - 1, rema = 0, remb = 0, suffix = 0;
+  if (ia >= 0)
+    rema = SCHARS (la[ia]);
+  if (ib >= 0)
+    remb = SCHARS (lb[ib]);
+  while (ia >= 0 && ib >= 0)
+    {
+      Lisp_Object sa = la[ia], sb = lb[ib];
+      if (BASE_EQ (sa, sb)
+	  && rema == SCHARS (sa) && remb == SCHARS (sb))
+	{
+	  suffix += rema;
+	  ia--;
+	  ib--;
+	  rema = ia >= 0 ? SCHARS (la[ia]) : 0;
+	  remb = ib >= 0 ? SCHARS (lb[ib]) : 0;
+	  continue;
+	}
+      ptrdiff_t m = min (rema, remb);
+      ptrdiff_t d = rope_suffix_chars (sa, rema - m, rema,
+				       sb, remb - m, remb);
+      suffix += d;
+      if (d < m)
+	return suffix;
+      rema -= m;
+      remb -= m;
+      if (rema == 0)
+	{
+	  ia--;
+	  rema = ia >= 0 ? SCHARS (la[ia]) : 0;
+	}
+      if (remb == 0)
+	{
+	  ib--;
+	  remb = ib >= 0 ? SCHARS (lb[ib]) : 0;
+	}
+    }
+  return suffix;
+}
+
 DEFUN ("buffer-snapshot", Fbuffer_snapshot, Sbuffer_snapshot, 0, 1, 0,
        doc: /* Return an immutable snapshot of BUFFER's text.
 BUFFER defaults to the current buffer.  The snapshot is an opaque
@@ -2235,6 +2467,103 @@ This copies the immutable rope; it does not touch the buffer.  */)
   rope_write_bytes (root, &p);
   eassert (p == SDATA (text) + bytes);
   return text;
+}
+
+DEFUN ("buffer-snapshot-substring", Fbuffer_snapshot_substring,
+       Sbuffer_snapshot_substring, 3, 3, 0,
+       doc: /* Return characters [FROM,TO) of SNAPSHOT as a string.
+FROM and TO are 0-based character offsets and TO is exclusive.  The
+result uses SNAPSHOT's multibyteness.  Signal `args-out-of-range' if the
+range is not within the snapshot text.  This copies only the requested
+range from the immutable rope, not the whole text.  */)
+  (Lisp_Object snapshot, Lisp_Object from, Lisp_Object to)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  CHECK_FIXNUM (from);
+  CHECK_FIXNUM (to);
+  struct Lisp_Buffer_Snapshot *snap = XBUFFER_SNAPSHOT (snapshot);
+  ptrdiff_t a = XFIXNUM (from), b = XFIXNUM (to);
+  ptrdiff_t n = rope_chars (snap->rope);
+  if (! (0 <= a && a <= b && b <= n))
+    args_out_of_range (from, to);
+  return rope_substring (snap->rope, a, b, !NILP (snap->multibyte));
+}
+
+DEFUN ("buffer-snapshot-diff", Fbuffer_snapshot_diff,
+       Sbuffer_snapshot_diff, 2, 2, 0,
+       doc: /* Return the text difference from OLD to NEW.
+The result is nil when OLD and NEW have the same text, otherwise a
+vector [BEG END REPLACEMENT]: delete characters [BEG,END) from OLD's
+text and insert REPLACEMENT at BEG.  BEG and END are 0-based character
+offsets into OLD, and REPLACEMENT is a fresh string using NEW's
+multibyteness.
+
+The difference is one contiguous span: the common prefix and suffix of
+the two texts are found first, so several disjoint edits between the
+snapshots produce one span from the first to the last edit.  Unchanged
+rope subtrees are shared objects and are skipped by identity: finding
+the span walks one pointer per leaf (about 4096 characters each) and
+compares no unchanged bytes, then only the changed characters are
+materialized into REPLACEMENT.  A single edit therefore costs
+O(leaves + changed characters) with a small constant, instead of
+O(text) byte copying.  */)
+  (Lisp_Object old, Lisp_Object new)
+{
+  CHECK_BUFFER_SNAPSHOT (old);
+  CHECK_BUFFER_SNAPSHOT (new);
+  struct Lisp_Buffer_Snapshot *o = XBUFFER_SNAPSHOT (old);
+  struct Lisp_Buffer_Snapshot *n = XBUFFER_SNAPSHOT (new);
+  Lisp_Object ra = o->rope, rb = n->rope;
+  ptrdiff_t ca = rope_chars (ra), cb = rope_chars (rb);
+  ptrdiff_t beg, old_end, new_end;
+
+  if (BASE_EQ (ra, rb) || (ca == 0 && cb == 0))
+    return Qnil;
+
+  bool mb = !NILP (n->multibyte);
+
+  if (!EQ (o->multibyte, n->multibyte))
+    {
+      /* The byte representation changed under the text; replace it
+	 wholesale rather than trying to align characters.  */
+      beg = 0;
+      old_end = ca;
+      new_end = cb;
+    }
+  else
+    {
+      ptrdiff_t na = rope_leaf_count (ra), nb = rope_leaf_count (rb);
+      Lisp_Object *la = xnmalloc (na, sizeof *la);
+      Lisp_Object *lb = xnmalloc (nb, sizeof *lb);
+      ptrdiff_t nla = 0, nlb = 0;
+      rope_collect_leaves (ra, la, &nla);
+      rope_collect_leaves (rb, lb, &nlb);
+      ptrdiff_t prefix = rope_leaves_prefix (la, nla, lb, nlb);
+      ptrdiff_t suffix = rope_leaves_suffix (la, nla, lb, nlb);
+      xfree (la);
+      xfree (lb);
+
+      eassert (prefix <= min (ca, cb));
+      ptrdiff_t limit = min (ca, cb) - prefix;
+      if (suffix > limit)
+	suffix = limit;
+      beg = prefix;
+      old_end = ca - suffix;
+      new_end = cb - suffix;
+      if (old_end < beg)
+	old_end = beg;
+      if (new_end < beg)
+	new_end = beg;
+      if (old_end == beg && new_end == beg)
+	return Qnil;
+    }
+
+  Lisp_Object replacement = rope_substring (rb, beg, new_end, mb);
+  Lisp_Object result = make_uninit_vector (3);
+  ASET (result, 0, make_fixnum (beg));
+  ASET (result, 1, make_fixnum (old_end));
+  ASET (result, 2, replacement);
+  return result;
 }
 
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
@@ -6779,6 +7108,8 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_bytes);
   defsubr (&Sbuffer_snapshot_newlines);
   defsubr (&Sbuffer_snapshot_text);
+  defsubr (&Sbuffer_snapshot_substring);
+  defsubr (&Sbuffer_snapshot_diff);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_valid_p);
   defsubr (&Srename_buffer);

@@ -8754,6 +8754,161 @@ Finally, kill the buffer and its temporary file."
         (should (= (buffer-snapshot-chars s3) 6))
         (should (= (buffer-snapshot-newlines s3) 2))))))
 
+(defun buffer-snapshot--apply-diff (text diff)
+  "Apply DIFF, as returned by `buffer-snapshot-diff', to TEXT."
+  (if (null diff)
+      text
+    (concat (substring text 0 (aref diff 0))
+            (aref diff 2)
+            (substring text (aref diff 1)))))
+
+(ert-deftest buffer-snapshot-substring ()
+  (with-temp-buffer
+    (insert "a飞cd\n")
+    (let ((snap (buffer-snapshot)))
+      (should (equal (buffer-snapshot-substring snap 0 4) "a飞cd"))
+      (should (equal (buffer-snapshot-substring snap 1 3) "飞c"))
+      (should (equal (buffer-snapshot-substring snap 5 5) ""))
+      (should (equal (buffer-snapshot-substring snap 0 5)
+                     (buffer-snapshot-text snap)))
+      (should-error (buffer-snapshot-substring snap -1 1)
+                    :type 'args-out-of-range)
+      (should-error (buffer-snapshot-substring snap 3 2)
+                    :type 'args-out-of-range)
+      (should-error (buffer-snapshot-substring snap 0 6)
+                    :type 'args-out-of-range)
+      (should-error (buffer-snapshot-substring snap "0" 1)
+                    :type 'wrong-type-argument))))
+
+(ert-deftest buffer-snapshot-diff-basic ()
+  (with-temp-buffer
+    (insert "hello world\n")
+    (let* ((s1 (buffer-snapshot))
+           (text1 (buffer-snapshot-text s1)))
+      ;; No edit: same rope, no difference; the same object too.
+      (should (null (buffer-snapshot-diff s1 s1)))
+      (should (null (buffer-snapshot-diff s1 (buffer-snapshot))))
+      (goto-char 6)
+      (insert "brave ")
+      (let* ((s2 (buffer-snapshot))
+             (text2 (buffer-snapshot-text s2))
+             (diff (buffer-snapshot-diff s1 s2)))
+        ;; 0-based character span into the OLD text.
+        (should (equal diff [5 5 "brave "]))
+        (should (equal (buffer-snapshot--apply-diff text1 diff) text2))
+        (goto-char 1)
+        (delete-char 6)
+        (let* ((s3 (buffer-snapshot))
+               (text3 (buffer-snapshot-text s3))
+               (diff (buffer-snapshot-diff s2 s3)))
+          (should (equal diff [0 6 ""]))
+          (should (equal (buffer-snapshot--apply-diff text2 diff) text3)))))))
+
+(ert-deftest buffer-snapshot-diff-positions-are-characters ()
+  (with-temp-buffer
+    (insert "a飞cd\n")
+    (let* ((s1 (buffer-snapshot))
+           (text1 (buffer-snapshot-text s1)))
+      (goto-char 3)                     ; after 飞
+      (insert "中")
+      (let* ((s2 (buffer-snapshot))
+             (text2 (buffer-snapshot-text s2))
+             (diff (buffer-snapshot-diff s1 s2)))
+        ;; 飞 occupies one character but three bytes; the diff must use
+        ;; the character offset (2), not a byte offset.
+        (should (equal diff [2 2 "中"]))
+        (should (equal (buffer-snapshot--apply-diff text1 diff) text2))))))
+
+(ert-deftest buffer-snapshot-diff-unrelated-and-empty ()
+  (let (left)
+    (with-temp-buffer
+      (insert "abc")
+      (setq left (buffer-snapshot)))
+    ;; LEFT's source buffer is killed here; the rope is still readable.
+    (with-temp-buffer
+      (let ((empty (buffer-snapshot)))
+        (should (equal (buffer-snapshot-diff left empty) [0 3 ""]))
+        (should (null (buffer-snapshot-diff empty empty)))))
+    (with-temp-buffer
+      (insert "xyz\n")
+      (let* ((right (buffer-snapshot))
+             (diff (buffer-snapshot-diff left right)))
+        (should (equal (buffer-snapshot--apply-diff "abc" diff) "xyz\n"))))))
+
+(ert-deftest buffer-snapshot-diff-ignores-text-properties ()
+  (with-temp-buffer
+    (insert "abc")
+    (let ((s1 (buffer-snapshot)))
+      (put-text-property 1 2 'face 'bold)
+      (let ((s2 (buffer-snapshot)))
+        ;; Character changes only: a property edit does not bump the
+        ;; text tick, so the snapshot shares the rope.
+        (should (null (buffer-snapshot-diff s1 s2)))
+        (should (equal (buffer-snapshot-text s1)
+                       (buffer-snapshot-text s2)))))))
+
+(ert-deftest buffer-snapshot-diff-multibyte-toggle ()
+  (with-temp-buffer
+    (insert "aé")
+    (let* ((s1 (buffer-snapshot))
+           (text1 (buffer-snapshot-text s1))
+           (chars1 (buffer-snapshot-chars s1)))
+      (set-buffer-multibyte nil)
+      (let* ((s2 (buffer-snapshot))
+             (text2 (buffer-snapshot-text s2))
+             (diff (buffer-snapshot-diff s1 s2)))
+        ;; A representation change is replaced wholesale.  The old text
+        ;; is multibyte and the new one is unibyte, so the two strings
+        ;; are not `equal'; the replacement holds the new byte sequence,
+        ;; which here is the UTF-8 encoding of the old text.
+        (should (= (aref diff 0) 0))
+        (should (= (aref diff 1) chars1))
+        (should (equal (aref diff 2) text2))
+        (should (eq (multibyte-string-p (aref diff 2))
+                    (multibyte-string-p text2)))
+        (should (equal (encode-coding-string text1 'utf-8) (aref diff 2)))))))
+
+(ert-deftest buffer-snapshot-diff-random-edits ()
+  "Apply the diff of consecutive snapshots to the previous text."
+  (random "worker-vm-diff")
+  (let ((pieces ["a" "b" "Z" "飞" "中x" "é" "  "]))
+    (with-temp-buffer
+      (insert "abc\ndef\n")
+      (let ((prev (buffer-snapshot))
+            (text (buffer-snapshot-text (buffer-snapshot))))
+        (dotimes (_ 250)
+          (let* ((len (buffer-snapshot-chars prev))
+                 (op (random 3)))
+            (pcase op
+              (0                            ; insert
+               (goto-char (1+ (random (1+ len))))
+               (insert (aref pieces (random (length pieces)))))
+              (1                            ; delete
+               (when (> len 0)
+                 (let ((beg (random len)))
+                   (delete-region (1+ beg)
+                                  (1+ (min len (+ beg 1 (random 6))))))))
+              (2                            ; replace
+               (when (> len 0)
+                 (let ((beg (random len)))
+                   (delete-region (1+ beg)
+                                  (1+ (min len (+ beg 1 (random 6)))))
+                   (goto-char (1+ beg))
+                   (insert (aref pieces (random (length pieces))))))))
+            (let* ((cur (buffer-snapshot))
+                   (ctext (buffer-snapshot-text cur))
+                   (diff (buffer-snapshot-diff prev cur)))
+              (should (equal (buffer-snapshot--apply-diff text diff) ctext))
+              (setq text ctext
+                    prev cur))))))))
+
+(ert-deftest buffer-snapshot-diff-type-check ()
+  (with-temp-buffer
+    (insert "x")
+    (let ((snap (buffer-snapshot)))
+      (should-error (buffer-snapshot-diff snap nil) :type 'wrong-type-argument)
+      (should-error (buffer-snapshot-diff 42 snap) :type 'wrong-type-argument))))
+
 (ert-deftest buffer-snapshot-multibyte ()
   (with-temp-buffer
     (insert "h飞llo")

@@ -2391,3 +2391,140 @@ dumper.  The 16 ms UI p99 gate is still undecidable on this host
 
 Bench: `bench/worker_vm/snapshot_opaque.el`; raw rows in the run log
 above and in `/tmp/wvm_sa.log' for `snapshot_accept.el'.
+
+### 22. Rope diffs: incremental snapshots instead of full copies (2026-12-11)
+
+The opaque snapshot made capture O(1), but its consumer still called
+`buffer-snapshot-text', which copies the whole rope.  The worker
+prototype in `test/src/thread-tests.el' did exactly that whenever the
+source `modiff' changed, so typing one character in a large buffer made
+the worker reinsert the entire text and invalidate its `syntax-ppss'
+cache.  This increment adds a rope-level difference, so a worker can
+patch its cached buffer with only the changed span.
+
+**Implementation.**  The new helpers in `src/buffer.c' work on the same
+immutable rope as the snapshots and never touch the gap buffer:
+
+| helper | purpose |
+| --- | --- |
+| `rope_char_to_byte' | byte offset of a character position, descending only the leaves that precede it |
+| `rope_write_range' | copy characters `[FROM,TO)' into a byte cursor |
+| `rope_substring' | allocate a string for a character range |
+| `rope_leaf_count' / `rope_collect_leaves' | flatten the tree to leaf strings in text order |
+| `rope_leaves_prefix' / `rope_leaves_suffix' | compare from the two ends, skipping leaves that are the same string object |
+
+Two leaves created before an edit are `BASE_EQ' after it, because rope
+nodes are immutable and `rope_split' only rewrites the leaves on the
+path.  The prefix and suffix walks therefore skip unchanged leaves by
+identity instead of comparing their bytes; only the boundary leaves are
+compared, and the comparison rounds to character boundaries when the
+buffer is multibyte.  The comparison is byte-based, but the returned
+offsets are character offsets, as the tests below check with non-ASCII
+text.
+
+The Lisp surface is `(buffer-snapshot-substring SNAP FROM TO)' and
+`(buffer-snapshot-diff OLD NEW)'.  The latter returns nil when the text
+is unchanged, otherwise `[BEG END REPLACEMENT]`: delete characters
+`[BEG,END)' from OLD's text and insert REPLACEMENT at BEG, with BEG and
+END as 0-based character offsets into OLD.  If the two snapshots have
+different multibyteness the byte representation changed under the
+text, so the result is one wholesale replacement `[0 OLD_CHARS NEW_TEXT]'
+rather than an attempt to align characters.  REPLACEMENT is a fresh
+string using NEW's multibyteness.
+
+**One span, not a patch list.**  The implementation finds the common
+prefix and suffix, so several disjoint edits between two snapshots
+produce one span from the first edit to the last.  For a typing burst
+this is exactly the burst; for edits scattered across a 40 MB buffer it
+is almost the whole buffer, and the diff is no cheaper than a copy.  It
+is a transfer optimization for the common local-edit case, not a
+general delta format.
+
+**Correctness.**  New ERT in `test/src/buffer-tests.el' covers:
+
+- identical snapshots return nil, including two snapshot objects over
+  the same unchanged rope;
+- insertion, deletion and replacement at the beginning, middle and end,
+  checked by applying the diff to the old text and comparing with the
+  new text;
+- character (not byte) offsets on text containing `飞' and `中';
+- unrelated snapshots, empty text, and a snapshot whose source buffer
+  has been killed;
+- the multibyte-toggle case, which must replace the whole text;
+- a text-property-only change, which shares the rope and yields nil;
+- 250 random insert/delete/replace cycles, each applied to the previous
+  text;
+- `wrong-type-argument' for non-snapshot arguments.
+
+`test/src/thread-tests.el' now keeps the last snapshot alongside its
+cached buffer.  When the source `modiff' changes it computes
+`buffer-snapshot-diff' against that snapshot and deletes/inserts only
+the replacement; a different source buffer still rebuilds from scratch.
+The reply action is `rebuild', `patch' or `reuse', and the tests assert
+the path taken.  The new `threads-worker-vm-service-incremental' test
+inserts one character between two queries and checks one patch and no
+rebuild; `threads-worker-vm-service-stale-retry' now expects a rebuild
+followed by a patch after the retry.
+
+Build is clean (`--with-mps`, no warnings from the touched files).
+Suites after the change: buffer 434 pass + 1 skipped (435), textprop
+3/3, editfns 33/33, syntax 27/27, threads 53/53, alloc 4/4, undo 19/19,
+eval 27/27, lread 55/55, comp-cstr 93/93.
+
+**Measurement.**  `bench/worker_vm/snapshot_diff.el' builds a
+1 000 000-line, 40 000 000-character buffer (38.1 MB), takes a
+baseline snapshot and measures five cases: no-op, one typed character,
+one 100-character burst, 100 scattered edits, and the worker cache
+refreshed either by a full reinsert or by the rope diff.  Host is the
+same WSL2 batch environment (`--with-mps', O2), so these are not UI
+numbers.
+
+| case | p50 us | p99 us | max us | span |
+| --- | --- | --- | --- | --- |
+| no-op, same snapshot | 0.55 | 1.69 | 1.69 | nil |
+| no-op, fresh snapshot | 0.76 | 2.65 | 2.65 | nil |
+| 1 typed character, diff | 232.5 | 415.2 | 415.2 | 1 char |
+| 1 typed character, `-text' | 10286.6 | 10513.3 | 10513.3 | 38.1 MB |
+| 100-char burst, diff | 244.4 | 1221.6 | 1221.6 | 100 chars |
+| 100-char burst, `-text' | 15286.9 | 27292.0 | 27292.0 | 38.1 MB |
+| 100 scattered edits, diff | 9624.5 | 12354.4 | 12354.4 | 39.2 M chars |
+| 100 scattered edits, `-text' | 11099.8 | 11518.7 | 11518.7 | 38.1 MB |
+| cache refresh, full reinsert | 15824.6 | 71709.9 | 71709.9 | 40.0 M chars |
+| cache refresh, rope patch | 48.4 | 1682.8 | 1682.8 | 1-2 chars |
+
+`-text' on the baseline measured 31.7 ms p50 (252 ms max) when the
+allocator was still cold; the warm 10.3 ms row above is the fairer
+contrast with the 232 us diff.  The cache-refresh rows come from 20
+sampled edits; the harness kept both caches in sync for all 100 edits
+and then asserted that the patched cache and the fully reinserted cache
+both equal the final snapshot text.  It also reports
+`(buffer-snapshot-substring SNAP (- CHARS 1000) CHARS)' at 1.5 us p50,
+against a full `-text' copy of the same snapshot, and checks that the
+snapshot rebuild counter grew by exactly one over the whole run: the
+first snapshot builds the rope, and all 201 later edits are maintained
+incrementally, so later snapshots stay O(1).  Wall time was 5.65 s and
+peak RSS 2.55 GB for the harness, including both cache buffers and the
+38 MB text copies.
+
+So a local edit costs about 0.23 ms of diff work instead of 10-32 ms of
+byte copying, and the worker's cache refresh drops from about 16 ms to
+about 48 us in the same run.  The scattered-edit row is the negative
+case: when the changed span is the whole buffer the diff is a copy plus
+a small traversal, and the incremental cache patch only helps when the
+worker queries between local edits.  The 100-char burst row shows the
+intended shape: the span is the burst, not the buffer.
+
+**Residuals.**  The leaf flattening is O(number of leaves), not
+O(log n) in the text: a 40 MB rope has about 9 800 leaves, and both
+arrays of pointers are allocated and freed per diff, which is why even
+the 1-character case is 232 us rather than a few microseconds.  The one
+contiguous span is a deliberate limitation; a caller that needs
+multiple hunks must diff more often or accept the torn span.  A
+multibyte change always replaces the whole text.  The replacement is a
+fresh string, so the changed span is still copied once, and a rope that
+was dropped and rebuilt (the fallback path) shares no leaves with its
+predecessor, making the whole text the diff span.  The 16 ms UI p99
+gate remains undecidable on this host and is still reported as a
+residual, not as a pass.
+
+Bench: `bench/worker_vm/snapshot_diff.el`.
