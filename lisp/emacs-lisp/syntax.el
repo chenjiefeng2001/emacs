@@ -599,6 +599,34 @@ Decoding WIRE allocates a fresh table, so values are `equal' but not
             :wire (buffer-snapshot--encode-syntax-wire
                    (plist-get captured :table))))))
 
+(defun buffer-snapshot-syntax-properties-binary (snapshot)
+  "Return SNAPSHOT's syntax properties as a compact binary carrier.
+The value is (:complete t :binary STRING) or nil, with the same
+completeness rules as `buffer-snapshot-syntax-properties'.  STRING holds
+the parser-side table in the binary format of
+`buffer-snapshot--encode-syntax-table'; the receiver passes the plist to
+`buffer-snapshot-apply-syntax-properties'.
+
+This is the carrier for a process boundary.  Threads in the same process
+share the heap, so the `:table' form is strictly cheaper there: the
+consumer installs the same vector and nothing is encoded or copied.
+Compared with `buffer-snapshot-syntax-properties-wire' this form is
+smaller and does not `read', but it only carries nil, t, fixnums and
+conses of those, which is what `syntax-propertize' produces.  Decoding
+allocates a fresh table, so values are `equal' but not `eq' to the
+producer's."
+  (let ((captured (buffer-snapshot-syntax-properties snapshot t)))
+    (when captured
+      (list :complete t
+            :binary (buffer-snapshot--encode-syntax-table
+                     (plist-get captured :table))))))
+
+(defun buffer-snapshot--decode-syntax-binary (binary)
+  "Decode BINARY, from `buffer-snapshot-syntax-properties-binary'."
+  (unless (stringp binary)
+    (error "Syntax property binary carrier is not a string"))
+  (buffer-snapshot--decode-syntax-table binary))
+
 (defun buffer-snapshot-apply-syntax-properties (properties &optional yield-every)
   "Apply PROPERTIES, from `buffer-snapshot-syntax-properties', to this buffer.
 The current buffer must hold exactly the snapshot text, at the same
@@ -622,8 +650,9 @@ repair them.
 
 When PROPERTIES was captured with a non-nil TABLE argument, the
 parser-side vector is installed as is instead of being rebuilt from
-entries.  When it came from `buffer-snapshot-syntax-properties-wire',
-the wire string is decoded first, yielding a table this process owns.
+entries.  When it came from `buffer-snapshot-syntax-properties-wire' or
+`buffer-snapshot-syntax-properties-binary', the carrier string is
+decoded first, yielding a table this process owns.
 
 The whole batch is applied by one C call, which runs the buffer's
 modification hooks once rather than once per property range.  When
@@ -636,9 +665,13 @@ safe, which is the case for a snapshot consumer's own copy."
   (when properties
     (let ((table (plist-get properties :table))
           (props (plist-get properties :properties))
-          (wire (plist-get properties :wire)))
-      (when (stringp wire)
-        (setq table (buffer-snapshot--decode-syntax-wire wire)))
+          (wire (plist-get properties :wire))
+          (binary (plist-get properties :binary)))
+      (cond
+       ((stringp binary)
+        (setq table (buffer-snapshot--decode-syntax-binary binary)))
+       ((stringp wire)
+        (setq table (buffer-snapshot--decode-syntax-wire wire))))
       (cond
        ((vectorp table)
         (buffer-snapshot--apply-syntax-table table yield-every))

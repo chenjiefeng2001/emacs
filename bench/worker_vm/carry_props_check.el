@@ -104,7 +104,7 @@ table just as it does from the interval tree."
           (setq pos (+ pos step)))
         (cons n mismatch)))))
 
-(defun cpc-check (name builder n expect-props &optional raw wire)
+(defun cpc-check (name builder n expect-props &optional kind)
   (let ((main (generate-new-buffer " *cpc-main*"))
         (work (generate-new-buffer " *cpc-work*"))
         (ok t))
@@ -117,11 +117,18 @@ table just as it does from the interval tree."
               ;; Propertize the whole buffer exactly as redisplay would.
               (car (syntax-ppss (point-max)))
               (let* ((snapshot (buffer-snapshot))
-                     (carrier (if wire
-                                  (buffer-snapshot-syntax-properties-wire
-                                   snapshot)
-                                (buffer-snapshot-syntax-properties
-                                 snapshot raw)))
+                     (carrier (cond ((eq kind 'wire)
+                                     (buffer-snapshot-syntax-properties-wire
+                                      snapshot))
+                                    ((eq kind 'binary)
+                                     (buffer-snapshot-syntax-properties-binary
+                                      snapshot))
+                                    ((eq kind 'raw)
+                                     (buffer-snapshot-syntax-properties
+                                      snapshot t))
+                                    (t
+                                     (buffer-snapshot-syntax-properties
+                                      snapshot))))
                      (text (buffer-substring-no-properties (point-min)
                                                            (point-max))))
                 (with-current-buffer work
@@ -131,12 +138,17 @@ table just as it does from the interval tree."
                   ;; The parser-side table and the values it points to
                   ;; must remain reachable across a collection.
                   (when (fboundp 'igc--collect) (igc--collect)))
-                (let* ((payload (cond (wire
+                (let* ((payload (cond ((eq kind 'wire)
                                        (buffer-snapshot--decode-syntax-wire
                                         (plist-get carrier :wire)))
-                                      (raw (plist-get carrier :table))
-                                      (t (plist-get carrier :properties))))
-                       (tablep (or raw wire))
+                                      ((eq kind 'binary)
+                                       (buffer-snapshot--decode-syntax-binary
+                                        (plist-get carrier :binary)))
+                                      ((eq kind 'raw)
+                                       (plist-get carrier :table))
+                                      (t
+                                       (plist-get carrier :properties))))
+                       (tablep (memq kind '(raw wire binary)))
                        (nprops (if tablep
                                    (/ (length payload) 3)
                                  (length payload)))
@@ -144,22 +156,26 @@ table just as it does from the interval tree."
                        (rm (cpc-find-read-mismatch main work))
                        (pp (cpc-find-ppss-mismatch main work 37)))
                   (cpc-emit "%s%s: chars=%d %s=%d carried=%s prop_mismatch=%S read_mismatch=%S ppss_n=%d ppss_mismatch=%S"
-                            name (cond (wire "/wire") (raw "/raw") (t ""))
+                            name (cond ((eq kind 'wire) "/wire")
+                                       ((eq kind 'binary) "/binary")
+                                       ((eq kind 'raw) "/raw")
+                                       (t ""))
                             chars (if tablep "segs" "props") nprops
                             (if carrier "yes" "no")
                             pm rm (car pp) (cdr pp))
-                  (when (and raw carrier (vectorp payload))
+                  (when (and (eq kind 'raw) carrier (vectorp payload))
                     (with-current-buffer work
                       (unless (eq payload
                                   (buffer-snapshot--syntax-table))
                         (cpc-emit "%s/raw: table was rebuilt" name)
                         (setq ok nil))))
-                  (when (and wire carrier)
-                    ;; The wire decodes to a fresh table; it must still be
-                    ;; structurally the same as a direct capture.
+                  (when (and (memq kind '(wire binary)) carrier)
+                    ;; The carriers decode to a fresh table; it must still
+                    ;; be structurally the same as a direct capture.
                     (with-current-buffer main
                       (unless (equal payload (buffer-snapshot--syntax-table))
-                        (cpc-emit "%s/wire: decoded table differs" name)
+                        (cpc-emit "%s/%s: decoded table differs"
+                                  name kind)
                         (setq ok nil))))
                   (unless (and carrier (null pm) (null rm) (null (cdr pp))
                                (or (not expect-props) (> nprops 0)))
@@ -170,14 +186,18 @@ table just as it does from the interval tree."
 
 (let ((plain (cpc-check "plain" #'cpc-build-plain 2000 nil))
       (heavy (cpc-check "heavy" #'cpc-build-heavy 500 t))
-      (plain-raw (cpc-check "plain" #'cpc-build-plain 2000 nil t))
-      (heavy-raw (cpc-check "heavy" #'cpc-build-heavy 500 t t))
-      (plain-wire (cpc-check "plain" #'cpc-build-plain 2000 nil nil t))
-      (heavy-wire (cpc-check "heavy" #'cpc-build-heavy 500 t nil t)))
+      (plain-raw (cpc-check "plain" #'cpc-build-plain 2000 nil 'raw))
+      (heavy-raw (cpc-check "heavy" #'cpc-build-heavy 500 t 'raw))
+      (plain-wire (cpc-check "plain" #'cpc-build-plain 2000 nil 'wire))
+      (heavy-wire (cpc-check "heavy" #'cpc-build-heavy 500 t 'wire))
+      (plain-binary (cpc-check "plain" #'cpc-build-plain 2000 nil 'binary))
+      (heavy-binary (cpc-check "heavy" #'cpc-build-heavy 500 t 'binary)))
   (cpc-emit "RESULT %s"
-            (if (and plain heavy plain-raw heavy-raw plain-wire heavy-wire)
+            (if (and plain heavy plain-raw heavy-raw plain-wire heavy-wire
+                     plain-binary heavy-binary)
                 "PASS" "FAIL"))
-  (kill-emacs (if (and plain heavy plain-raw heavy-raw plain-wire heavy-wire)
+  (kill-emacs (if (and plain heavy plain-raw heavy-raw plain-wire heavy-wire
+                       plain-binary heavy-binary)
                   0 1)))
 
 ;;; carry_props_check.el ends here

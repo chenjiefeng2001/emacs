@@ -332,6 +332,69 @@ as is and answers parser queries from it without rebuilding it."
           :wire "#.(setq buffer-snapshot-wire-pwned t)")))
   (should-not (boundp 'buffer-snapshot-wire-pwned)))
 
+(ert-deftest buffer-snapshot-syntax-binary-round-trip ()
+  "A binary carrier decodes to the same tables and parser results."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert syntax-tests--snapshot-text)
+    (syntax-propertize (point-max))
+    (let* ((snapshot (buffer-snapshot))
+           (text (buffer-substring-no-properties (point-min) (point-max)))
+           (expected-props (syntax-tests--prop-signature (current-buffer)))
+           (expected-ppss (syntax-tests--ppss-signature (point-max)))
+           (raw (buffer-snapshot-syntax-properties snapshot t))
+           (binary (buffer-snapshot-syntax-properties-binary snapshot)))
+      (should (equal (plist-get binary :complete) t))
+      (should (stringp (plist-get binary :binary)))
+      ;; The compact wire decodes to exactly the directly captured table.
+      (should (equal (buffer-snapshot--decode-syntax-binary
+                      (plist-get binary :binary))
+                     (plist-get raw :table)))
+      ;; An all-nil table still has a well-formed, empty carrier.
+      (should-not (buffer-snapshot--decode-syntax-binary
+                   (buffer-snapshot--encode-syntax-table nil)))
+      (with-temp-buffer
+        (emacs-lisp-mode)
+        (insert text)
+        (buffer-snapshot-apply-syntax-properties binary)
+        (should (equal (syntax-tests--prop-signature (current-buffer))
+                       expected-props))
+        (should (equal (syntax-tests--ppss-signature (point-max))
+                       expected-ppss))
+        (should-not syntax-propertize-function)))))
+
+(ert-deftest buffer-snapshot-syntax-binary-rejects-garbage ()
+  "A malformed binary carrier must signal instead of installing a table."
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t :binary "not a wire")))
+  ;; Wrong magic.
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t
+          :binary (unibyte-string ?W ?V ?B ?2 0 0 0 0 0 0 0 0))))
+  ;; Truncated header.
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t :binary (unibyte-string ?W ?V ?B ?1))))
+  ;; One segment, an empty dictionary, and a value index of zero.
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t
+          :binary (unibyte-string ?W ?V ?B ?1
+                                  1 0 0 0  0 0 0 0
+                                  1 0 0))))
+  ;; A trailing byte after an otherwise empty carrier.
+  (should-error
+   (buffer-snapshot-apply-syntax-properties
+    (list :complete t
+          :binary (unibyte-string ?W ?V ?B ?1
+                                  0 0 0 0  0 0 0 0
+                                  9))))
+  ;; The encoder refuses values that the in-process form can carry.
+  (should-error (buffer-snapshot--encode-syntax-table
+                 (vector 1 "not encodable" nil))))
+
 (ert-deftest buffer-snapshot-syntax-table-isolated-vm ()
   "A raw table captured in the main VM crosses into an isolated VM.
 The worker must run with its own globals, install the same vector, and

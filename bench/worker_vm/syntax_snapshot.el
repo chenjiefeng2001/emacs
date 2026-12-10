@@ -53,11 +53,16 @@
 ;; vector the main VM built instead of rebuilding it (WORKER_VM.md
 ;; section 18).
 (defconst ss--raw-table (equal (getenv "SS_RAW_TABLE") "1"))
-;; SS_WIRE=1 serializes the raw table to a printable string in the main
-;; VM and decodes it in the worker.  This is the carrier a worker in a
-;; separate process would use; the in-process channel needs no such
-;; conversion (WORKER_VM.md section 19).
-(defconst ss--wire (equal (getenv "SS_WIRE") "1"))
+;; SS_WIRE selects a serialized carrier.  SS_WIRE=1 (or print) serializes
+;; the raw table to the printable string of section 19; SS_WIRE=binary
+;; uses the compact binary wire of section 20.  Either is the carrier a
+;; worker in a separate process would use; the in-process channel needs
+;; no such conversion.
+(defconst ss--wire
+  (let ((v (getenv "SS_WIRE")))
+    (cond ((equal v "binary") 'binary)
+          ((member v '("1" "print" "wire")) 'print)
+          (t nil))))
 ;; SS_APPLY_BATCH controls cooperative yielding while the worker applies
 ;; carried properties: 0 disables it.  A large property set costs
 ;; O(#properties) `add-text-properties' calls, and the worker holds the
@@ -216,18 +221,29 @@
               (ss--yield))
             (setq insert-ms (ss--ms-since ti))
             (when carrier
-              ;; A wire carrier arrives as bytes (a string here); decoding
-              ;; allocates the table this VM will own.  Measure it apart
-              ;; from the install so the process-boundary cost is visible.
-              (let ((wire (plist-get carrier :wire)))
-                (when (stringp wire)
+              ;; A serialized carrier arrives as bytes (a string here);
+              ;; decoding allocates the table this VM will own.  Measure
+              ;; it apart from the install so the process-boundary cost is
+              ;; visible.
+              (let ((wire (plist-get carrier :wire))
+                    (binary (plist-get carrier :binary)))
+                (cond
+                 ((stringp binary)
+                  (let ((td (float-time)))
+                    (setq carrier
+                          (list :complete t
+                                :table (buffer-snapshot--decode-syntax-binary
+                                        binary))
+                          wire-decode-ms (ss--ms-since td)
+                          wire-bytes (string-bytes binary))))
+                 ((stringp wire)
                   (let ((td (float-time)))
                     (setq carrier
                           (list :complete t
                                 :table (buffer-snapshot--decode-syntax-wire
                                         wire))
                           wire-decode-ms (ss--ms-since td)
-                          wire-bytes (string-bytes wire)))))
+                          wire-bytes (string-bytes wire))))))
               (let ((ta (float-time)))
                 (buffer-snapshot-apply-syntax-properties carrier ss--apply-batch)
                 (when ss--lookup-off
@@ -307,10 +323,13 @@
          ;; worker must propertize itself.
          (tc (float-time))
          (carrier (when ss--carry-props
-                    (if ss--wire
-                        (buffer-snapshot-syntax-properties-wire snap)
-                      (buffer-snapshot-syntax-properties
-                       snap ss--raw-table))))
+                    (cond ((eq ss--wire 'binary)
+                           (buffer-snapshot-syntax-properties-binary snap))
+                          ((eq ss--wire 'print)
+                           (buffer-snapshot-syntax-properties-wire snap))
+                          (t
+                           (buffer-snapshot-syntax-properties
+                            snap ss--raw-table)))))
          (capture-ms (* 1000 (- (float-time) tc)))
          (control (string= ss--mode "control"))
          (handoffs0 (worker-ui-handoffs))
@@ -354,6 +373,7 @@
                            (length v))))))
     (ss--emit "raw_table" (if (or ss--raw-table ss--wire) 1.0 0.0))
     (ss--emit "wire" (if ss--wire 1.0 0.0))
+    (ss--emit "binary" (if (eq ss--wire 'binary) 1.0 0.0))
     (ss--emit "wire_encode_ms" (if ss--wire capture-ms 0.0))
     (ss--emit "capture_props_ms" capture-ms)
     (ss--emit "igc_pause" (string-to-number (or (getenv "SS_IGC_PAUSE") "0.01")))

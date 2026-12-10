@@ -2067,6 +2067,388 @@ snap_prop_table_from_intervals (struct buffer *b)
   return table;
 }
 
+/* A compact binary wire for the parser-side table.  See the two DEFUNs
+   below.  The printed form in syntax.el is readable but large and slow;
+   this form encodes the shapes syntax propertization actually produces.
+   Format, little endian:
+
+     "WVB1" | u32 nseg | u32 ndict
+     ndict value encodings
+     nseg * (varint start-delta, varint value-index, varint multiline-index)
+
+   A value encoding starts with one tag byte: 0 nil, 1 t, 2 fixnum
+   (zigzag varint), 3 cons (car then cdr).  Other objects are refused;
+   the in-process table form carries them without any encoding.  */
+
+#define SNAP_WIRE_MAX_DEPTH 16
+
+static ptrdiff_t
+snap_wire_varint_size (uintmax_t v)
+{
+  ptrdiff_t n = 1;
+  while (v >= 0x80)
+    {
+      v >>= 7;
+      n++;
+    }
+  return n;
+}
+
+static unsigned char *
+snap_wire_put_varint (unsigned char *p, uintmax_t v)
+{
+  while (v >= 0x80)
+    {
+      *p++ = (unsigned char) ((v & 0x7f) | 0x80);
+      v >>= 7;
+    }
+  *p++ = (unsigned char) v;
+  return p;
+}
+
+static uintmax_t
+snap_wire_get_varint (const unsigned char **pp, const unsigned char *end)
+{
+  uintmax_t v = 0;
+  int shift = 0;
+  while (*pp < end && shift <= 63)
+    {
+      unsigned char b = *(*pp)++;
+      /* A 64-bit varint has at most ten bytes; the tenth may only carry
+	 the one remaining bit.  Refuse silently truncated values.  */
+      if (shift == 63 && b > 1)
+	error ("Malformed binary syntax wire");
+      v |= (uintmax_t) (b & 0x7f) << shift;
+      if (!(b & 0x80))
+	return v;
+      shift += 7;
+    }
+  error ("Malformed binary syntax wire");
+}
+
+static uintmax_t
+snap_wire_zigzag (intmax_t v)
+{
+  return v < 0 ? (uintmax_t) (-(v + 1)) * 2 + 1 : (uintmax_t) v * 2;
+}
+
+static intmax_t
+snap_wire_unzigzag (uintmax_t u)
+{
+  return (u & 1) ? -(intmax_t) (u / 2) - 1 : (intmax_t) (u / 2);
+}
+
+static void
+snap_wire_check_depth (int depth)
+{
+  if (depth >= SNAP_WIRE_MAX_DEPTH)
+    error ("Syntax property value is too deeply nested");
+}
+
+static ptrdiff_t
+snap_wire_value_size (Lisp_Object v, int depth)
+{
+  if (NILP (v) || EQ (v, Qt))
+    return 1;
+  if (FIXNUMP (v))
+    return 1 + snap_wire_varint_size (snap_wire_zigzag (XFIXNUM (v)));
+  if (CONSP (v))
+    {
+      snap_wire_check_depth (depth);
+      return 1 + snap_wire_value_size (XCAR (v), depth + 1)
+	+ snap_wire_value_size (XCDR (v), depth + 1);
+    }
+  error ("Syntax property value cannot cross a binary wire");
+}
+
+static unsigned char *
+snap_wire_put_value (unsigned char *p, Lisp_Object v, int depth)
+{
+  if (NILP (v))
+    *p++ = 0;
+  else if (EQ (v, Qt))
+    *p++ = 1;
+  else if (FIXNUMP (v))
+    {
+      *p++ = 2;
+      p = snap_wire_put_varint (p, snap_wire_zigzag (XFIXNUM (v)));
+    }
+  else if (CONSP (v))
+    {
+      snap_wire_check_depth (depth);
+      *p++ = 3;
+      p = snap_wire_put_value (p, XCAR (v), depth + 1);
+      p = snap_wire_put_value (p, XCDR (v), depth + 1);
+    }
+  else
+    error ("Syntax property value cannot cross a binary wire");
+  return p;
+}
+
+static Lisp_Object
+snap_wire_get_value (const unsigned char **pp, const unsigned char *end,
+		     int depth)
+{
+  if (*pp >= end)
+    error ("Malformed binary syntax wire");
+  snap_wire_check_depth (depth);
+  unsigned char tag = *(*pp)++;
+  switch (tag)
+    {
+    case 0:
+      return Qnil;
+    case 1:
+      return Qt;
+    case 2:
+      {
+	uintmax_t u = snap_wire_get_varint (pp, end);
+	intmax_t n = snap_wire_unzigzag (u);
+	if (n < MOST_NEGATIVE_FIXNUM || n > MOST_POSITIVE_FIXNUM)
+	  error ("Malformed binary syntax wire");
+	return make_fixnum (n);
+      }
+    case 3:
+      {
+	Lisp_Object car = snap_wire_get_value (pp, end, depth + 1);
+	Lisp_Object cdr = snap_wire_get_value (pp, end, depth + 1);
+	return Fcons (car, cdr);
+      }
+    default:
+      error ("Malformed binary syntax wire");
+    }
+}
+
+/* Return the dictionary index of V in DICT, adding it if new.  Values
+   are compared with EQ first; conses that are not EQ use Fequal, so the
+   two `(4)' objects that separate `string-to-syntax' calls produce
+   share one dictionary entry.
+
+   DICT is a Lisp vector, not a C array, because Fequal can run GC.  With
+   MPS the collector may move objects, and a C array is not scanned, so
+   holding Lisp_Objects there would leave stale pointers after a move.  */
+
+static ptrdiff_t
+snap_wire_dict_index (Lisp_Object dict, ptrdiff_t *ndict, Lisp_Object v)
+{
+  for (ptrdiff_t i = 0; i < *ndict; i++)
+    {
+      Lisp_Object d = AREF (dict, i);
+      if (EQ (d, v))
+	return i;
+      /* Equal conses must have equal cars; checking that first avoids
+	 most of the Fequal calls when the values are the usual
+	 (SYNTAX-CODE . MATCHING-CHAR) descriptors.  */
+      if (CONSP (v) && CONSP (d)
+	  && EQ (XCAR (d), XCAR (v)) && !NILP (Fequal (d, v)))
+	return i;
+    }
+  ASET (dict, *ndict, v);
+  return (*ndict)++;
+}
+
+static unsigned char *
+snap_wire_put_u32 (unsigned char *p, uint32_t v)
+{
+  p[0] = (unsigned char) v;
+  p[1] = (unsigned char) (v >> 8);
+  p[2] = (unsigned char) (v >> 16);
+  p[3] = (unsigned char) (v >> 24);
+  return p + 4;
+}
+
+static uint32_t
+snap_wire_get_u32 (const unsigned char **pp, const unsigned char *end)
+{
+  if (end - *pp < 4)
+    error ("Malformed binary syntax wire");
+  const unsigned char *p = *pp;
+  uint32_t v = ((uint32_t) p[0] | ((uint32_t) p[1] << 8)
+		| ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24));
+  *pp = p + 4;
+  return v;
+}
+
+DEFUN ("buffer-snapshot--encode-syntax-table",
+       Fbuffer_snapshot__encode_syntax_table,
+       Sbuffer_snapshot__encode_syntax_table, 1, 1, 0,
+       doc: /* Return TABLE as a compact binary wire string.
+TABLE is a parser-side vector [START TABLE MULTILINE ...], as returned
+by `buffer-snapshot--syntax-table', or nil.  A worker in another process
+can pass the result's bytes to `buffer-snapshot--decode-syntax-table'.
+
+The format stores each distinct value once and delta-encodes the
+segment starts, so the wire is far smaller than the printed form.  It
+accepts nil, t, fixnums, and conses of those, which are the shapes
+`syntax-propertize' produces; any other value signals, because the
+in-process table form can carry it without encoding.  */)
+  (Lisp_Object table)
+{
+  if (!NILP (table))
+    {
+      CHECK_VECTOR (table);
+      if (ASIZE (table) % 3 != 0)
+	error ("Malformed syntax property table");
+    }
+  ptrdiff_t nseg = NILP (table) ? 0 : ASIZE (table) / 3;
+
+  if (nseg == 0)
+    {
+      Lisp_Object wire = make_uninit_string (12);
+      unsigned char *p = SDATA (wire);
+      memcpy (p, "WVB1", 4);
+      p = snap_wire_put_u32 (p + 4, 0);
+      snap_wire_put_u32 (p, 0);
+      return wire;
+    }
+
+  if (nseg > UINT32_MAX)
+    error ("Syntax property table is too large to encode");
+
+  ptrdiff_t prev = -1;
+  for (ptrdiff_t i = 0; i < nseg; i++)
+    {
+      Lisp_Object start = AREF (table, 3 * i);
+      if (!FIXNUMP (start))
+	error ("Malformed syntax property table");
+      ptrdiff_t pos = XFIXNUM (start);
+      if (pos < 0 || pos <= prev)
+	error ("Malformed syntax property table");
+      prev = pos;
+    }
+
+  /* The dictionary holds Lisp values, so it must be GC-scanned.  The
+     per-segment index arrays only hold integers and can stay on the C
+     heap; the unwind handlers free them if encoding signals.  */
+  Lisp_Object dict = make_vector (2 * nseg, Qnil);
+  ptrdiff_t *tidx = xnmalloc (nseg, sizeof *tidx);
+  specpdl_ref count = SPECPDL_INDEX ();
+  record_unwind_protect_ptr (xfree, tidx);
+  ptrdiff_t *midx = xnmalloc (nseg, sizeof *midx);
+  record_unwind_protect_ptr (xfree, midx);
+
+  ptrdiff_t ndict = 0;
+  for (ptrdiff_t i = 0; i < nseg; i++)
+    {
+      tidx[i] = snap_wire_dict_index (dict, &ndict,
+				      AREF (table, 3 * i + 1));
+      midx[i] = snap_wire_dict_index (dict, &ndict,
+				      AREF (table, 3 * i + 2));
+    }
+  if (ndict > UINT32_MAX)
+    error ("Syntax property table has too many distinct values");
+
+  ptrdiff_t dict_bytes = 0;
+  for (ptrdiff_t i = 0; i < ndict; i++)
+    dict_bytes += snap_wire_value_size (AREF (dict, i), 0);
+
+  ptrdiff_t seg_bytes = 0;
+  prev = 0;
+  for (ptrdiff_t i = 0; i < nseg; i++)
+    {
+      ptrdiff_t pos = XFIXNUM (AREF (table, 3 * i));
+      uintmax_t delta = i == 0 ? (uintmax_t) pos : (uintmax_t) (pos - prev);
+      seg_bytes += snap_wire_varint_size (delta)
+	+ snap_wire_varint_size ((uintmax_t) tidx[i])
+	+ snap_wire_varint_size ((uintmax_t) midx[i]);
+      prev = pos;
+    }
+
+  ptrdiff_t total = 12 + dict_bytes + seg_bytes;
+  Lisp_Object wire = make_uninit_string (total);
+  unsigned char *p = SDATA (wire);
+  memcpy (p, "WVB1", 4);
+  p = snap_wire_put_u32 (p + 4, (uint32_t) nseg);
+  p = snap_wire_put_u32 (p, (uint32_t) ndict);
+  for (ptrdiff_t i = 0; i < ndict; i++)
+    p = snap_wire_put_value (p, AREF (dict, i), 0);
+  prev = 0;
+  for (ptrdiff_t i = 0; i < nseg; i++)
+    {
+      ptrdiff_t pos = XFIXNUM (AREF (table, 3 * i));
+      uintmax_t delta = i == 0 ? (uintmax_t) pos : (uintmax_t) (pos - prev);
+      p = snap_wire_put_varint (p, delta);
+      p = snap_wire_put_varint (p, (uintmax_t) tidx[i]);
+      p = snap_wire_put_varint (p, (uintmax_t) midx[i]);
+      prev = pos;
+    }
+  eassert (p == SDATA (wire) + total);
+
+  unbind_to (count, Qnil);
+  return wire;
+}
+
+DEFUN ("buffer-snapshot--decode-syntax-table",
+       Fbuffer_snapshot__decode_syntax_table,
+       Sbuffer_snapshot__decode_syntax_table, 1, 1, 0,
+       doc: /* Decode WIRE, a binary parser-side table, and return the vector.
+Signal an error when WIRE is not a well-formed "WVB1" carrier.  A wire
+with no segments decodes to nil.  */)
+  (Lisp_Object wire)
+{
+  CHECK_STRING (wire);
+  ptrdiff_t len = SBYTES (wire);
+  /* Decoding conses, and a GC while doing so can move the Lisp string
+     and invalidate an SDATA pointer.  Work from a private byte copy.  */
+  unsigned char *buf = xmalloc (len ? len : 1);
+  memcpy (buf, SDATA (wire), len);
+  specpdl_ref count = SPECPDL_INDEX ();
+  record_unwind_protect_ptr (xfree, buf);
+
+  const unsigned char *p = buf;
+  const unsigned char *end = buf + len;
+  if (end - p < 12 || memcmp (p, "WVB1", 4) != 0)
+    error ("Malformed binary syntax wire");
+  p += 4;
+  uint32_t nseg = snap_wire_get_u32 (&p, end);
+  uint32_t ndict = snap_wire_get_u32 (&p, end);
+  /* Each segment needs three varints of at least one byte, and each
+     dictionary value needs at least one tag byte.  Rejecting an
+     impossible count here keeps the allocations that follow bounded by
+     the actual wire length.  */
+  if ((uintmax_t) nseg > (uintmax_t) (end - p) / 3
+      || (uintmax_t) ndict > (uintmax_t) (end - p))
+    error ("Malformed binary syntax wire");
+
+  Lisp_Object dict = make_vector (ndict, Qnil);
+  for (uint32_t i = 0; i < ndict; i++)
+    ASET (dict, i, snap_wire_get_value (&p, end, 0));
+
+  if (nseg == 0)
+    {
+      if (p != end)
+	error ("Malformed binary syntax wire");
+      unbind_to (count, Qnil);
+      return Qnil;
+    }
+
+  Lisp_Object table = make_vector ((ptrdiff_t) nseg * 3, Qnil);
+  uintmax_t prev = 0;
+  for (uint32_t i = 0; i < nseg; i++)
+    {
+      uintmax_t delta = snap_wire_get_varint (&p, end);
+      /* Starts must be strictly increasing and fit both a buffer
+	 position and an Emacs fixnum; check before adding so a wrapped
+	 unsigned sum cannot slip through.  */
+      if ((i > 0 && delta == 0)
+	  || delta > (uintmax_t) PTRDIFF_MAX - prev
+	  || prev + delta > (uintmax_t) MOST_POSITIVE_FIXNUM)
+	error ("Malformed binary syntax wire");
+      uintmax_t start = prev + delta;
+      uintmax_t ti = snap_wire_get_varint (&p, end);
+      uintmax_t mi = snap_wire_get_varint (&p, end);
+      if (ti >= ndict || mi >= ndict)
+	error ("Malformed binary syntax wire");
+      ASET (table, 3 * i, make_fixnum ((ptrdiff_t) start));
+      ASET (table, 3 * i + 1, AREF (dict, ti));
+      ASET (table, 3 * i + 2, AREF (dict, mi));
+      prev = start;
+    }
+  if (p != end)
+    error ("Malformed binary syntax wire");
+  unbind_to (count, Qnil);
+  return table;
+}
+
 DEFUN ("buffer-snapshot--syntax-table",
        Fbuffer_snapshot__syntax_table,
        Sbuffer_snapshot__syntax_table, 0, 1, 0,
@@ -3516,6 +3898,8 @@ inherits it if NONSTICKINESS is nil.  The `front-sticky' and
   defsubr (&Sadd_text_properties);
   defsubr (&Sbuffer_snapshot__syntax_properties);
   defsubr (&Sbuffer_snapshot__syntax_table);
+  defsubr (&Sbuffer_snapshot__encode_syntax_table);
+  defsubr (&Sbuffer_snapshot__decode_syntax_table);
   defsubr (&Sbuffer_snapshot__apply_syntax_properties);
   defsubr (&Sbuffer_snapshot__apply_syntax_table);
   defsubr (&Sput_text_property);

@@ -2117,8 +2117,8 @@ while the intra-process isolated VM already has private globals and
 zero-copy handoff.  The wire path is kept as a verified seam for a future
 out-of-process worker, not as a production carrier.  It also documents
 the price a binary codec would have to beat; delta-encoding the starts
-and interning the few distinct values would shrink it, but that codec is
-not implemented.
+and interning the few distinct values would shrink it, and section 20
+implements exactly that codec.
 
 **Correctness.**  syntax 25/25 (new: wire round-trip, malformed wire
 rejection, and the isolated-VM carrier test), textprop 3/3, buffer 423
@@ -2127,8 +2127,8 @@ now checks plain and heavy text in entries, raw and wire forms and prints
 `RESULT PASS` with 0 property/read/`syntax-ppss` mismatches; the wire form
 also decodes to a table structurally equal to the direct capture.
 
-**Residuals.**  The wire is the naive printed form; a delta/interned
-binary codec is future work and is not claimed.  `print-circle nil`
+**Residuals.**  The wire is the naive printed form; section 20 implements
+the delta/interned binary codec.  `print-circle nil`
 means a circular `syntax-table` value would signal while encoding rather
 than travel; objects that `prin1` cannot read back (markers, buffers,
 windows) would make the wire unreadable, though `syntax-table` values are
@@ -2138,3 +2138,138 @@ limit.  The wire decodes to a fresh vector, so values are `equal` but not
 host.
 
 Wire logs: `bench/results/wvm_wire_*_r*.log` (git-ignored).
+
+### 20. A compact binary wire for the parser-side table (2026-12-10)
+
+Section 19 priced the printed wire: 16.5 MB and roughly a second to
+decode a 100000-line table.  This section implements the obvious
+improvement — intern the distinct values, delta-encode the starts, and
+write bytes instead of Lisp syntax — and measures it against both the
+printed form and the zero-copy table.
+
+**Format.**  `buffer-snapshot--encode-syntax-table` writes a unibyte
+string; every integer is little endian:
+
+    "WVB1" | u32 nseg | u32 ndict
+    ndict value encodings
+    nseg * (varint start-delta, varint table-index, varint multiline-index)
+
+A value encoding is one tag byte followed by its payload: 0 nil, 1 t, 2
+a fixnum as a zigzag varint, 3 a cons whose car and cdr follow as two
+value encodings.  The first start is absolute; each later start is the
+positive delta from the previous segment.  Varints are LEB128.
+Dictionary indices point into the value table, so the common case — a
+few distinct syntax descriptors repeated across a million segments —
+costs one byte per index.  The encoder validates that starts are
+non-negative and increasing; the decoder checks the magic, the counts
+against the remaining byte length, every index, monotonic starts, the
+varint width, and that no bytes remain.
+
+The encoder only accepts nil, t, fixnums, and conses of those, which is
+what `syntax-propertize` produces for `syntax-table` and
+`syntax-multiline`.  Anything else signals; the printed wire remains the
+general fallback, and the in-process `:table` form carries arbitrary
+values with no encoding at all.
+
+**API.**  `buffer-snapshot-syntax-properties-binary` returns
+`(:complete t :binary STRING)`; `buffer-snapshot-apply-syntax-properties`
+accepts `:binary`, and a `:binary` carrier takes precedence over `:wire`
+if both are present.  The low-level pair is
+`buffer-snapshot--encode-syntax-table` and
+`buffer-snapshot--decode-syntax-table`.  As with the printed wire, the
+decoded table is fresh: values are `equal` but not `eq` to the
+producer's.
+
+**GC safety.**  Encoding builds its dictionary in a Lisp vector, not a C
+array: `Fequal` can run the collector, and with MPS a C array is not
+scanned, so a moved cons would leave a stale pointer.  Decoding first
+copies the wire bytes into a private buffer, because building conses can
+move the Lisp string and invalidate `SDATA`; the partially built values
+stay reachable through the Lisp dictionary while it runs.
+
+**Microbench.**  `bench/worker_vm/binary_micro.el` builds the heavy
+text, captures the raw table once, and times only the codec, with no
+worker or UI timer.  Three rounds at 20000 lines, two at 100000 (the
+first round of each is cold, so a cold outlier is shown separately):
+
+| lines | segs | binary bytes | binary encode | binary decode | printed chars | printed encode | printed decode |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20000 | 200001 | 600024 | 2.8-3.3 (cold 32.1) | 2.2-2.7 (one 24.0) | 3149682 | 21.9-33.2 | 86.8-120.8 |
+| 100000 | 1000001 | 3000024 | 52.9-55.7 | 37.1-39.7 | 16522114 | 132.9-145.4 | 1052-1218 |
+
+So the binary wire is 5.5x smaller than the printed one and decodes
+roughly 27-33x faster at 100000 lines, while encoding is about 2.5x
+faster.  The occasional decode outlier (the 24 ms sample at 20000 lines)
+is collector noise, visible in the printed numbers too.
+
+**Harness, paired runs.**  `carrier_compare_run.sh` now runs entries,
+raw, printed wire and binary wire in one session; `SS_WIRE=binary`
+selects the binary form and `SS_WIRE=1` the printed one.  At 20000 lines
+(2 rounds):
+
+| metric | entries | raw | printed wire | binary |
+| --- | --- | --- | --- | --- |
+| capture/encode | 10.2-10.6 | 8.2-8.8 | 30.3-32.6 | 9.8-12.8 |
+| decode | - | - | 94.8-120.9 | 1.72-2.12 |
+| apply | 7.02-7.17 | 0.51-0.78 | 0.36-0.56 | 0.34-0.37 |
+| wire bytes | - | - | 3149682 | 600024 |
+
+At 100000 lines (one recent round shown per carrier; across nearby
+rounds the entries capture drifted 411-646 ms and the printed encode
+186.7-670.8 ms):
+
+| metric | entries | raw | printed wire | binary |
+| --- | --- | --- | --- | --- |
+| capture/encode | 417.0 | 30.5 | 209.5 | 151.2 |
+| decode | - | - | 992.2 | 13.7 |
+| apply | 50.8 | 2.24 | 2.30 | 2.80 |
+| wire bytes | - | - | 16522114 | 3000024 |
+
+The harness numbers include raw-table capture inside capture/encode and,
+on this host, large session-to-session drift; the microbench is the
+cleaner codec figure.  The binary carrier's UI tail tracks the raw
+carrier far more closely than the printed wire's: 38.7-39.0 ms
+`ui_max_ms` at 20000 lines versus 50.6-99.1 ms, and 330 ms versus 980 ms
+at 100000, because decoding allocates 3.0 MB rather than 16.5 MB and
+finishes in milliseconds.
+
+**Two processes.**  `wire_proc_check.el` now writes both carriers and
+checks them in a second process.  For the 5001-segment text (5 runs):
+binary 15024 bytes versus printed 69720; binary encode 0.38-1.14 ms and
+decode 0.10-0.26 ms; printed encode 1.17-2.04 ms and decode 1.12-2.72 ms;
+install 0.12-0.25 ms.  Both carriers decode to the same table and the
+sampled `syntax-ppss` matches.
+
+**Decision.**  The binary wire supersedes the printed wire for a process
+boundary: the same information for the values propertization produces,
+5.5x fewer bytes, and tens of times faster decoding.  It is still not
+the default carrier.  An in-process worker shares the heap and gets the
+table by `eq`, which beats even a 0.1 ms decode; a future out-of-process
+worker should use `:binary`, not `:wire`.  The printed form stays because
+it is readable, versioned by a Lisp symbol, and can carry printable
+values the binary form rejects.
+
+**Correctness.**  syntax 27/27 (new binary round-trip and malformed
+carrier tests: wrong magic, truncated header, out-of-range dictionary
+index, trailing byte, and a value the encoder must refuse), textprop
+3/3, buffer 423 pass + 1 skipped, editfns 33/33, threads 52/52.
+`carry_props_check.el` checks plain and heavy text in entries, raw,
+printed and binary forms and prints `RESULT PASS` in all eight
+combinations; both `binary_micro.el` and `wire_proc_check.el` compare
+the decoded table with the direct capture.
+
+**Residuals.**  The binary form carries only nil, t, fixnums and conses;
+a non-`t` symbol or a string in `syntax-multiline` would make encoding
+signal (the printed wire still works).  Encoding is
+O(#segments x #distinct values) with a cheap car comparison, which is
+fine for the handful of descriptors propertization produces but would
+degrade if a mode created hundreds of distinct values.  The magic word
+"WVB1" is the whole versioning story; there is no length field or
+checksum, so a truncated stream is detected but a corrupt stream that
+still parses is not.  Decoded values are `equal` but not `eq` to the
+producer's, and the carrier is a raw unibyte string, so a file or socket
+must use binary coding.  The 16 ms UI gate remains undecidable on this
+host.
+
+Binary logs: `bench/results/wvm_wire_binary_r*.log` (git-ignored like the
+other result logs).
