@@ -2273,3 +2273,121 @@ host.
 
 Binary logs: `bench/results/wvm_wire_binary_r*.log` (git-ignored like the
 other result logs).
+
+### 21. Opaque snapshots: a pseudovector with O(1) accessors (2026-12-11)
+
+Every earlier snapshot was a plain four-element vector
+`[BUFFER ROPE MODIFF MULTIBYTE]`.  The rope is the live buffer's
+persistent text tree, so a caller could reach it with `aref' and write
+through it with `aset', corrupting the rope of a buffer that is still
+being edited.  Nothing in the worker path did that, but the API invited
+it and the immutability claim was only a comment.
+
+**Type.**  `PVEC_BUFFER_SNAPSHOT` is a new pseudovector type, and
+`struct Lisp_Buffer_Snapshot` holds five Lisp slots: the source
+`buffer', the immutable `rope' root, the character-change `modiff' at
+capture, the logical `multibyte' flag, and the `newlines' count.  The
+type is wired into the places that enumerate vectorlike types:
+
+| file | change |
+| --- | --- |
+| `src/lisp.h` | `PVEC_BUFFER_SNAPSHOT` in `enum pvec_type`; `XSETBUFFER_SNAPSHOT` |
+| `src/buffer.h` | the struct, `BUFFER_SNAPSHOT_P`, `CHECK_BUFFER_SNAPSHOT`, `XBUFFER_SNAPSHOT` |
+| `src/buffer.c` | allocation, accessors, `DEFSYM`, `defsubr` |
+| `src/data.c` | `cl-type-of` returns `buffer-snapshot` |
+| `src/print.c` | unreadable print form `#<buffer-snapshot #<buffer ...>>` |
+| `src/alloc.c` | finalize switch: no special finalisation |
+| `src/igc.c` | `pvec_type_names`, the fix group, both finalize groups |
+| `src/pdumper.c` | unsupported dump group (snapshots are transient) |
+
+GC is the default mark path in `alloc.c` (the pseudovector's slots are
+pushed as values), and in IGC the type joins the `fix_vectorlike' group,
+which scans every slot, so `buffer' and `rope' keep their referents
+alive.  `buffer-snapshot-survives-gc' exercises exactly that under this
+build, which is configured `--with-mps'.
+
+**API.**  `buffer-snapshot' still returns a snapshot to
+`buffer-snapshot-text'/`buffer-snapshot-valid-p', but it is now opaque.
+New accessors are `buffer-snapshot-p', `-buffer', `-modiff',
+`-multibyte', `-chars', `-bytes' and `-newlines'.  `-chars', `-bytes'
+and `-newlines' read counters cached in the immutable rope, so they do
+not walk it.  `-newlines' counts `\n' characters, not logical lines: a
+buffer whose last line has no trailing newline reports one fewer than
+`line-number-at-pos' at the end.  `-text' remains the explicit
+O(chars) flat copy, and `-valid-p' compares the stored `modiff' with the
+live buffer's `chars_modiff' (text-property-only edits keep a snapshot
+valid, as before).
+
+The predicate check also rejected the old "vector with a buffer in slot
+0" convention, so consumers were migrated off `aref': the syntax
+reader in `lisp/emacs-lisp/syntax.el', the worker cache in
+`test/src/thread-tests.el' (keyed by source buffer plus `modiff',
+which is the honest identity of a snapshot) and the two bench harnesses.
+
+**Opacity, observed.**  `snapshot_p=t vectorp=nil`, and `aref', `aset'
+and `length' all signal `wrong-type-argument' on the snapshot itself.
+Printing gives an unreadable `#<buffer-snapshot #<buffer  *temp*>>'
+form, and `cl-type-of' gives `buffer-snapshot'.  A snapshot still
+carries its text after the buffer is killed: the rope is immutable, and
+`buffer-snapshot-buffer' simply returns the dead buffer object.
+`equal' on two snapshots of the same text is nil; identity is the
+snapshot object, and comparison is by accessor.
+
+**Snapshot cost is unchanged.**  Re-running `snapshot_accept.el' after
+the change (20 000 steady calls per size, 100 edit cycles) still lands
+under the 1 us medium target and shows zero steady-state rope rebuilds:
+
+| lines | chars | first ms | steady p50 us | steady p99 us | steady rebuilds | edit p50 us |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1000 | 36671 | 0.12 | 0.70 | 5.23 | 0 | 14.5 |
+| 10000 | 396671 | 1.44 | 0.74 | 2.52 | 0 | 13.8 |
+| 100000 | 4266671 | 32.8 | 0.63 | 1.97 | 0 | 2.86 |
+| 1000000 | 45666671 | 166.4 | 0.40 | 0.70 | 0 | 1.91 |
+
+The first-snapshot cost is the one-time rope build (166 ms for 45.7 MB
+of text), not the capture; the steady column is the acceptance number.
+The 5.23 us p99 at 1000 lines is host jitter in a 20 000-call sample,
+also visible as the 41-44 us single-call outliers in the accessor runs
+below.
+
+**Accessor cost, and the contrast with copying.**  The new
+`bench/worker_vm/snapshot_opaque.el' measures each accessor in 100
+blocks of 200 calls at three text sizes.  The accessors stay flat while
+`-text' grows with the text:
+
+| chars | snapshot p50 us | chars p50 us | bytes p50 us | newlines p50 us | text p50 us |
+| --- | --- | --- | --- | --- | --- |
+| 100000 | 0.70 | 0.58 | 0.59 | 0.58 | 14.0 |
+| 1000000 | 0.67 | 0.64 | 0.53 | 0.51 | 236.5 |
+| 10000000 | 0.61 | 0.50 | 0.53 | 0.51 | 2499.7 |
+
+So a counter accessor is about 0.5-0.6 us regardless of whether the
+snapshot holds 100 KB or 10 MB, while the flat copy goes from 14 us to
+2.5 ms.  The harness also asserts the opacity invariants at every size
+and prints the `aref'/`aset' signals, the source-buffer identity, and
+the exact `chars'/`bytes'/`newlines' values at capture time.
+
+**Correctness.**  Build is clean (`--with-mps`, no warnings from the
+touched files).  Suites after the change: buffer 426 pass + 1 skipped
+(427), textprop 3/3, editfns 33/33, syntax 27/27, threads 52/52, alloc
+4/4, undo 19/19, eval 27/27, lread 55/55, comp-cstr 93/93.  New ERT
+covers the pseudovector, `aref'/`aset' rejection, the accessors on
+ASCII and multibyte text, snapshot identity through `kill-buffer',
+counter correctness across incremental insert/delete, and survival
+through an explicit `garbage-collect'.
+
+**Residuals.**  Opacity is about Lisp vector primitives, not about the
+implementation: C code with `XBUFFER_SNAPSHOT' can still read the rope.
+`-newlines' is a `\n' count, not a line count, and a single-chunk rope
+computes it by scanning that chunk at capture; only the large-buffer
+paths read the cached count from the root.  `equal' on two snapshots is
+false by design, so code that wants "same content" must compare the
+accessors.  Adding another pseudovector type requires touching the same
+eight files, and `pvec_type_names' is checked only by count, not by
+order.  Snapshots are transient and are listed as unsupported by the
+dumper.  The 16 ms UI p99 gate is still undecidable on this host
+(`noprop' floor 36-49 ms), so the snapshot work is reported against the
+1 us medium target and not against the UI gate.
+
+Bench: `bench/worker_vm/snapshot_opaque.el`; raw rows in the run log
+above and in `/tmp/wvm_sa.log' for `snapshot_accept.el'.

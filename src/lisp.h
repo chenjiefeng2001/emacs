@@ -1088,6 +1088,7 @@ enum pvec_type
   PVEC_TS_NODE,
   PVEC_TS_COMPILED_QUERY,
   PVEC_SQLITE,
+  PVEC_BUFFER_SNAPSHOT,
 
   /* These should be last, for internal_equal and sxhash_obj.  */
   PVEC_CLOSURE,
@@ -1477,6 +1478,7 @@ dead_object (void)
 #define XSETMUTEX(a, b) XSETPSEUDOVECTOR (a, b, PVEC_MUTEX)
 #define XSETCONDVAR(a, b) XSETPSEUDOVECTOR (a, b, PVEC_CONDVAR)
 #define XSETCHANNEL(a, b) XSETPSEUDOVECTOR (a, b, PVEC_CHANNEL)
+#define XSETBUFFER_SNAPSHOT(a, b) XSETPSEUDOVECTOR (a, b, PVEC_BUFFER_SNAPSHOT)
 #define XSETNATIVE_COMP_UNIT(a, b) XSETPSEUDOVECTOR (a, b, PVEC_NATIVE_COMP_UNIT)
 
 /* Efficiently convert a pointer to a Lisp object and back.  The

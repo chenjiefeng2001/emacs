@@ -8693,7 +8693,7 @@ Finally, kill the buffer and its temporary file."
   (with-temp-buffer
     (insert "hello")
     (let ((snap (buffer-snapshot)))
-      (should (eq (aref snap 0) (current-buffer)))
+      (should (eq (buffer-snapshot-buffer snap) (current-buffer)))
       (should (equal (buffer-snapshot-text snap) "hello"))
       (should (buffer-snapshot-valid-p snap))
       (goto-char (point-min))
@@ -8701,6 +8701,58 @@ Finally, kill the buffer and its temporary file."
       (should-not (buffer-snapshot-valid-p snap))
       ;; the snapshot text itself is immutable and unchanged
       (should (equal (buffer-snapshot-text snap) "hello")))))
+
+(ert-deftest buffer-snapshot-opaque-and-counters ()
+  "The snapshot is a pseudovector; the rope is not reachable from Lisp."
+  (with-temp-buffer
+    (insert "abc\ndef\n")
+    (let ((snap (buffer-snapshot)))
+      (should (buffer-snapshot-p snap))
+      (should-not (buffer-snapshot-p nil))
+      (should-not (buffer-snapshot-p 42))
+      ;; A pseudovector is not a plain vector, so `aref'/`aset' cannot
+      ;; reach the rope root and corrupt the buffer's live rope.
+      (should-not (vectorp snap))
+      (should-error (aref snap 1))
+      (should-error (aset snap 1 nil))
+      (should (eq (buffer-snapshot-buffer snap) (current-buffer)))
+      (should (buffer-snapshot-multibyte snap))
+      (should (integerp (buffer-snapshot-modiff snap)))
+      (should (= (buffer-snapshot-chars snap) 8))
+      (should (= (buffer-snapshot-bytes snap) 8))
+      (should (= (buffer-snapshot-newlines snap) 2))
+      (should (stringp (prin1-to-string snap)))
+      (should (= (length (buffer-snapshot-text snap)) 8)))))
+
+(ert-deftest buffer-snapshot-multibyte-counters ()
+  (with-temp-buffer
+    (insert "h飞llo\n")
+    (let ((snap (buffer-snapshot)))
+      (should (= (buffer-snapshot-chars snap) 6))
+      (should (> (buffer-snapshot-bytes snap)
+                 (buffer-snapshot-chars snap)))
+      (should (= (buffer-snapshot-newlines snap) 1)))))
+
+(ert-deftest buffer-snapshot-counters-after-edits ()
+  "The rope counters stay correct across incremental edits."
+  (with-temp-buffer
+    (insert "a\nb\nc")
+    (let ((s1 (buffer-snapshot)))
+      (should (= (buffer-snapshot-chars s1) 5))
+      (should (= (buffer-snapshot-newlines s1) 2))
+      (goto-char (point-max))
+      (insert "\nd")
+      (let ((s2 (buffer-snapshot)))
+        (should (= (buffer-snapshot-chars s2) 7))
+        (should (= (buffer-snapshot-newlines s2) 3))
+        ;; The older snapshot keeps its own counts.
+        (should (= (buffer-snapshot-chars s1) 5))
+        (should (= (buffer-snapshot-newlines s1) 2)))
+      (goto-char 3)
+      (delete-char -1)                  ; remove the first newline
+      (let ((s3 (buffer-snapshot)))
+        (should (= (buffer-snapshot-chars s3) 6))
+        (should (= (buffer-snapshot-newlines s3) 2))))))
 
 (ert-deftest buffer-snapshot-multibyte ()
   (with-temp-buffer
@@ -8715,7 +8767,7 @@ Finally, kill the buffer and its temporary file."
         (progn
           (with-current-buffer other (insert "other-text"))
           (let ((snap (buffer-snapshot other)))
-            (should (eq (aref snap 0) other))
+            (should (eq (buffer-snapshot-buffer snap) other))
             (should (equal (buffer-snapshot-text snap) "other-text"))
             (should (buffer-snapshot-valid-p snap))))
       (kill-buffer other))))

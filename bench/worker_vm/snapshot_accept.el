@@ -58,7 +58,7 @@
       (dotimes (_ sa--blocks)
         (let ((t1 (float-time)))
           (dotimes (_ sa--calls)
-            (setq acc (+ acc (aref (buffer-snapshot) 2))))
+            (setq acc (+ acc (buffer-snapshot-modiff (buffer-snapshot)))))
           (push (* 1e6 (/ (- (float-time) t1) (float sa--calls))) blocks)))
       (let ((r1 (buffer-snapshot-rope-rebuilds)))
         (dotimes (_ sa--edits)

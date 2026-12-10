@@ -2119,15 +2119,13 @@ rope_write_bytes (Lisp_Object root, unsigned char **p)
 
 DEFUN ("buffer-snapshot", Fbuffer_snapshot, Sbuffer_snapshot, 0, 1, 0,
        doc: /* Return an immutable snapshot of BUFFER's text.
-BUFFER defaults to the current buffer.  The snapshot is a vector
-[SNAPSHOT-BUFFER ROPE MODIFF MULTIBYTE]: ROPE is an internal chunked
-text tree, MODIFF is the buffer's character-change tick then, and
-MULTIBYTE records the buffer's multibyteness.  Narrowing is ignored.
-
-ROPE is an implementation detail; do not inspect or mutate it with
-vector primitives (doing so would corrupt a live buffer's rope).  Use
-`buffer-snapshot-text' to obtain a flat string, or
-`buffer-snapshot-valid-p' to test optimistic validity.
+BUFFER defaults to the current buffer.  The snapshot is an opaque
+`buffer-snapshot' object; use `buffer-snapshot-text' for the text,
+`buffer-snapshot-buffer', `buffer-snapshot-modiff',
+`buffer-snapshot-multibyte', `buffer-snapshot-chars',
+`buffer-snapshot-bytes' and `buffer-snapshot-newlines' for its
+properties, and `buffer-snapshot-valid-p' to test optimistic validity.
+The snapshot ignores narrowing.
 
 Taking the snapshot is O(1) once the buffer's rope exists (the first
 snapshot after a change that bypassed the modification hooks rebuilds
@@ -2136,12 +2134,86 @@ it).  */)
 {
   struct buffer *b = decode_buffer (buffer);
   Lisp_Object root = buffer_rope_sync (b);
-  Lisp_Object snap = make_uninit_vector (4);
-  ASET (snap, 0, BUFFERP (buffer) ? buffer : Fcurrent_buffer ());
-  ASET (snap, 1, root);
-  ASET (snap, 2, modiff_to_integer (b->text->chars_modiff));
-  ASET (snap, 3, NILP (BVAR (b, enable_multibyte_characters)) ? Qnil : Qt);
-  return snap;
+  struct Lisp_Buffer_Snapshot *snap
+    = ALLOCATE_PSEUDOVECTOR (struct Lisp_Buffer_Snapshot, newlines,
+			     PVEC_BUFFER_SNAPSHOT);
+  snap->buffer = BUFFERP (buffer) ? buffer : Fcurrent_buffer ();
+  snap->rope = root;
+  snap->modiff = modiff_to_integer (b->text->chars_modiff);
+  snap->multibyte = NILP (BVAR (b, enable_multibyte_characters)) ? Qnil : Qt;
+  snap->newlines = make_fixnum (rope_lines (root));
+  Lisp_Object result;
+  XSETBUFFER_SNAPSHOT (result, snap);
+  return result;
+}
+
+DEFUN ("buffer-snapshot-p", Fbuffer_snapshot_p, Sbuffer_snapshot_p,
+       1, 1, 0,
+       doc: /* Return non-nil if OBJECT is a buffer snapshot.  */)
+  (Lisp_Object object)
+{
+  return BUFFER_SNAPSHOT_P (object) ? Qt : Qnil;
+}
+
+DEFUN ("buffer-snapshot-buffer", Fbuffer_snapshot_buffer,
+       Sbuffer_snapshot_buffer, 1, 1, 0,
+       doc: /* Return the buffer SNAPSHOT was taken from.
+The buffer may have been killed; the snapshot text is still readable.  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  return XBUFFER_SNAPSHOT (snapshot)->buffer;
+}
+
+DEFUN ("buffer-snapshot-modiff", Fbuffer_snapshot_modiff,
+       Sbuffer_snapshot_modiff, 1, 1, 0,
+       doc: /* Return SNAPSHOT's character-change tick at capture.  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  return XBUFFER_SNAPSHOT (snapshot)->modiff;
+}
+
+DEFUN ("buffer-snapshot-multibyte", Fbuffer_snapshot_multibyte,
+       Sbuffer_snapshot_multibyte, 1, 1, 0,
+       doc: /* Return non-nil if SNAPSHOT's buffer was multibyte at capture.  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  return XBUFFER_SNAPSHOT (snapshot)->multibyte;
+}
+
+DEFUN ("buffer-snapshot-chars", Fbuffer_snapshot_chars,
+       Sbuffer_snapshot_chars, 1, 1, 0,
+       doc: /* Return the number of characters in SNAPSHOT.
+This reads a count stored in the immutable rope, so it is O(1).  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  return make_fixnum (rope_chars (XBUFFER_SNAPSHOT (snapshot)->rope));
+}
+
+DEFUN ("buffer-snapshot-bytes", Fbuffer_snapshot_bytes,
+       Sbuffer_snapshot_bytes, 1, 1, 0,
+       doc: /* Return the number of bytes in SNAPSHOT.
+This reads a count stored in the immutable rope, so it is O(1).  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  return make_fixnum (rope_bytes (XBUFFER_SNAPSHOT (snapshot)->rope));
+}
+
+DEFUN ("buffer-snapshot-newlines", Fbuffer_snapshot_newlines,
+       Sbuffer_snapshot_newlines, 1, 1, 0,
+       doc: /* Return the number of newline characters in SNAPSHOT.
+This counts `\\n' characters, not logical lines: a final line without a
+trailing newline is not counted, so it is one less than
+`line-number-at-pos' at the end of such a buffer.  The count is cached
+in the immutable rope, so this is O(1) once the rope exists.  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  return XBUFFER_SNAPSHOT (snapshot)->newlines;
 }
 
 DEFUN ("buffer-snapshot-text", Fbuffer_snapshot_text,
@@ -2150,12 +2222,11 @@ DEFUN ("buffer-snapshot-text", Fbuffer_snapshot_text,
 This copies the immutable rope; it does not touch the buffer.  */)
   (Lisp_Object snapshot)
 {
-  CHECK_VECTOR (snapshot);
-  if (ASIZE (snapshot) < 3 || !BUFFERP (AREF (snapshot, 0)))
-    error ("Not a buffer snapshot");
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  struct Lisp_Buffer_Snapshot *snap = XBUFFER_SNAPSHOT (snapshot);
 
-  Lisp_Object root = AREF (snapshot, 1);
-  bool mb = ASIZE (snapshot) >= 4 && !NILP (AREF (snapshot, 3));
+  Lisp_Object root = snap->rope;
+  bool mb = !NILP (snap->multibyte);
   ptrdiff_t chars = rope_chars (root);
   ptrdiff_t bytes = rope_bytes (root);
   Lisp_Object text = (mb ? make_uninit_multibyte_string (chars, bytes)
@@ -2184,14 +2255,11 @@ A stale snapshot is not an error: the optimistic-commit rule is to
 discard the result computed from it.  */)
   (Lisp_Object snapshot)
 {
-  CHECK_VECTOR (snapshot);
-  if ((ASIZE (snapshot) != 3 && ASIZE (snapshot) != 4)
-      || !BUFFERP (AREF (snapshot, 0))
-      || !FIXNUMP (AREF (snapshot, 2)))
-    error ("Not a buffer snapshot");
-  struct buffer *b = XBUFFER (AREF (snapshot, 0));
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  struct Lisp_Buffer_Snapshot *snap = XBUFFER_SNAPSHOT (snapshot);
+  struct buffer *b = XBUFFER (snap->buffer);
   return (BUFFER_LIVE_P (b)
-	  && BUF_CHARS_MODIFF (b) == XFIXNUM (AREF (snapshot, 2)))
+	  && BUF_CHARS_MODIFF (b) == XFIXNUM (snap->modiff))
     ? Qt : Qnil;
 }
 
@@ -6703,6 +6771,13 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sinternal__set_buffer_modified_tick);
   defsubr (&Sbuffer_chars_modified_tick);
   defsubr (&Sbuffer_snapshot);
+  defsubr (&Sbuffer_snapshot_p);
+  defsubr (&Sbuffer_snapshot_buffer);
+  defsubr (&Sbuffer_snapshot_modiff);
+  defsubr (&Sbuffer_snapshot_multibyte);
+  defsubr (&Sbuffer_snapshot_chars);
+  defsubr (&Sbuffer_snapshot_bytes);
+  defsubr (&Sbuffer_snapshot_newlines);
   defsubr (&Sbuffer_snapshot_text);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_valid_p);
@@ -6754,6 +6829,8 @@ There is no reason to change that value except for debugging purposes.  */);
   DEFSYM (Qbuffer_save_without_query, "buffer-save-without-query");
   DEFSYM (Qbuffer_file_number, "buffer-file-number");
   DEFSYM (Qbuffer_undo_list, "buffer-undo-list");
+  DEFSYM (Qbuffer_snapshot, "buffer-snapshot");
+  DEFSYM (Qbuffer_snapshot_p, "buffer-snapshot-p");
   DEFSYM (Qrename_auto_save_file, "rename-auto-save-file");
   DEFSYM (Quniquify__rename_buffer_advice, "uniquify--rename-buffer-advice");
   DEFSYM (Qdelete_auto_save_file_if_necessary, "delete-auto-save-file-if-necessary");

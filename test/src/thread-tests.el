@@ -669,7 +669,7 @@
 (defvar worker-vm-service-after-reply-hook nil)
 
 (defun worker-vm-service--worker (req out)
-  (let ((cache-root nil)
+  (let ((cache-source nil)
         (cache-modiff nil)
         (cache-buffer nil))
     (catch 'worker-vm-service-stop
@@ -685,17 +685,17 @@
                 (let* ((id (nth 1 msg))
                        (snap (nth 2 msg))
                        (pos (nth 3 msg))
-                       (root (aref snap 1))
-                       (modiff (aref snap 2))
+                       (source (buffer-snapshot-buffer snap))
+                       (modiff (buffer-snapshot-modiff snap))
                        (rebuilt nil))
                   (unless (and cache-buffer
-                               (eq cache-root root)
+                               (eq cache-source source)
                                (eql cache-modiff modiff))
                     (when (buffer-live-p cache-buffer)
                       (kill-buffer cache-buffer))
                     (setq cache-buffer
                           (generate-new-buffer " *worker-vm snapshot*")
-                          cache-root root
+                          cache-source source
                           cache-modiff modiff
                           rebuilt t)
                     (with-current-buffer cache-buffer

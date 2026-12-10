@@ -2184,6 +2184,12 @@ print_vectorlike_unreadable (Lisp_Object obj, bool escapeflag, char *buf,
 	return;
       }
 
+    case PVEC_BUFFER_SNAPSHOT:
+      print_c_string ("#<buffer-snapshot ", printcharfun);
+      print_object (XBUFFER_SNAPSHOT (obj)->buffer, escapeflag, pc);
+      printchar ('>', printcharfun);
+      return;
+
     /* Types handled earlier.  */
     case PVEC_NORMAL_VECTOR:
     case PVEC_RECORD:

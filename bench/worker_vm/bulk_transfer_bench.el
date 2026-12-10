@@ -49,7 +49,7 @@
 
 (defun bt--old-capture (snapshot)
   "The pre-C capture: walk both properties with Lisp text-property primitives."
-  (with-current-buffer (aref snapshot 0)
+  (with-current-buffer (buffer-snapshot-buffer snapshot)
     (save-restriction
       (widen)
       (let ((properties nil)

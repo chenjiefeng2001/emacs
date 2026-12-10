@@ -513,9 +513,8 @@ that needs correct syntax results must run `syntax-propertize' itself
 rather than disabling it.
 
 See `buffer-snapshot-apply-syntax-properties'."
-  (let ((buffer (and (vectorp snapshot)
-                     (> (length snapshot) 0)
-                     (aref snapshot 0))))
+  (let ((buffer (and (buffer-snapshot-p snapshot)
+                     (buffer-snapshot-buffer snapshot))))
     (when (and (bufferp buffer) (buffer-live-p buffer))
       (with-current-buffer buffer
         (save-restriction

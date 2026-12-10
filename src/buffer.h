@@ -334,6 +334,50 @@ extern void buffer_rope_before_change (struct buffer *);
 extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
 				      ptrdiff_t);
 
+/* Worker-VM v2.0: an opaque, immutable buffer snapshot.  It holds the
+   source buffer, the immutable rope root, the character-change tick and
+   multibyteness at capture, plus the newline count derived from the
+   rope.  The rope root is deliberately not reachable from Lisp vector
+   primitives: `aref' rejects a pseudovector, so a caller cannot use
+   `aset' to mutate a node of a live buffer's rope through a snapshot.
+   Use the accessors in buffer.c instead.  */
+struct Lisp_Buffer_Snapshot
+{
+  struct vectorlike_header header;
+
+  /* The buffer this snapshot came from; kept alive by the reference.  */
+  Lisp_Object buffer;
+
+  /* Immutable AVL rope root; nil for empty text.  */
+  Lisp_Object rope;
+
+  /* `chars_modiff' at capture and the logical multibyteness then.  */
+  Lisp_Object modiff;
+  Lisp_Object multibyte;
+
+  /* Number of newline characters in the rope; maintained by rope_node.  */
+  Lisp_Object newlines;
+} GCALIGNED_STRUCT;
+
+INLINE bool
+BUFFER_SNAPSHOT_P (Lisp_Object a)
+{
+  return PSEUDOVECTORP (a, PVEC_BUFFER_SNAPSHOT);
+}
+
+INLINE void
+CHECK_BUFFER_SNAPSHOT (Lisp_Object x)
+{
+  CHECK_TYPE (BUFFER_SNAPSHOT_P (x), Qbuffer_snapshot_p, x);
+}
+
+INLINE struct Lisp_Buffer_Snapshot *
+XBUFFER_SNAPSHOT (Lisp_Object a)
+{
+  eassert (BUFFER_SNAPSHOT_P (a));
+  return XUNTAG (a, Lisp_Vectorlike, struct Lisp_Buffer_Snapshot);
+}
+
 /* Worker-VM v2.0 parser-side syntax table (implemented in textprop.c).
    Look up the segment of a `syntax_props_' table that covers POS.  */
 extern ptrdiff_t snap_prop_table_lookup (Lisp_Object, ptrdiff_t);

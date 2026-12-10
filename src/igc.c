@@ -580,6 +580,7 @@ static const char *pvec_type_names[] = {
   "PVEC_TS_NODE",
   "PVEC_TS_COMPILED_QUERY",
   "PVEC_SQLITE",
+  "PVEC_BUFFER_SNAPSHOT",
   "PVEC_CLOSURE",
   "PVEC_CHAR_TABLE",
   "PVEC_SUB_CHAR_TABLE",
@@ -3457,6 +3458,7 @@ fix_vector (mps_ss_t ss, struct Lisp_Vector *v)
       case PVEC_CLOSURE:
       case PVEC_RECORD:
       case PVEC_OTHER:
+      case PVEC_BUFFER_SNAPSHOT:
 #ifdef IN_MY_FORK
       case PVEC_PACKAGE:
 #endif
@@ -4538,6 +4540,7 @@ finalize_vector (mps_addr_t v)
     case PVEC_CLOSURE:
     case PVEC_SQLITE:
     case PVEC_TS_NODE:
+    case PVEC_BUFFER_SNAPSHOT:
     case PVEC_NORMAL_VECTOR:
 #ifdef IN_MY_FORK
     case PVEC_PACKAGE:
@@ -4672,6 +4675,7 @@ maybe_finalize (mps_addr_t ref, enum pvec_type tag)
 #endif
     case PVEC_MODULE_GLOBAL_REFERENCE:
     case PVEC_BIGNUM:
+    case PVEC_BUFFER_SNAPSHOT:
       break;
     }
 }

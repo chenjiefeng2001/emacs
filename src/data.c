@@ -331,6 +331,8 @@ a fixed set of types.  */)
 	  return Qtreesit_compiled_query;
         case PVEC_SQLITE:
           return Qsqlite;
+        case PVEC_BUFFER_SNAPSHOT:
+          return Qbuffer_snapshot;
         case PVEC_SUB_CHAR_TABLE:
           return Qsub_char_table;
 
