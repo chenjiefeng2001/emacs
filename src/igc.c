@@ -4704,6 +4704,37 @@ make_clock (double secs)
 #define IGC_WITH_CLOCK(c, duration)							\
   for (struct igc_clock c = make_clock (duration); !clock_has_expired (&c);)
 
+/* Section 35 (bench): keep a small log of completed MPS collections.
+
+   MPS posts a gc_start message when a collection cycle begins and a gc
+   message when it ends.  Both messages are stamped with
+   `mps_message_clock', which is process CPU time (see `mps_clock',
+   implemented with the C library `clock').  The log therefore stores
+   each collection's CPU-time span, not its wall-clock span: the two
+   clocks are different, because CPU time stops while the process is
+   descheduled and advances twice as fast while two threads run.  A
+   caller can stamp its own work with `igc--clock' to get windows in the
+   same domain and see exactly how much collection CPU a reply spent.
+
+   This is observability only: it does not change when collections run.  */
+
+enum { IGC_GC_EVENT_MAX = 64 };
+
+struct igc_gc_event
+{
+  double start;			/* process CPU seconds */
+  double end;
+  size_t condemned;
+  size_t live;
+  size_t not_condemned;
+};
+
+static struct igc_gc_event gc_events[IGC_GC_EVENT_MAX];
+static int gc_event_count;	/* total completed, monotonic */
+static int gc_event_next;	/* next ring slot to write */
+static bool gc_event_pending;
+static mps_clock_t gc_event_pending_start;
+
 /* Process MPS messages.  This should be extended to handle messages only
    for a certain amount of time.  See mps_clock_t, mps_clock, and
    mps_clocks_per_sec functions.  */
@@ -4729,9 +4760,11 @@ process_one_message (struct igc *gc)
     }
   else if (type == mps_message_type_gc_start ())
     {
+      mps_clock_t clock = mps_message_clock (gc->arena, msg);
+      gc_event_pending = true;
+      gc_event_pending_start = clock;
       if (garbage_collection_messages)
 	{
-	  mps_clock_t clock = mps_message_clock (gc->arena, msg);
 	  const char *why = mps_message_gc_start_why (gc->arena, msg);
 	  double secs = (double) clock / mps_clocks_per_sec ();
 	  message ("[%f] GC start: %s", secs, why);
@@ -4739,14 +4772,27 @@ process_one_message (struct igc *gc)
     }
   else if (type == mps_message_type_gc ())
     {
+      size_t condemned
+	= mps_message_gc_condemned_size (gc->arena, msg);
+      size_t live = mps_message_gc_live_size (gc->arena, msg);
+      size_t not_condemned
+	= mps_message_gc_not_condemned_size (gc->arena, msg);
+      mps_clock_t clock = mps_message_clock (gc->arena, msg);
+
+      if (gc_event_pending)
+	{
+	  struct igc_gc_event *e = &gc_events[gc_event_next];
+	  e->start = (double) gc_event_pending_start / mps_clocks_per_sec ();
+	  e->end = (double) clock / mps_clocks_per_sec ();
+	  e->condemned = condemned;
+	  e->live = live;
+	  e->not_condemned = not_condemned;
+	  gc_event_next = (gc_event_next + 1) % IGC_GC_EVENT_MAX;
+	  gc_event_count++;
+	  gc_event_pending = false;
+	}
       if (garbage_collection_messages)
 	{
-	  size_t condemned
-	    = mps_message_gc_condemned_size (gc->arena, msg);
-	  size_t live = mps_message_gc_live_size (gc->arena, msg);
-	  size_t not_condemned
-	    = mps_message_gc_not_condemned_size (gc->arena, msg);
-	  mps_clock_t clock = mps_message_clock (gc->arena, msg);
 	  double secs = (double) clock / mps_clocks_per_sec ();
 	  message ("[%f] GC end: condemned: %" pD "u live: %" pD "u "
 		   "not_condemned: %" pD "u",
@@ -5044,6 +5090,50 @@ For internal use only. */)
 {
   process_all_messages ();
   return Qnil;
+}
+
+DEFUN ("igc--gc-events", Figc__gc_events, Sigc__gc_events, 0, 0, 0,
+       doc: /* Return the MPS collections completed so far.
+
+The value is a cons (COUNT . EVENTS), where COUNT is the total number
+of completed collections since startup and EVENTS is a list of at most
+the last 64, oldest first.  Each event has the form (START END
+CONDEMNED LIVE NOT-CONDEMNED): START and END are process CPU seconds in
+the same domain as `igc--clock', taken from the MPS message clock, and
+the three sizes are in bytes.
+
+MPS queues these messages and Emacs drains them only at finalization
+points, so call `igc--process-messages' first if they must be fresh.
+The message clock is recorded when MPS posts the message, so draining
+late does not shift the window.  For internal use only. */)
+  (void)
+{
+  process_all_messages ();
+
+  Lisp_Object events = Qnil;
+  int n = min (gc_event_count, IGC_GC_EVENT_MAX);
+  for (int i = 0; i < n; i++)
+    {
+      int idx = (gc_event_next - n + i + IGC_GC_EVENT_MAX) % IGC_GC_EVENT_MAX;
+      struct igc_gc_event *e = &gc_events[idx];
+      events = Fcons (list5 (make_float (e->start), make_float (e->end),
+			     make_uint (e->condemned),
+			     make_uint (e->live),
+			     make_uint (e->not_condemned)),
+		      events);
+    }
+  return Fcons (make_int (gc_event_count), Fnreverse (events));
+}
+
+DEFUN ("igc--clock", Figc__clock, Sigc__clock, 0, 0, 0,
+       doc: /* Return the current MPS clock in seconds.
+
+The value uses the same process-CPU-time domain as the START and END
+of an event returned by `igc--gc-events', so the two can be compared
+directly.  For internal use only. */)
+  (void)
+{
+  return make_float ((double) mps_clock () / mps_clocks_per_sec ());
 }
 
 size_t
@@ -6724,6 +6814,8 @@ syms_of_igc (void)
   defsubr (&Sigc__roots);
   defsubr (&Sigc__collect);
   defsubr (&Sigc__process_messages);
+  defsubr (&Sigc__gc_events);
+  defsubr (&Sigc__clock);
   defsubr (&Sigc__set_commit_limit);
   defsubr (&Sigc__set_pause_time);
   defsubr (&Sigc__extra_dependency);

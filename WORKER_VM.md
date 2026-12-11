@@ -4379,3 +4379,108 @@ its own, so a second CPU removes the amplifier, not the cost.
 The branch is `feature/worker-vm-hunks`; this section's bench is
 `eglot_burst.el` (`EB_IGC`, `EB_PAUSE`, `EB_YIELD`) on top of
 `1ad9397085a`.
+
+### 35. The collection window owns the decode tail (2026-12-12)
+
+§34.2 inferred collector work from CPU and faults because no `GC`
+line ever appeared.  The messages were enabled all along; the queue
+was simply never drained: `maybe_process_messages` runs only from the
+finalization path, once per 1000 finalizations, so a decode burst
+leaves every `gc_start`/`gc` message queued.  This section drains them,
+fixes a timing error in the first probe, and measures what a slow
+reply actually spends its CPU on.
+
+#### 35.1 The message clock is process CPU time
+
+`mps_message_clock` returns `ClockNow()`, `mps_clock()`, which this
+build implements with the C library `clock()`: process CPU time summed
+over threads.  It is not `float-time`.  A first probe stamped windows
+with `current_timespec` at drain time; the ring filled, but every
+window collapsed to 0-9 ms and nothing overlapped, because a drain
+time is not a collection time.  Translating the message clock to wall
+time fails too: the two clocks diverge while two threads run and while
+the process is descheduled.
+
+The corrected probe keeps each window in the message clock's own
+domain and adds `igc--clock`, the same clock in seconds.  The worker
+stamps `igc--clock` before and after each parse, so a reply's CPU
+window and a collection's CPU window intersect exactly; the overlap is
+the collection CPU that reply paid for.  `igc--gc-events` returns
+`(COUNT . EVENTS)` for the last 64 completed collections, oldest
+first, each `(START END CONDEMNED LIVE NOT-CONDEMNED)`.  This is
+observability only; collection scheduling is unchanged.
+
+#### 35.2 Every slow reply pays for a collection
+
+Fresh session, three rounds, log and no-log alternating, C 8 KB arm,
+k=64, one core.  `gc-cpu` is the CPU of the collections inside the
+burst, `dur` their range, `slow` replies with wall >= 10 ms, `so/sn`
+slow replies with/without an intersecting collection, and `frac` the
+share of each overlapping slow reply's own CPU that a collection
+owned.
+
+| burst | events | gc-cpu | dur | slow | so/sn | frac |
+| --- | --- | --- | --- | --- | --- | --- |
+| r0 no-log | 2 | 30.3 | 15.1-15.2 | 2 | 2/0 | 91-92 |
+| r0 log | 3 | 59.8 | 13.1-25.7 | 3 | 3/0 | 84-93 |
+| r1 no-log | 2 | 22.0 | 9.9-12.1 | 1 | 1/0 | 91 |
+| r1 log | 3 | 39.1 | 9.9-16.9 | 1 | 1/0 | 92 |
+| r2 no-log | 3 | 40.7 | 12.6-15.3 | 2 | 2/0 | 87-90 |
+| r2 log | 3 | 39.6 | 9.7-17.2 | 1 | 1/0 | 90 |
+
+(ms, percent; `taskset -c 4`.)  Two to three collections run per burst,
+22-60 ms of CPU in all.  Every slow reply intersects one, and the
+collection owns 84-93% of its CPU: the parse is under a tenth of the
+reply.  A burst with only 9-12 ms collections (r1 no-log) has a
+single slow reply; the burst with a 25.7 ms collection has three.
+
+Two cores (`taskset -c 4,5`), same session and protocol:
+
+| burst | events | gc-cpu | dur | slow | so/sn | frac |
+| --- | --- | --- | --- | --- | --- | --- |
+| r0 no-log | 2 | 26.7 | 12.4-14.3 | 1 | 1/0 | 92 |
+| r0 log | 3 | 35.4 | 10.0-15.3 | 3 | 3/0 | 85-92 |
+| r1 no-log | 3 | 31.1 | 8.6-11.7 | 2 | 2/0 | 80-84 |
+| r1 log | 2 | 24.5 | 9.9-14.5 | 2 | 2/0 | 87-89 |
+| r2 no-log | 3 | 38.9 | 10.5-16.6 | 2 | 2/0 | 82-92 |
+| r2 log | 3 | 37.5 | 9.6-14.6 | 2 | 2/0 | 82-87 |
+
+The shape is the same without the one-core scheduler.  The overlap
+does not fall, so it is not an artifact of CPU-time accounting alone;
+`clock()` is summed over threads, though, so a two-core window cannot
+say which thread ran the collector.  On one core it can: the reply
+waited on that CPU whichever thread used it.
+
+#### 35.3 Repetition and noise
+
+A quiet earlier session saw 10-23 ms collections and `so/sn = 1/0` in
+all twelve bursts; a noisy one saw 10-65 ms, one slow reply with no
+overlapping collection, and up to 171 ms of collection CPU per burst.
+An earlier clean session also had one `sn = 1` (r2 no-log), so the
+exception is not tied to host load.  So the association is strong but
+not universal, and absolute levels move by 3x between sessions on this
+host.  Only same-session comparisons and the sign of `so/sn` are
+stable; the share `frac` stays in 80-100% across all three sessions.
+
+#### 35.4 What it means for the roadmap
+
+- The decode tail is collection CPU.  A slow reply spends 80-93% of
+  its CPU inside an MPS collection whose start and end are now
+  timestamped, not inferred.  Channel work, string copying and the
+  splitter are all inside the remaining tenth.
+- The 16 ms frame is crossed because single collections here take
+  8.6-25.7 ms of CPU on one core.  No amount of decode tuning can
+  remove a pause that happens under the reply.
+- The shared arena is the cause: a worker reply's allocations join
+  the UI's condemned set, and an arena-wide synchronous collection
+  becomes the reply's CPU while the worker holds the global lock.
+  This closes §34.2's inference and §34.4's structural reading.
+- A per-VM arena is the next vertical slice, but its parameter is the
+  per-arena heap and commit limit, not the existence of a second
+  arena: one worker-arena collection must stay under the frame, or
+  the boundary must be a process.  Prototype and measure that
+  bound before touching the UI protocol.
+
+The branch is `feature/worker-vm-hunks`; this section's bench is
+`eglot_burst.el` (`EB_IGC`, `EB_PARSE=c`) and `igc.c`
+(`igc--gc-events`, `igc--clock`) on top of `6091d3447f1`.

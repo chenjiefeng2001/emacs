@@ -161,6 +161,12 @@ TICKS is newest first, as built by pushes."
 (defvar egf--chunk-counts nil)
 (defvar egf--scan-times nil)
 (defvar egf--cpu-times nil)
+(defvar egf--start-times nil
+  "Section 35: absolute CPU-clock time at which each worker parse began.")
+(defvar egf--end-times nil
+  "Section 35: absolute CPU-clock time at which each worker parse ended.")
+(defvar egf--gc-events nil
+  "Section 35: MPS collections reported for the current burst.")
 (defvar egf--chunked-fallback 0)
 (defvar egf--scratch nil)
 ;; Written in the worker VM and shipped back with each reply, because a
@@ -326,6 +332,12 @@ buffer at all."
         (if (eq item 'stop)
             (setq done t)
           (let* ((body (nth 0 item))
+                 ;; Section 35: CPU-clock stamps in the same domain as
+                 ;; the MPS message clock, so a reply's window can be
+                 ;; intersected with a collection window exactly.
+                 (c0 (and (getenv "EB_IGC")
+                          (fboundp 'igc--clock)
+                          (igc--clock)))
                  (t0 (float-time))
                  (rt0 (get-internal-run-time))
                  (message (condition-case nil
@@ -336,9 +348,11 @@ buffer at all."
                  ;; ran.  Wall time much larger than this with no MPS
                  ;; collection means the thread was not running.
                  (cpu (* 1000.0 (- (float-time (get-internal-run-time))
-                                   (float-time rt0)))))
+                                   (float-time rt0))))
+                 (c1 (and c0 (igc--clock))))
             (channel-send rep (list body ms message egf--last-chunks
-                                    egf--last-scan egf--last-fallback cpu))
+                                    egf--last-scan egf--last-fallback cpu
+                                    c0 c1))
             (thread-yield)))))))
 
 (defun egf--drain ()
@@ -352,6 +366,8 @@ buffer at all."
         (push (nth 3 item) egf--chunk-counts)
         (push (nth 4 item) egf--scan-times)
         (push (nth 6 item) egf--cpu-times)
+        (push (nth 7 item) egf--start-times)
+        (push (nth 8 item) egf--end-times)
         (cl-incf egf--chunked-fallback (nth 5 item))
         (push (float-time) egf--drain-times)
         ;; Do not call `jsonrpc-connection-receive' here: the bench
@@ -598,6 +614,9 @@ LOGGING selects the JSONRPC events log."
         egf--chunk-counts nil
         egf--scan-times nil
         egf--cpu-times nil
+        egf--start-times nil
+        egf--end-times nil
+        egf--gc-events nil
         egf--chunked-fallback 0
         egf--forwarded 0
         egf--forward-times nil
@@ -607,6 +626,10 @@ LOGGING selects the JSONRPC events log."
          (timer (run-at-time 0 0.005 #'egb--tick))
          (t0 (float-time))
          (deadline (+ t0 60))
+         (gc-fn (and (getenv "EB_IGC") (fboundp 'igc--gc-events)))
+         ;; Drain old messages first so the count starts from a known
+         ;; point and the queue holds only collections from this burst.
+         (gc0 (and gc-fn (car (igc--gc-events))))
          (igc0 (and (getenv "EB_IGC") (egb--igc "committed")))
          (mf0 (and (getenv "EB_IGC") (egb--minflt)))
          (drain 0.0))
@@ -625,6 +648,68 @@ LOGGING selects the JSONRPC events log."
             (accept-process-output nil 0.001))
           (setq drain (* 1000.0 (- (float-time) t0))))
       (cancel-timer timer))
+    (when gc-fn
+      (let* ((stats (igc--gc-events))
+             (total (car stats))
+             (events (cdr stats))
+             ;; Per-reply CPU windows, oldest first.  Both windows and
+             ;; collection spans are process CPU seconds, so overlap is
+             ;; the collection CPU a reply actually paid for.
+             (ws (cl-loop for w in (reverse egf--parse-times)
+                          for c0 in (reverse egf--start-times)
+                          for c1 in (reverse egf--end-times)
+                          when (and c0 c1) collect (list w c0 c1)))
+             (burst-lo (if ws (apply #'min (mapcar #'cadr ws)) 0.0))
+             (burst-hi (if ws (apply #'max (mapcar (lambda (r) (nth 2 r)) ws))
+                          0.0))
+             (win (cl-remove-if-not
+                   (lambda (e) (and (>= (nth 1 e) burst-lo)
+                                    (<= (nth 0 e) burst-hi)))
+                   events))
+             (cdurs (sort (mapcar (lambda (e)
+                                    (* 1000.0 (- (nth 1 e) (nth 0 e))))
+                                  win)
+                          #'<))
+             (cpu-total (cl-loop for e in win
+                                 sum (* 1000.0 (- (nth 1 e) (nth 0 e)))))
+             (slow 0) (ov 0) (so 0) (sn 0) (fo 0)
+             (fracs nil)
+             (maxw 0.0) (maxcpu 0.0) (overlap 0.0))
+        (setq egf--gc-events events)
+        (dolist (r ws)
+          (let* ((w (nth 0 r))
+                 (c0 (nth 1 r))
+                 (c1 (nth 2 r))
+                 (ocpu (cl-loop for e in events
+                                for lo = (max c0 (nth 0 e))
+                                for hi = (min c1 (nth 1 e))
+                                when (> hi lo)
+                                sum (* 1000.0 (- hi lo))))
+                 (sl (>= w 10.0)))
+            (when (> w maxw)
+              (setq maxw w maxcpu (* 1000.0 (- c1 c0))))
+            (when sl (cl-incf slow))
+            (when (> ocpu 0.0) (cl-incf ov))
+            (when (and sl (> ocpu 0.0))
+              (cl-incf so)
+              (setq overlap (max overlap ocpu)))
+            (when (and sl (= ocpu 0.0)) (cl-incf sn))
+            (when (and (not sl) (> ocpu 0.0)) (cl-incf fo))
+            ;; Share of a slow reply's own CPU that a collection owned.
+            (when (and sl (> ocpu 0.0) (> c1 c0))
+              (push (/ ocpu (* 1000.0 (- c1 c0))) fracs))))
+        (princ (format (concat "EGB|%s|gc|k=%d|total=%d..%d|"
+                               "events=%d|cpu=%.1f|dur=%.1f..%.1f|"
+                               "slow=%d|ov=%d|so=%d|sn=%d|fo=%d|"
+                               "slow-overlap=%.2f|slow-cpu=%.2f|"
+                               "nfrac=%d|frac=%.0f..%.0f%%\n")
+                       tag k gc0 total (length win) cpu-total
+                       (if cdurs (car cdurs) 0.0)
+                       (if cdurs (car (last cdurs)) 0.0)
+                       slow ov so sn fo overlap maxcpu
+                       (length fracs)
+                       (if fracs (* 100.0 (apply #'min fracs)) 0.0)
+                       (if fracs (* 100.0 (apply #'max fracs)) 0.0)))))
     (when igc0
       (princ (format "EGB|%s|igc|k=%d|committed=%s..%s|minflt=%s..%s\n"
                      tag k igc0 (egb--igc "committed") mf0 (egb--minflt))))
