@@ -673,22 +673,28 @@ struct buffer
      this buffer.  */
   Lisp_Object text_conversion_style_;
 
-  /* Worker-VM: a sorted table of the `syntax-table' and
-     `syntax-multiline' values carried by a buffer snapshot, or nil.
-     It is a vector [START TABLE MULTILINE ...]; segment I covers START
-     to the START of segment I+1 (the last one to the end of the
-     buffer).  When non-nil, the syntax parser reads this instead of
-     the interval tree's plists.  See `buffer-snapshot-apply-syntax-properties'
-     in lisp/emacs-lisp/syntax.el and WORKER_VM.md.  */
-  Lisp_Object syntax_props_;
-
   /* Cursor type to display in non-selected windows.
      t means to use hollow box cursor.
      See `cursor-type' for other values.  */
   Lisp_Object cursor_in_non_selected_windows_;
 
   /* No more Lisp_Object beyond cursor_in_non_selected_windows_.
-     Except undo_list, which is handled specially in Fgarbage_collect.  */
+     Except undo_list, which is handled specially in Fgarbage_collect,
+     and syntax_props, which is not a per-buffer variable and is marked
+     explicitly in mark_buffer.  */
+
+  /* Worker-VM: a sorted table of the `syntax-table' and
+     `syntax-multiline' values carried by a buffer snapshot, or nil.
+     It is a vector [START TABLE MULTILINE ...]; segment I covers START
+     to the START of segment I+1 (the last one to the end of the
+     buffer).  When non-nil, the syntax parser reads this instead of
+     the interval tree's plists.  See `buffer-snapshot-apply-syntax-properties'
+     in lisp/emacs-lisp/syntax.el and WORKER_VM.md.
+     This is deliberately outside the per-buffer variable block: it is
+     internal text-derived state, not a Lisp variable, so the loops in
+     reset_buffer_local_variables and clone_per_buffer_values must not
+     treat it as one.  */
+  Lisp_Object syntax_props_;
 
   /* This structure holds the coordinates of the buffer contents
      in ordinary buffers.  In indirect buffers, this is not used.  */

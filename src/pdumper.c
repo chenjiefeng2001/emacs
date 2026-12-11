@@ -3137,6 +3137,10 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
   else
     out->overlays = NULL;
 
+  /* Not covered by dump_pseudovector_lisp_fields: it is outside the
+     per-buffer variable block.  It is always nil in dumped buffers, but
+     dumping it keeps the field's relocation explicit.  */
+  dump_field_lv (ctx, out, buffer, &buffer->syntax_props_, WEIGHT_NORMAL);
   dump_field_lv (ctx, out, buffer, &buffer->undo_list_,
                  WEIGHT_STRONG);
   dump_off offset = finish_dump_pvec (ctx, &out->header);

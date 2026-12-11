@@ -2848,14 +2848,17 @@ MPS then takes a collection inside the timed region; the audit now
 calls `garbage-collect` before timing, but the allocation burst itself
 can still collect.  That is the known MPS pause tail, not extra rope
 work.  Its practical weight is now low: ordinary editing no longer
-rebuilds, so the tail is paid only when a fallback fires.
+rebuilds, so the tail is paid only when a fallback fires.  These rows
+were taken unpinned with other work on the host; section 24.6 repeats
+the same measurements on one pinned core and gets a much lower, more
+reproducible set.  Both are WSL2, so neither is a native-Linux claim.
 
 #### 24.4 Residual disposition
 
 | section 23 residual | disposition |
 | --- | --- |
 | O(n) rebuild tail once per `chars / 4096` edits | **fixed in frequency**: seam coalescing keeps the leaf count at or below the compact count, so the periodic rebuild is gone (0 rebuilds in 20 000 edits at 1-40 MB).  A fallback rebuild is still O(text) and remains an MPS-pause-attributable tail. |
-| Linear first diff after a rebuild | **accepted, now rare**: it costs ~0.8 us/KB and only follows a fallback rebuild.  Skipping it would need content-hashed or persistently identified leaves, whose per-edit cost would exceed the rare rebuild; the main remaining trigger (the multibyte toggle) is a wholesale replacement anyway. |
+| Linear first diff after a rebuild | **accepted, now rare**: it costs ~0.3-0.9 us/KB depending on host load (section 24.6) and only follows a fallback rebuild.  Skipping it would need content-hashed or persistently identified leaves, whose per-edit cost would exceed the rare rebuild; the main remaining trigger (the multibyte toggle) is a wholesale replacement anyway. |
 | Budget counts edits, not leaves | **fixed**: the fallback compares the real leaf count; the edit interval is only the sampling rate. |
 | Small-buffer floor can accumulate 1 024 leaves | **fixed**: the limit is `max (16, ...)`, and coalescing keeps a small buffer at one or two leaves. |
 | Text-property-only edits are invisible | **accepted and pinned**: the worker protocol is a character channel and the main VM owns intervals; an ERT records it and the `buffer-snapshot-valid-p` doc states it. |
@@ -2885,5 +2888,69 @@ rebuilds, so the tail is paid only when a fallback fires.
   0 failures, 0 rebuilds; final leaves 4 / 138 / 6 351 against limits
   16 / 478 / 19 522.
 
-Nothing is pushed.  The branch is `feature/worker-vm`; the work in this
-section is a local commit on top of `e5cc3ce006a`.
+#### 24.6 Checking build and the pinned WSL2 baseline (2026-12-11)
+
+The ThreadSanitizer gate was built in a separate tree with
+`--without-x --without-all --with-threads --disable-build-details
+--with-mps --enable-checking CFLAGS='-O1 -g -fsanitize=thread'
+LDFLAGS='-fsanitize=thread'`.  The first build aborted before any test
+ran: `init_buffer_once` called `reset_buffer_local_variables`, which
+walked the per-buffer block through `PER_BUFFER_IDX (608)` and hit
+`FIXNUMP` on a nil slot.  Offset 608 was `syntax_props_`, which the
+parser-side table work had placed between `text_conversion_style_` and
+`cursor_in_non_selected_windows_`.  That block is reserved for
+`DEFVAR_PER_BUFFER` slots.  A release build read the nil as index zero
+and carried on, so the bug was invisible in every earlier suite; it
+also let `clone_per_buffer_values` copy the table into indirect
+buffers as if it were a buffer-local variable.
+
+The fix moves `syntax_props_` after
+`cursor_in_non_selected_windows_`, marks it explicitly in `mark_buffer`
+(non-MPS), `fix_buffer` (MPS) and `dump_buffer`, and documents the
+invariant at the field.  The release build's observable behavior is
+unchanged except that the table is no longer cloned into indirect
+buffers, which is correct: those buffers read the base buffer's table
+anyway.
+
+After the fix, under TSan: 438 buffer tests (437 expected + 1 skipped,
+21.6 s), 53/53 thread tests (9.5 s), and `audit_coalesce` at 200 000
+chars / 5 000 edits (`fail=0`, `rebuilds=0`, 27 leaves against the 96
+limit).  No ThreadSanitizer report was produced.
+
+The baseline below pins the process with `taskset -c 4`; WSL2 exposes
+no cpufreq interface, so a fixed governor is not possible here.  Five
+separate processes per size measure the first snapshot; three measure
+the forced rebuild (enough edits to cross the leaf-count sampling
+interval) and the first diff that follows it:
+
+| chars | first snapshot, median (range) | forced rebuild with a live old snapshot | first diff after it |
+| --- | --- | --- | --- |
+| 1 M | 1.79 ms (1.72-2.38 ms) | 10.8 ms (10.3-13.2 ms) | 0.39-0.48 ms |
+| 10 M | 20.7 ms (19.8-22.9 ms) | 25.5 ms (22.9-28.3 ms) | 3.39-4.16 ms |
+| 40 M | 119.8 ms (113.3-122.4 ms) | 128.3 ms (96.6-152.1 ms) | 12.9-15.3 ms |
+
+The first snapshot is 3-4x below the unpinned 400-609 ms in section
+24.3; both are real WSL2 numbers, and the pinned pass is the one to
+use for decisions.  The forced rebuild stays 1.0-1.3x the clean build
+and the first diff costs ~0.33-0.40 us/KB, so the linear-after-rebuild
+statement in 24.4 holds; only its constant is host-dependent.
+
+Idle-latency, same host, 4 workers, 2 ms chunks, 50 ms timer period,
+two back-to-back runs:
+
+| mode | p50 | p95 | p99 | over 16 ms | samples |
+| --- | --- | --- | --- | --- | --- |
+| none | 0.21-0.21 ms | 0.39-6.38 ms | 1.11-8.11 ms | 0 | 160 |
+| coop | 9.9-13.2 ms | 42.8-46.3 ms | 53.6-55.8 ms | 56-73 | 159-160 |
+| hog | starved, no samples | - | - | - | 0 |
+
+The control p99 moved from 1.1 ms to 8.1 ms between two runs on an
+otherwise idle host, and cooperative workers miss the 16 ms gate on
+35-46% of timers.  This is the same host-floor and global-lock
+fairness residual recorded in section 11.6; the latency harness builds
+no snapshots, so it is not attributable to the rope.  No UI p99 claim
+is made, and none should be made before this runs on a native Linux
+host with a fixed governor.
+
+The branch is `feature/worker-vm`; sections 23-24 sit on top of
+`e5cc3ce006a`.

@@ -2785,6 +2785,7 @@ fix_buffer (mps_ss_t ss, struct buffer *b)
     IGC_FIX12_OBJ (ss, &b->own_text.markers);
     IGC_FIX12_OBJ (ss, &b->own_text.rope);
     IGC_FIX12_HEADER (ss, &b->overlays);
+    IGC_FIX12_OBJ (ss, &b->syntax_props_);
     IGC_FIX12_OBJ (ss, &b->undo_list_);
 
     IGC_FIX12_PVEC (ss, &b->base_buffer);
