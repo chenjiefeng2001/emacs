@@ -313,7 +313,10 @@ Deliberately left open (verified as limitations, not silently shipped):
   (readable stdin makes `wait_reading_process_output` skip fd callbacks),
   so it is absent rather than unverified.
 - Buffer-local (`SYMBOL_LOCALIZED`, `BUFFER_OBJFWDP`) and kboard bindings
-  are still process-shared and still use the thread-switch swap.
+  are still process-shared and still use the thread-switch swap.  An
+  isolated VM that switches buffers therefore corrupts the shared
+  cache (§32.1); workers must not switch buffers until stage 3 gives
+  each VM its own.
 - The obarray is shared; override lookup is O(n); overrides live as long
   as the VM; a `let` on a never-overridden plain symbol pins its
   pre-`let` value in that VM rather than restoring "shared view".
@@ -3954,3 +3957,182 @@ bench now treats an empty value as unset.
 The branch is `feature/worker-vm-hunks`; this section's bench is
 `bench/worker_vm/eglot_burst.el` and `parse_cost.el` on top of
 `751a1e9b625`.
+
+### 32. Three routes measured: the split belongs in C (2026-12-12)
+
+§31.3 left three routes: a parser that releases the lock between
+chunks, per-VM Lisp execution with an explicit budget, and
+out-of-process decoding with a cheaper handback.  This section prices
+the first two, re-states the third, and reports one defect found on the
+way: an isolated VM cannot switch buffers.
+
+#### 32.1 An isolated VM must not switch buffers
+
+`DEFVAR_LISP` forwards C variables through a per-VM slot in this branch
+(`Lisp_Fwd_VM_Obj`), but a buffer-local Lisp variable keeps one
+process-global `struct Lisp_Buffer_Local_Value`, and its `where`,
+`valcell` and `defcell` live in that struct.  `where` names the buffer
+whose local value is loaded into the *calling VM's* slot, so two VMs
+with different current buffers disagree about what the slot holds.
+
+`bench/worker_vm/blv_corrupt.el` shows the disagreement in four steps:
+buffer A gets a local `before-change-functions`; a worker enters a temp
+buffer and parks there; the main thread switches to buffer C; the main
+thread inserts into C.
+
+| arm | default seen in C | A's value | insert into C |
+| --- | --- | --- | --- |
+| control (worker does not park) | nil | (a-local) | ok |
+| parked | (a-local) | (a-local) | (void-function a-local) |
+
+In the parked arm the main thread's switch runs the load half of
+`swap_in_symval_forwarding` for A and the unload half for the temp
+buffer, and the unload writes the main VM's slot -- A's local value --
+into the *default* cell.  The damage lasts as long as the worker stays
+suspended in the temp buffer: a main-thread insert in that window runs
+another buffer's hooks.  In the first chunked burst arm this killed
+the batch process inside `c-before-change`, called from the insert into
+` *EGLOT (.../clangd) stderr*`, a fundamental-mode buffer with no local
+value of its own.
+
+Every arm below respects the real rule: a worker must not be suspended
+inside a buffer other than its own.  The plain arm's `with-temp-buffer`
+is safe because it never yields while the temp buffer is current; the
+chunked arm, which yields between chunks, runs in one pre-created
+scratch buffer that is also the worker's initial current buffer.
+Neither path uses `set-buffer` explicitly or a `let` on a buffer-local
+variable (`case-fold-search` included).  With that, `EB_BCDEBUG=1`
+prints `default=nil` after every burst in both the `buffer` and the
+`chunked` arms, while the source buffer keeps its c-mode hooks.  This
+is a stage-3 item: the fix is a per-VM BLV cache, not a rule about
+where workers may park.
+
+#### 32.2 Route 1: in Lisp the splitter costs 30x the parse
+
+`egf--parse-chunked` locates the top-level `result` array, walks it at
+element boundaries, groups elements into chunks of at most `EB_CHUNK`
+bytes (default 8192), parses each chunk as its own JSON array, and
+yields after each chunk.  Prefix and suffix are parsed with an empty
+array in place of the elements, so extraction is the only added cost.
+`bench/worker_vm/scan_cost.el` prices the halves with no other thread
+alive, 100 iterations:
+
+| body | elems | chunks | regexp | skip | whole | split |
+| --- | --- | --- | --- | --- | --- | --- |
+| 34,966 B | 162 | 5 | 8.9 | 10.5 | 0.29 | 0.31 |
+| 70,554 B | 326 | 9 | 18.6 | 20.5 | 0.59 | 0.55 |
+| 141,730 B | 654 | 18 | 34.2 | 40.1 | 1.27 | 1.24 |
+
+(ms, p50.)  The whole reply parses in 0.6 ms while finding the
+boundaries costs 19 ms.  Each boundary costs several Elisp-level
+regexp calls, five or six per element, and a `skip-chars-forward`
+walker that avoids the regexp is slower still, because loop overhead
+dominates at these spans.  Splitting does not change the parse total
+either: 0.55 against 0.59 ms, and both p99s (11.7 and 12.0 ms) are
+collector pauses, not parser time.
+
+The burst is the same one as §31 (k=64, one fresh process per arm,
+`taskset -c 4`, three alternating blocks; ranges over the blocks):
+
+| arm | log | gap p99 | >16 | gap max | filter p99 | drain |
+| --- | --- | --- | --- | --- | --- | --- |
+| buffer | off | 9.2-14.6 | 1-2 | 35.8-48.3 | 0.3-1.0 | 1511-1694 |
+| buffer | on | 6.1-20.9 | 3 | 32.5-50.1 | 0.4-7.5 | 1388-1708 |
+| chunked | off | 16.2-19.7 | 7-11 | 41.0-80.6 | 16.2-19.4 | 3409-4605 |
+| chunked | on | 17.4-30.1 | 10-21 | 32.0-109.2 | 1.9-16.2 | 3178-5618 |
+| chunked-p1 | off | 18.8-26.1 | 6-11 | 44.4-69.3 | 3.8-18.3 | 2997-4340 |
+| chunked-p1 | on | 16.4-24.8 | 7-13 | 39.9-50.8 | 3.2-11.3 | 3039-4068 |
+
+(ms; `>16` counts samples over 16 ms among ~300-1000 per cell.)  Every
+number gets worse.  Over-16 counts go from 1-3 to 6-21, the gap tail
+from 36-50 ms to 41-109 ms, and draining 64 replies takes two to three
+times as long.  Two effects explain it: nine parses, nine element
+strings and a `vconcat` allocate more than one parse, so the collector
+runs more often and longer; and the worker's wall time per message
+rises from 0.6-0.7 ms to 44-72 ms p50, which is lock reacquisition
+between chunks plus pauses.  The main thread sees those stretches from
+the other side: its process filter goes from 0.3-1 ms p99 to 16-19 ms
+p99, with a 43-90 ms maximum.  `EB_PAUSE=0.001` does not repair any of
+it.
+
+#### 32.3 Route 2: about 32 KB per lock acquisition
+
+The quantity to budget is the worker's uninterrupted stretch, not its
+total work.  Timed waits cannot measure a sub-frame gap here:
+`sleep-for`, `sit-for` and `accept-process-output` all take 10.2-10.3
+ms for a 1 ms request (`bench/worker_vm/sleepgran.el`), so any
+instrument built on them is quantized at 10 ms.  `bench/worker_vm/
+lock_hold.el` therefore has the UI block on a channel and has the
+worker stamp the time before and after each parse, which separates the
+handoff from the stretch with microsecond resolution.  One process per
+arm, `taskset -c 4`, three seconds of back-to-back parses (n =
+700-175,000 samples per cell):
+
+| body | stretch p50 | stretch p99 | gap p99 | gap max | >16 |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 0.004 | 0.017 | 0.047 | 23.4 | 12 |
+| 4 KB | 0.035 | 0.111 | 0.172 | 13.9 | 0 |
+| 8 KB | 0.067 | 0.222 | 0.296 | 14.4 | 0 |
+| 16 KB | 0.138 | 0.522 | 0.603 | 15.9 | 0 |
+| 32 KB | 0.294 | 1.894 | 1.945 | 17.8 | 2 |
+| 64 KB | 0.591 | 12.680 | 12.733 | 17.2 | 4 |
+| 128 KB | 1.205 | 17.868 | 17.937 | 21.4 | 30 |
+| 256 KB | 2.548 | 28.314 | 28.375 | 34.0 | 49 |
+
+(ms; default pause target.  The no-load maximum is one spontaneous
+pause in 174,219 samples, not a parse.)  The handoff is not the
+problem: wake-up p99 is 0.02-0.3 ms, and its maximum over a quarter of
+a million samples is 11.1 ms.  The stretch is the problem, and it
+tracks the collector, not the parser: at 64 KB the median is 0.6 ms
+while p99 is 12.7 ms, so one parse in a hundred allocates enough to
+pay a full pause.  With `LH_PAUSE=0.001` the cliff does not move:
+stretch p99 is 14.0 ms at 64 KB and 19.3 ms at 128 KB, gap p99 14.1
+and 19.4; over-16 counts are 15 and 34, against 4 and 30.  At 16-32 KB
+the shorter target is slightly worse (stretch p99 0.52->0.76 and
+1.89->3.44 ms).
+
+Read as a budget: one acquisition of 32 KB or less keeps the decode's
+share of the frame under 4 ms p99; 64 KB is the cliff; 128 KB is
+clearly over the line.  A 67 KB `documentSymbol` reply (§28) therefore
+needs at least two or three pieces, and the p99 budget per piece is
+about 32 KB.  §31.3's estimate of "67 KB under 11 ms" was one size
+class too high: 67 KB measures 12.7-14.1 ms p99.  The gate instrument
+cannot confirm this on this build -- with a 10 ms timer period a
+no-load run already reports lateness p99 15.1 ms and 2/399 samples
+over 16 ms -- so only the microsecond instrument is usable at this
+scale, and a native host should re-run the section 8 gate.
+
+#### 32.4 Route 3: a cheaper handback does not move the tail
+
+§31.3's third route was out-of-process decode plus a cheaper return
+form.  The cheap half was already measured: `decode_paths.el` parses
+the same 69 KB body from a buffer (`json-parse-buffer`), from a string
+(`json-parse-string`), and through `read` on pre-formatted Lisp text.
+The string path saves a tenth of a millisecond at the median (0.92
+against 1.04 ms) and the tails are identical, 34-60 ms for all three.
+A `:binary` handback would remove the same tenth, not the tail: the
+tail is the price of materializing the object graph, which every form
+pays.  Route 3 can move the work off the UI thread, as §31 did, but it
+cannot make the hand-back cheap.
+
+#### 32.5 Verdict
+
+- The chunker belongs in `json.c`.  An Elisp splitter costs 30x the
+  parse and its extra allocations make the collector worse.  A C
+  per-element parser that releases the lock every ~32 KB avoids both,
+  at the same reply sizes.
+- Even a C splitter only bounds the decode share, about 2-4 ms p99 at
+  32 KB.  The 12-28 ms tail at 64 KB and above is a collector pause,
+  and a 1 ms pause target does not remove it.  Route 1 is necessary
+  but not sufficient for the 16 ms gate on large replies; the pause
+  tail needs its own fix.
+- The isolated VM needs per-VM buffer-local value caches before worker
+  code may switch buffers; until then the scratch-buffer rule of
+  §32.1 has to be part of the worker contract.
+- Route 2's budget is now measured rather than estimated: an
+  acquisition must stay at or below about 32 KB, and a 67 KB reply has
+  to be split regardless of where the decode runs.
+
+The branch is `feature/worker-vm-hunks`; this section's benches are
+`eglot_burst.el`, `scan_cost.el`, `lock_hold.el`, `sleepgran.el`,
+`blv_corrupt.el` and `decode_paths.el` on top of `4965f222c1a`.

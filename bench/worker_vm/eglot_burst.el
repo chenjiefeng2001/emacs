@@ -140,6 +140,142 @@ TICKS is newest first, as built by pushes."
 (defvar egf--forward-times nil)
 (defvar egf--drain-times nil)
 
+;; Section 32: chunked decode.  A top-level result array is split at
+;; element boundaries and each chunk is parsed on its own, with a yield
+;; between chunks, so one collection cannot hold the lock for a whole
+;; 67 KB reply.  The scanner yields every EB_SCAN_YIELD structural
+;; tokens for the same reason.
+;;
+;; An isolated VM must not switch buffers: the buffer-local value cache
+;; (`where'/`valcell'/`defcell') is process-global while the forwarding
+;; slot is per-VM, so a worker parked in a temp buffer makes the next
+;; main-thread buffer switch write the main buffer's hook list into the
+;; default cell (bench/worker_vm/blv_corrupt.el).  The parse therefore
+;; runs in one pre-created scratch buffer, which is also the worker's
+;; initial current buffer, and neither the buffer nor the scanner
+;; touches a buffer-local forwarded variable (`case-fold-search'
+;; included).
+(defvar egf--chunk-size (string-to-number (or (getenv "EB_CHUNK") "8192")))
+(defvar egf--scan-yield (string-to-number (or (getenv "EB_SCAN_YIELD") "256")))
+(defvar egf--chunk-counts nil)
+(defvar egf--scan-times nil)
+(defvar egf--chunked-fallback 0)
+(defvar egf--scratch nil)
+;; Written in the worker VM and shipped back with each reply, because a
+;; worker `setq' of a plain global is invisible to the main VM.
+(defvar egf--last-chunks 0)
+(defvar egf--last-scan 0.0)
+(defvar egf--last-fallback 0)
+
+(defun egf--result-array ()
+  "Locate the top-level result array in the current unibyte buffer.
+Return (OPEN CLOSE COMMAS), where OPEN is the position of `[', CLOSE
+is the position just past the matching `]', and COMMAS is the list of
+element-separator positions.  Return nil when the body is not shaped
+like a reply with an array result.  Yields while scanning."
+  (goto-char (point-min))
+  ;; `search-forward' honours `case-fold-search', and the worker must
+  ;; not let-bind it (that would swap the shared buffer-local cache), so
+  ;; verify the matched text case-sensitively instead.
+  (let ((found nil))
+    (while (and (not found) (search-forward "\"result\":" nil t))
+      (when (equal (buffer-substring-no-properties
+                    (match-beginning 0) (match-end 0))
+                   "\"result\":")
+        (setq found t)))
+    (when (and found
+               (progn (skip-chars-forward " \t\r\n") (eq (char-after) ?\[)))
+      (let ((open (point)) (depth 0) (commas nil) (n 0) (close nil))
+        (while (and (not close)
+                    (re-search-forward
+                     "\"\\(?:[^\"\\\\]\\|\\\\.\\)*\"\\|[][{},]" nil t))
+          (let ((c (char-after (match-beginning 0))))
+            (cond ((= c ?\") nil)
+                  ((or (= c ?\[) (= c ?{)) (cl-incf depth))
+                  ((or (= c ?\]) (= c ?}))
+                   (cl-decf depth)
+                   (when (and (= c ?\]) (zerop depth)) (setq close (point))))
+                  ((= depth 1) (push (1- (point)) commas))))
+          (cl-incf n)
+          (when (zerop (mod n egf--scan-yield))
+            (thread-yield)))
+        (when close
+          (list open close (nreverse commas)))))))
+
+(defun egf--parse-chunked (body)
+  "Parse BODY, splitting a large top-level result array into chunks.
+Falls back to a whole-body parse when the shape does not match."
+  (let ((buf (if (and egf--scratch (buffer-live-p egf--scratch))
+                 egf--scratch
+               (generate-new-buffer " *egf-parse*"))))
+    (with-current-buffer buf
+      (unless (eq buf egf--scratch)
+        (set-buffer-multibyte nil))
+      (erase-buffer)
+      (insert body)
+      (setq egf--last-chunks 0 egf--last-scan 0.0 egf--last-fallback 0)
+      (let* ((t0 (float-time))
+             (loc (egf--result-array))
+             (scan (* 1000.0 (- (float-time) t0))))
+        (setq egf--last-scan scan)
+        (if (not loc)
+            (progn
+              (setq egf--last-fallback 1)
+              (json-parse-string body :object-type 'plist
+                                 :null-object nil :false-object :json-false))
+          (let* ((open (nth 0 loc))
+                 (close (nth 1 loc))
+                 (commas (nth 2 loc))
+                 (starts (cons (1+ open) (mapcar #'1+ commas)))
+                 (ends (append commas (list (1- close))))
+                 (chunks nil)
+                 (cur nil))
+            ;; Group adjacent elements while a chunk stays under the
+            ;; size limit, so a chunk is a complete JSON array.
+            (cl-loop for s in starts for e in ends do
+                     (if (and cur (<= (- e (car cur)) egf--chunk-size))
+                         (setcdr cur e)
+                       (when cur (push cur chunks))
+                       (setq cur (cons s e))))
+            (when cur (push cur chunks))
+            (setq chunks (nreverse chunks))
+            (setq egf--last-chunks (length chunks))
+            (let ((acc nil))
+              (dolist (ch chunks)
+                (let ((text (concat "["
+                                    (buffer-substring-no-properties
+                                     (car ch) (cdr ch))
+                                    "]")))
+                  (setq acc (nconc acc (append
+                                        (json-parse-string
+                                         text :object-type 'plist
+                                         :null-object nil
+                                         :false-object :json-false)
+                                        nil))))
+                (thread-yield))
+              (let* ((head (buffer-substring-no-properties
+                            (point-min) (1+ open)))
+                     (tail (buffer-substring-no-properties close (point-max)))
+                     (msg (json-parse-string
+                           (concat head "]" tail)
+                           :object-type 'plist
+                           :null-object nil :false-object :json-false)))
+                (plist-put msg :result (vconcat acc))))))))))
+
+(defun egf--worker-parse (body)
+  (let ((mode (or (getenv "EB_PARSE") "buffer")))
+    (cond ((equal mode "chunked") (egf--parse-chunked body))
+          ((equal mode "string")
+           (json-parse-string body :object-type 'plist
+                              :null-object nil :false-object :json-false))
+          (t
+           (with-temp-buffer
+             (set-buffer-multibyte nil)
+             (insert body)
+             (goto-char (point-min))
+             (json-parse-buffer :object-type 'plist
+                                :null-object nil :false-object :json-false))))))
+
 (defun egf--worker-loop (req rep)
   (let (done)
     (while (not done)
@@ -148,18 +284,12 @@ TICKS is newest first, as built by pushes."
             (setq done t)
           (let* ((body (nth 0 item))
                  (t0 (float-time))
-                 (message
-                  (condition-case nil
-                      (with-temp-buffer
-                        (set-buffer-multibyte nil)
-                        (insert body)
-                        (goto-char (point-min))
-                        (json-parse-buffer :object-type 'plist
-                                           :null-object nil
-                                           :false-object :json-false))
-                    (error nil)))
+                 (message (condition-case nil
+                              (egf--worker-parse body)
+                            (error nil)))
                  (ms (* 1000.0 (- (float-time) t0))))
-            (channel-send rep (list body ms message))
+            (channel-send rep (list body ms message egf--last-chunks
+                                    egf--last-scan egf--last-fallback))
             (thread-yield)))))))
 
 (defun egf--drain ()
@@ -170,6 +300,9 @@ TICKS is newest first, as built by pushes."
              (ms (nth 1 item))
              (message (nth 2 item)))
         (push ms egf--parse-times)
+        (push (nth 3 item) egf--chunk-counts)
+        (push (nth 4 item) egf--scan-times)
+        (cl-incf egf--chunked-fallback (nth 5 item))
         (push (float-time) egf--drain-times)
         ;; Do not call `jsonrpc-connection-receive' here: the bench
         ;; only needs to know when a reply was decoded, and a sync
@@ -243,10 +376,24 @@ TICKS is newest first, as built by pushes."
 (defun egf--start ()
   (setq egf--req (make-channel)
         egf--rep (make-channel)
-        egf--worker (make-thread
-                     (lambda () (egf--worker-loop egf--req egf--rep))
-                     "egf-worker" nil t)
-        egf--timer (run-at-time 0 0.005 #'egf--drain))
+        ;; The chunked decoder runs here.  A fresh buffer has an empty
+        ;; `local_var_alist', so the `set_buffer_internal_2' that runs
+        ;; at every thread switch finds no forwarded local to
+        ;; re-reference and cannot move the shared buffer-local cache.
+        egf--scratch (generate-new-buffer " *egf-parse*")
+        egf--worker nil)
+  (with-current-buffer egf--scratch
+    (set-buffer-multibyte nil))
+  (let ((buf (current-buffer)))
+    (unwind-protect
+        (progn
+          (set-buffer egf--scratch)
+          (setq egf--worker
+                (make-thread
+                 (lambda () (egf--worker-loop egf--req egf--rep))
+                 "egf-worker" nil t)))
+      (set-buffer buf)))
+  (setq egf--timer (run-at-time 0 0.005 #'egf--drain))
   (advice-add 'jsonrpc--process-filter :override #'egf--process-filter))
 
 (defun egf--stop ()
@@ -258,14 +405,22 @@ TICKS is newest first, as built by pushes."
 
 (defun egf--report (tag)
   (let* ((times (sort (copy-sequence egf--parse-times) #'<))
+         (chunks (sort (copy-sequence egf--chunk-counts) #'<))
+         (scans (sort (copy-sequence egf--scan-times) #'<))
          (n (length times)))
     (when (> n 0)
-      (princ (format "EGW|%s|worker-parse|n=%d|p50=%.2f|p99=%.2f|max=%.2f|forwarded=%d\n"
-                     tag n
+      (princ (format (concat "EGW|%s|worker-parse|mode=%s|n=%d|p50=%.2f|"
+                             "p99=%.2f|max=%.2f|forwarded=%d|"
+                             "chunks-max=%d|scan-p99=%.2f|fallback=%d\n")
+                     tag (or (getenv "EB_PARSE") "buffer")
+                     n
                      (egb--percentile times 0.5)
                      (egb--percentile times 0.99)
                      (car (last times))
-                     egf--forwarded)))
+                     egf--forwarded
+                     (if chunks (car (last chunks)) 0)
+                     (if scans (egb--percentile scans 0.99) 0.0)
+                     egf--chunked-fallback)))
     (let* ((fwd (nreverse (copy-sequence egf--forward-times)))
            (drn (nreverse (copy-sequence egf--drain-times))))
       (when fwd
@@ -322,6 +477,26 @@ TICKS is newest first, as built by pushes."
             (* 1000.0 (if gsorted (car (last gsorted)) 0.0))
             over5 over16 egb--done drain))))
 
+;; Section 32: a worker VM that switches buffers rewrites the shared
+;; buffer-local value cache (bench/worker_vm/blv_corrupt.el).  The
+;; symptom in this bench was a fundamental-mode stderr buffer dying in
+;; `c-before-change', because the *default* value of
+;; `before-change-functions' had been replaced by a c-mode local value.
+;; EB_BCDEBUG prints the default and the current buffer's value after
+;; every burst so a run can show it stayed nil.
+(defun egb--dump-hooks (tag)
+  (let ((clean (lambda (l)
+                 (mapcar (lambda (f) (cond ((symbolp f) f)
+                                           ((consp f) (car f))
+                                           (t (type-of f))))
+                         l))))
+    (princ (format "BH|%s|cur=%s|loc=%S|val=%S|default=%S\n"
+                   tag (buffer-name)
+                   (local-variable-p 'before-change-functions)
+                   (funcall clean (symbol-value 'before-change-functions))
+                   (funcall clean (default-value
+                                   'before-change-functions))))))
+
 (defun egb--burst (server k logging tag)
   "Send K documentSymbol requests at once and drain, reporting as TAG.
 LOGGING selects the JSONRPC events log."
@@ -332,6 +507,9 @@ LOGGING selects the JSONRPC events log."
         egb--ticks nil
         egb--done 0
         egf--parse-times nil
+        egf--chunk-counts nil
+        egf--scan-times nil
+        egf--chunked-fallback 0
         egf--forwarded 0
         egf--forward-times nil
         egf--drain-times nil)
@@ -358,7 +536,9 @@ LOGGING selects the JSONRPC events log."
       (cancel-timer timer))
     (egb--report tag k logging drain)
     (when egf--req
-      (egf--report tag))))
+      (egf--report tag))
+    (when (getenv "EB_BCDEBUG")
+      (egb--dump-hooks tag))))
 
 (let* ((dir (file-name-as-directory (make-temp-file "eglot-burst-" t)))
        (file (expand-file-name "main.c" dir))
