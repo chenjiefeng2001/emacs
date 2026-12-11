@@ -4233,31 +4233,32 @@ yields in, the C arm measures gap p99 14.7-31.0, over16 1-4, drain
 909-1049.  The two are indistinguishable.  Handoff is not the cost.
 
 The worker's p99 is the tell: 0.5 ms median, 27-33 ms p99 in most
-cells.  An 8 KB parse cannot take 27 ms.  That sample is a collector
-pause entered while the chunk is being allocated, and it is charged
-to the lock window that happens to be open.  Chunking cannot shorten
-it, because the pause length is a property of the heap; and it cannot
-make it rarer, because the chunks allocate about as much as one whole
-parse (9 substrings, 9 parser workspaces, 9 result vectors, then
-`vconcat`).
-The buffer arm pays the same pause: its worker p99 is also 25-29 ms
-in the log cells, and §31 attributed the 36-50 ms stream gaps to the
-MPS pause target.
+cells.  An 8 KB parse cannot take 27 ms.  §34 splits such a sample
+into CPU work and, on this one-core host, scheduling slack, and
+charges it to the lock window that happens to be open.  Chunking cannot shorten
+it, because the chunks allocate about as much as one whole parse (9
+substrings, 9 parser workspaces, 9 result vectors, then `vconcat`),
+and cannot make it rarer.  The buffer arm pays the same cost: its
+worker p99 is also 25-29 ms in the log cells; §31 attributed the 36-50
+ms stream gaps to the MPS pause target, and §34 revises that to
+allocation work plus scheduling.
 
 #### 33.5 What this changes
 
 - The splitter is now in C, is checked, and costs 0.06-0.27 ms with
   identical boundaries.  Keep it: it removes the only part of route 1
   that was outright counterproductive.
-- Chunking the decode does not move the UI tail while the heap pauses
-  for 20-30 ms.  The buffer arm already fails 16 ms on 0-3 of ~190
-  samples in these bursts; the C arms fail it on 2-3.  The difference
-  between arms is smaller than the difference between a log and a
-  no-log block.
+- Chunking the decode does not move the UI tail: a reply still costs
+  24-51 ms of CPU and, on one core, another 13-24 ms of scheduling
+  (§34).  The buffer arm already fails 16 ms on 0-3 of ~190 samples in
+  these bursts; the C arms fail it on 2-3.  The difference between
+  arms is smaller than the difference between a log and a no-log
+  block.
 - The next slice is therefore the one the roadmap puts first: move
   the rope (and the decode's transient objects) out of the MPS heap.
   When a parse cannot trigger a moving collection, the lock-hold
-  budget of §32.3 (p99 1.9 ms at 32 KB) is the only term left.
+  budget of §32.3 (p99 1.9 ms at 32 KB) is the only term left.  §34
+  tests this and finds the decode objects, not the rope, dominate.
 - A single element wider than the budget still cannot be split by
   this helper; a 67 KB hover string is one element.  The parser itself
   has to yield inside a value for that case, which is a different
@@ -4266,3 +4267,115 @@ MPS pause target.
 The branch is `feature/worker-vm-hunks`; this section's benches are
 `json_split_test.el`, `scan_cost.el` and `eglot_burst.el` on top of
 `a5f89a5650c`.
+
+### 34. The decode tail is allocation work, not the pause target (2026-12-12)
+
+§33.4 read the residual 24-31 ms gap as a collector pause, but §30
+had already shown the pause-time knob does not move the burst, and
+§30.1 left open whether a synchronous collection ignores the target.
+§30.2 asked for `igc-info`'s `committed` and minor-fault counts.  This
+section answers that on the C 8 KB arm, and splits the tail into CPU
+work and scheduler slack.
+
+#### 34.1 The pause-time knob does not move the burst
+
+`igc--set-pause-time` moves a no-wait loop from an 18-22 ms tail to
+10-12 ms (§30), so the knob works in this build.  On the §33 burst it
+does not: three alternating blocks, k=64, C 8 KB arm.
+
+| arm | worker p99 | gap p99 | >16 |
+| --- | --- | --- | --- |
+| default | 27.5-41.9 | 14.6-30.8 | 2-4 |
+| 1 ms | 33.2-47.7 | 15.9-31.6 | 1-3 |
+| buffer, 1 ms | 0.7-32.5 | 7.1-27.0 | 1-4 |
+
+(ms.)  The knob leaves the worker's p99 where it was, and the 1 ms arm
+is if anything slower.  The buffer arm's 0.7 ms lower bound is one
+block with no tail at all.  This confirms §30's burst result on the C
+arm and rules out the incremental pause target as the term.  What
+remains is either a synchronous collection (§30.1) or time not spent
+parsing; 34.2 measures the split.
+
+#### 34.2 The worker does real work, then waits
+
+`EB_IGC=1` prints `igc-info`'s `committed` and the process minor-fault
+count around each burst.  The worker also stamps
+`get-internal-run-time` around each parse.  That clock is process CPU,
+which includes a running main thread; here the main thread sleeps in
+`accept-process-output`, so the delta is almost all worker.  Each row
+below is the slowest reply of one 64-reply burst: `cpu` is that same
+reply's process-CPU time and `slack` is wall minus CPU.
+
+Three rounds in one process, log and no-log bursts, C 8 KB arm, one
+core (`taskset -c 4`):
+
+| burst | wall | cpu | slack | committed | minflt |
+| --- | --- | --- | --- | --- | --- |
+| r0 no-log | 49.0 | 29.2 | 19.8 | 10.09 | 4712 |
+| r0 log | 43.2 | 30.6 | 12.7 | 1.25 | 1027 |
+| r1 no-log | 38.1 | 23.6 | 14.5 | 1.80 | 2211 |
+| r1 log | 47.4 | 28.2 | 19.2 | 1.46 | 1369 |
+| r2 no-log | 51.5 | 32.6 | 19.0 | 1.42 | 2520 |
+| r2 log | 74.9 | 51.3 | 23.7 | 1.40 | 3291 |
+
+(ms; committed in MB, minflt in faults, both added during the burst.)
+The median parse is 0.8-1.0 ms in this session, but the slowest reply
+of every burst costs 38-75 ms of wall, of which 24-51 ms is CPU.  The
+cost does not warm away: after the first burst, each 64-reply burst
+still commits 1.2-1.8 MB and takes 1.0-3.3 k minor faults (first touch
+and the collector's barrier faults both count).  At roughly 1 us per
+fault those explain 1-3 ms of the CPU, so most of it is not fault
+entry; it is allocator and collector work that follows from the
+reply's objects.  Direct observation failed: setting
+`garbage_collection_messages` printed no `GC start`/`GC end` line in
+this build even though `igc.c` enables those message types, so the
+label is an inference from CPU, faults and the pause-time null
+result, not from a collection timestamp.
+
+#### 34.3 A second CPU removes the slack, not the work
+
+Same arm on two cores (`taskset -c 4,5`), three rounds:
+
+| burst | wall | cpu | slack |
+| --- | --- | --- | --- |
+| r0 no-log | 8.1 | 6.8 | 1.3 |
+| r0 log | 36.7 | 36.7 | 0.0 |
+| r1 no-log | 25.0 | 21.2 | 3.8 |
+| r1 log | 21.2 | 21.3 | 0.0 |
+| r2 no-log | 17.9 | 18.0 | 0.0 |
+| r2 log | 23.9 | 23.9 | 0.1 |
+
+(ms.)  The slack collapses to 0-3.8 ms, so nearly all of the two-core
+tail is CPU.  On one core the same reply is 60-71% CPU and 29-40% not
+running; the not-running part is one-core scheduling on this host, not
+a collector.  The CPU part stays at 18-37 ms warm, above the frame on
+its own, so a second CPU removes the amplifier, not the cost.
+
+#### 34.4 What it means for the roadmap
+
+- The §33.4 tail resolves into synchronous allocator/collector work
+  plus, on one core, scheduling.  The pause-time target governs
+  neither, and the schedule part is a host property.
+- The cost is per burst, not per reply: the first 64-reply burst
+  commits 10.1 MB; warm bursts still add 1.2-1.8 MB, and whichever
+  reply crosses the point pays 24-51 ms of CPU while holding the
+  global lock.
+- Moving the rope to ARC cannot remove this tail.  The worker parses
+  a string and never builds a rope (the snapshot rope is made from
+  4 KB leaves when a snapshot is taken, not on the decode path), and
+  the bytes are the reply's Lisp objects, which must be Lisp objects
+  either way.  ARC remains worth doing for deterministic snapshot
+  lifetime; decode is not its justification.
+- The structural fix is a heap boundary, not an allocator tweak: the
+  collector is arena-wide, so work that a reply triggers is the UI's
+  pause as long as the worker shares the arena and holds the global
+  lock through it.  A per-VM arena (the sandbox direction in the
+  roadmap) would make it the worker's pause instead.
+- Absolute levels drift between sessions (median parse 0.5-1.2 ms on
+  this host), so only within-table comparisons are meaningful.
+  Native Linux is still needed: WSL2 shapes both the scheduling slack
+  and the fault cost.
+
+The branch is `feature/worker-vm-hunks`; this section's bench is
+`eglot_burst.el` (`EB_IGC`, `EB_PAUSE`, `EB_YIELD`) on top of
+`1ad9397085a`.

@@ -160,6 +160,7 @@ TICKS is newest first, as built by pushes."
 (defvar egf--chunk-yield (not (equal (getenv "EB_YIELD") "0")))
 (defvar egf--chunk-counts nil)
 (defvar egf--scan-times nil)
+(defvar egf--cpu-times nil)
 (defvar egf--chunked-fallback 0)
 (defvar egf--scratch nil)
 ;; Written in the worker VM and shipped back with each reply, because a
@@ -326,12 +327,18 @@ buffer at all."
             (setq done t)
           (let* ((body (nth 0 item))
                  (t0 (float-time))
+                 (rt0 (get-internal-run-time))
                  (message (condition-case nil
                               (egf--worker-parse body)
                             (error nil)))
-                 (ms (* 1000.0 (- (float-time) t0))))
+                 (ms (* 1000.0 (- (float-time) t0)))
+                 ;; Section 34: process CPU time spent while the parse
+                 ;; ran.  Wall time much larger than this with no MPS
+                 ;; collection means the thread was not running.
+                 (cpu (* 1000.0 (- (float-time (get-internal-run-time))
+                                   (float-time rt0)))))
             (channel-send rep (list body ms message egf--last-chunks
-                                    egf--last-scan egf--last-fallback))
+                                    egf--last-scan egf--last-fallback cpu))
             (thread-yield)))))))
 
 (defun egf--drain ()
@@ -344,6 +351,7 @@ buffer at all."
         (push ms egf--parse-times)
         (push (nth 3 item) egf--chunk-counts)
         (push (nth 4 item) egf--scan-times)
+        (push (nth 6 item) egf--cpu-times)
         (cl-incf egf--chunked-fallback (nth 5 item))
         (push (float-time) egf--drain-times)
         ;; Do not call `jsonrpc-connection-receive' here: the bench
@@ -446,14 +454,29 @@ buffer at all."
     (thread-join egf--worker)))
 
 (defun egf--report (tag)
-  (let* ((times (sort (copy-sequence egf--parse-times) #'<))
+  (let* ((raw (copy-sequence egf--parse-times))
+         (rawcpu (copy-sequence egf--cpu-times))
+         (times (sort (copy-sequence raw) #'<))
          (chunks (sort (copy-sequence egf--chunk-counts) #'<))
          (scans (sort (copy-sequence egf--scan-times) #'<))
+         (slack (sort (cl-loop for w in raw for c in rawcpu
+                               collect (- w c))
+                      #'<))
+         (cpus (sort (copy-sequence rawcpu) #'<))
+         (maxw (cl-loop for w in raw maximize w))
+         ;; The CPU time of the reply with the largest wall time.  p99
+         ;; wall and p99 CPU are quantiles of different replies, so the
+         ;; pair below is the one that actually decomposes the tail.
+         (cpumax (cl-loop for w in raw for c in rawcpu
+                          when (= w maxw) return c))
          (n (length times)))
     (when (> n 0)
       (princ (format (concat "EGW|%s|worker-parse|mode=%s|n=%d|p50=%.2f|"
                              "p99=%.2f|max=%.2f|forwarded=%d|"
-                             "chunks-max=%d|scan-p99=%.2f|fallback=%d\n")
+                             "chunks-max=%d|scan-p99=%.2f|fallback=%d|"
+                             "cpu-p99=%.2f|cpu-max=%.2f|"
+                             "slack-p99=%.2f|slack-max=%.2f|"
+                             "cpu-at-max=%.2f|slack-at-max=%.2f\n")
                      tag (or (getenv "EB_PARSE") "buffer")
                      n
                      (egb--percentile times 0.5)
@@ -462,7 +485,13 @@ buffer at all."
                      egf--forwarded
                      (if chunks (car (last chunks)) 0)
                      (if scans (egb--percentile scans 0.99) 0.0)
-                     egf--chunked-fallback)))
+                     egf--chunked-fallback
+                     (if cpus (egb--percentile cpus 0.99) 0.0)
+                     (if cpus (car (last cpus)) 0.0)
+                     (if slack (egb--percentile slack 0.99) 0.0)
+                     (if slack (car (last slack)) 0.0)
+                     (or cpumax 0.0)
+                     (- maxw (or cpumax 0.0)))))
     (let* ((fwd (nreverse (copy-sequence egf--forward-times)))
            (drn (nreverse (copy-sequence egf--drain-times))))
       (when fwd
@@ -519,6 +548,23 @@ buffer at all."
             (* 1000.0 (if gsorted (car (last gsorted)) 0.0))
             over5 over16 egb--done drain))))
 
+;; Section 34: does the worker's mid-parse tail come with arena commit
+;; (page faults) or not?  EB_IGC prints committed memory and the
+;; process minor-fault count around each burst.
+(defun egb--igc (name)
+  (let ((entry (assoc name (igc-info))))
+    (and entry (nth 2 entry))))
+
+(defun egb--minflt ()
+  (ignore-errors
+    (with-temp-buffer
+      (insert-file-contents "/proc/self/stat")
+      (let* ((line (buffer-substring-no-properties
+                    (point-min) (line-end-position)))
+             (tail (and (string-match "\\`[^(]*([^)]*) " line)
+                        (substring line (match-end 0)))))
+        (and tail (string-to-number (nth 7 (split-string tail " "))))))))
+
 ;; Section 32: a worker VM that switches buffers rewrites the shared
 ;; buffer-local value cache (bench/worker_vm/blv_corrupt.el).  The
 ;; symptom in this bench was a fundamental-mode stderr buffer dying in
@@ -551,6 +597,7 @@ LOGGING selects the JSONRPC events log."
         egf--parse-times nil
         egf--chunk-counts nil
         egf--scan-times nil
+        egf--cpu-times nil
         egf--chunked-fallback 0
         egf--forwarded 0
         egf--forward-times nil
@@ -560,6 +607,8 @@ LOGGING selects the JSONRPC events log."
          (timer (run-at-time 0 0.005 #'egb--tick))
          (t0 (float-time))
          (deadline (+ t0 60))
+         (igc0 (and (getenv "EB_IGC") (egb--igc "committed")))
+         (mf0 (and (getenv "EB_IGC") (egb--minflt)))
          (drain 0.0))
     (unwind-protect
         (progn
@@ -576,6 +625,9 @@ LOGGING selects the JSONRPC events log."
             (accept-process-output nil 0.001))
           (setq drain (* 1000.0 (- (float-time) t0))))
       (cancel-timer timer))
+    (when igc0
+      (princ (format "EGB|%s|igc|k=%d|committed=%s..%s|minflt=%s..%s\n"
+                     tag k igc0 (egb--igc "committed") mf0 (egb--minflt))))
     (egb--report tag k logging drain)
     (when egf--req
       (egf--report tag))
