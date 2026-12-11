@@ -1102,6 +1102,21 @@ count_pins (struct igc *gc)
 
 static struct igc *global_igc;
 
+/* Section 37 (bench): how much work a collection does on the heap.
+
+   Counting bytes, live data or the size of the arena did not explain
+   the collection durations in section 36.  The remaining candidate is
+   the number of references the collector has to trace: a count of
+   objects visited and of Lisp_Object references fixed.  Both are
+   monotonic totals, so a caller brackets an interval with
+   `igc--scan-counts' and divides by the number of collections in it.
+
+   This is observability only.  */
+
+static uint64_t igc_scan_objs;
+static uint64_t igc_scan_refs;
+static uint64_t igc_scan_bytes;
+
 /* Put GC->arena in parked state, which means objects do not move
    and their references do not change, and also no garbage collection
    is possible.  */
@@ -1398,6 +1413,7 @@ fix_wrapped_bytes (mps_ss_t ss, mps_addr_t *p)
   do                                                   \
     {                                                  \
       mps_res_t res;                                   \
+      igc_scan_refs++;                                 \
       MPS_FIX_CALL (ss, res = fix_lisp_obj (ss, (p))); \
       if (res != MPS_RES_OK)                           \
 	return res;                                    \
@@ -2569,6 +2585,7 @@ collect_stats (struct igc_stats *st, union igc_header *header)
 static mps_res_t
 dflt_scan_obj (mps_ss_t ss, mps_addr_t start)
 {
+  igc_scan_objs++;
   MPS_SCAN_BEGIN (ss)
   {
     mps_addr_t addr = start;
@@ -2579,6 +2596,8 @@ dflt_scan_obj (mps_ss_t ss, mps_addr_t start)
 	struct igc_exthdr *exthdr = header_exthdr (header);
 	IGC_FIX12_OBJ (ss, &exthdr->extra_dependency);
       }
+
+    igc_scan_bytes += obj_size (header);
 
     switch (igc_header_type (header))
       {
@@ -5136,6 +5155,23 @@ directly.  For internal use only. */)
   return make_float ((double) mps_clock () / mps_clocks_per_sec ());
 }
 
+DEFUN ("igc--scan-counts", Figc__scan_counts, Sigc__scan_counts, 0, 0, 0,
+       doc: /* Return how much heap the collector has scanned so far.
+
+The value is a list (REFERENCES OBJECTS BYTES): the number of
+Lisp_Object references fixed, the number of objects visited by the
+default format's scan function, and the number of object bytes those
+objects occupy, since startup.  All three are monotonic, so take the
+difference across an interval and divide by the number of collections
+`igc--gc-events' reports for it to get work per collection.  Ambiguous
+stack and malloc words, which do not go through the format scan, and
+raw header references are not counted.  For internal use only. */)
+  (void)
+{
+  return list3 (make_uint (igc_scan_refs), make_uint (igc_scan_objs),
+		make_uint (igc_scan_bytes));
+}
+
 size_t
 igc_hash (Lisp_Object key)
 {
@@ -6816,6 +6852,7 @@ syms_of_igc (void)
   defsubr (&Sigc__process_messages);
   defsubr (&Sigc__gc_events);
   defsubr (&Sigc__clock);
+  defsubr (&Sigc__scan_counts);
   defsubr (&Sigc__set_commit_limit);
   defsubr (&Sigc__set_pause_time);
   defsubr (&Sigc__extra_dependency);

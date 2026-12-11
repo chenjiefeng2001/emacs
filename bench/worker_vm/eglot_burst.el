@@ -158,6 +158,10 @@ TICKS is newest first, as built by pushes."
 (defvar egf--chunk-size (string-to-number (or (getenv "EB_CHUNK") "8192")))
 (defvar egf--scan-yield (string-to-number (or (getenv "EB_SCAN_YIELD") "256")))
 (defvar egf--chunk-yield (not (equal (getenv "EB_YIELD") "0")))
+(defvar egf--lean (equal (getenv "EB_LEAN") "1")
+  "Section 37: send only the reply id, not the decoded graph or body.
+This isolates the cost of retaining decoded replies in the channel queue
+from the cost of the worker VM itself.")
 (defvar egf--chunk-counts nil)
 (defvar egf--scan-times nil)
 (defvar egf--cpu-times nil)
@@ -169,6 +173,8 @@ TICKS is newest first, as built by pushes."
   "Section 35: MPS collections reported for the current burst.")
 (defvar egf--thread-times nil
   "Section 36: worker-thread-only CPU per reply, in ms.")
+(defvar egf--scan-deltas nil
+  "Section 37: (REFS OBJS BYTES) the collector scanned per reply.")
 (defvar egf--chunked-fallback 0)
 (defvar egf--scratch nil)
 ;; Written in the worker VM and shipped back with each reply, because a
@@ -360,12 +366,20 @@ utime/stime are in 10 ms ticks.)"
                  (c0 (and (getenv "EB_IGC")
                           (fboundp 'igc--clock)
                           (igc--clock)))
+                 ;; Section 37: scan work the collector did in this
+                 ;; window, process-wide.  The worker allocates almost
+                 ;; all of it, so the delta is comparable with the
+                 ;; synthetic numbers in gc_cost.el.
+                 (s0 (and (getenv "EB_IGC")
+                          (fboundp 'igc--scan-counts)
+                          (igc--scan-counts)))
                  (t0 (float-time))
                  (rt0 (get-internal-run-time))
                  (message (condition-case nil
                               (egf--worker-parse body)
                             (error nil)))
                  (c1 (and c0 (igc--clock)))
+                 (s1 (and s0 (igc--scan-counts)))
                  (ms (* 1000.0 (- (float-time) t0)))
                  ;; Section 34: process CPU time spent while the parse
                  ;; ran.  Wall time much larger than this with no MPS
@@ -377,9 +391,14 @@ utime/stime are in 10 ms ticks.)"
                  ;; it.
                  (tcpu (and tc0
                             (* 1000.0 (- (egf--thread-cpu) tc0)))))
-            (channel-send rep (list body ms message egf--last-chunks
+            (channel-send rep (list (unless egf--lean body) ms
+                                    (if egf--lean
+                                        (and (listp message)
+                                             (plist-get message :id))
+                                      message)
+                                    egf--last-chunks
                                     egf--last-scan egf--last-fallback cpu
-                                    c0 c1 tcpu))
+                                    c0 c1 tcpu s0 s1))
             (thread-yield)))))))
 
 (defun egf--drain ()
@@ -397,13 +416,17 @@ utime/stime are in 10 ms ticks.)"
         (push (nth 8 item) egf--end-times)
         (when (nth 9 item)
           (push (nth 9 item) egf--thread-times))
+        (when (and (nth 10 item) (nth 11 item))
+          (push (cl-loop for i from 0 to 2
+                         collect (- (nth i (nth 11 item)) (nth i (nth 10 item))))
+                egf--scan-deltas))
         (cl-incf egf--chunked-fallback (nth 5 item))
         (push (float-time) egf--drain-times)
         ;; Do not call `jsonrpc-connection-receive' here: the bench
         ;; only needs to know when a reply was decoded, and a sync
         ;; continuation would have to throw from this timer.  Count
         ;; replies (messages with an id) instead.
-        (when (and message (plist-get message :id))
+        (when (and message (or egf--lean (plist-get message :id)))
           (cl-incf egb--done))))))
 
 (defun egf--process-filter (proc string)
@@ -646,6 +669,7 @@ LOGGING selects the JSONRPC events log."
         egf--start-times nil
         egf--end-times nil
         egf--thread-times nil
+        egf--scan-deltas nil
         egf--gc-events nil
         egf--chunked-fallback 0
         egf--forwarded 0
@@ -660,6 +684,12 @@ LOGGING selects the JSONRPC events log."
          (timer (run-at-time 0 0.005 #'egb--tick))
          (t0 (float-time))
          (deadline (+ t0 60))
+         ;; Section 37: optional cap on outstanding requests, to test
+         ;; whether flow control alone keeps the channel backlog (and
+         ;; with it the traced live graph) from growing.
+         (max-flight (and (getenv "EB_MAXINFLIGHT")
+                          (string-to-number (getenv "EB_MAXINFLIGHT"))))
+         (sent 0)
          (gc-fn (and (getenv "EB_IGC") (fboundp 'igc--gc-events)))
          ;; Drain old messages first so the count starts from a known
          ;; point and the queue holds only collections from this burst.
@@ -669,16 +699,20 @@ LOGGING selects the JSONRPC events log."
          (drain 0.0))
     (unwind-protect
         (progn
-          (dotimes (_ k)
-            ;; Call the generic async path directly: `eglot--async-request'
-            ;; cancels earlier same-hint requests and drops callbacks when
-            ;; no hint is given, which would not model a queued burst.
-            (jsonrpc-async-request
-             server :textDocument/documentSymbol params
-             :success-fn (lambda (_result) (cl-incf egb--done))
-             :error-fn (lambda (&rest _) (cl-incf egb--done))
-             :timeout-fn (lambda () (cl-incf egb--done))))
           (while (and (< egb--done k) (< (float-time) deadline))
+            (while (and (< sent k)
+                        (or (null max-flight)
+                            (< (- sent egb--done) max-flight)))
+              ;; Call the generic async path directly:
+              ;; `eglot--async-request' cancels earlier same-hint
+              ;; requests and drops callbacks when no hint is given,
+              ;; which would not model a queued burst.
+              (jsonrpc-async-request
+               server :textDocument/documentSymbol params
+               :success-fn (lambda (_result) (cl-incf egb--done))
+               :error-fn (lambda (&rest _) (cl-incf egb--done))
+               :timeout-fn (lambda () (cl-incf egb--done)))
+              (cl-incf sent))
             (accept-process-output nil 0.001))
           (setq drain (* 1000.0 (- (float-time) t0))))
       (cancel-timer timer))
@@ -712,6 +746,10 @@ LOGGING selects the JSONRPC events log."
              (slow 0) (ov 0) (so 0) (sn 0) (fo 0)
              (fracs nil)
              (maxw 0.0) (maxcpu 0.0) (overlap 0.0) (maxtcpu nil)
+             (srefs (cl-loop for d in egf--scan-deltas sum (nth 0 d)))
+             (sobjs (cl-loop for d in egf--scan-deltas sum (nth 1 d)))
+             (sbytes (cl-loop for d in egf--scan-deltas sum (nth 2 d)))
+             (nevt (length win))
              (tc-rest (reverse egf--thread-times)))
         (setq egf--gc-events events)
         (dolist (r ws)
@@ -742,7 +780,9 @@ LOGGING selects the JSONRPC events log."
                                "con=%.1f|live=%.1f|nnc=%.1f|"
                                "slow=%d|ov=%d|so=%d|sn=%d|fo=%d|"
                                "slow-overlap=%.2f|slow-cpu=%.2f|"
-                               "nfrac=%d|frac=%.0f..%.0f%%"
+                               "nfrac=%d|frac=%.0f..%.0f%%|"
+                               "refs=%.1f|objs=%.1f|bytes=%.1f|"
+                               "refs-evt=%.0f|objs-evt=%.0f|bytes-evt=%.2f"
                                "%s\n")
                        tag k gc0 total (length win) cpu-total
                        (if cdurs (car cdurs) 0.0)
@@ -752,6 +792,9 @@ LOGGING selects the JSONRPC events log."
                        (length fracs)
                        (if fracs (* 100.0 (apply #'min fracs)) 0.0)
                        (if fracs (* 100.0 (apply #'max fracs)) 0.0)
+                       (/ srefs 1e6) (/ sobjs 1e6) (/ sbytes 1048576.0)
+                       (/ srefs (max nevt 1)) (/ sobjs (max nevt 1))
+                       (/ sbytes (max nevt 1) 1048576.0)
                        (if maxtcpu
                            (let ((ts (sort (delq nil (reverse egf--thread-times))
                                            #'<)))
@@ -766,6 +809,59 @@ LOGGING selects the JSONRPC events log."
       (egf--report tag))
     (when (getenv "EB_BCDEBUG")
       (egb--dump-hooks tag))))
+
+(defvar egb--json-doc
+  (let ((items nil))
+    (dotimes (i 40)
+      (push (format "{\"k%d\":{\"name\":\"symbol-%d\",\"kind\":%d,\"detail\":\"%s\"}}"
+                    i i (+ i 5) (make-string 60 ?d))
+            items))
+    (concat "[" (mapconcat #'identity (nreverse items) ",") "]")))
+;; Section 37: the same ~4.9 KB document gc_cost.el decodes.
+
+(defun egb--churn-json (mb)
+  "Decode MB megabytes of `egb--json-doc', as the worker does."
+  (let ((n (/ (* mb 1048576) (string-bytes egb--json-doc))))
+    (dotimes (_ n)
+      (json-parse-string egb--json-doc :object-type 'plist
+                         :null-object nil :false-object :json-false))))
+
+(defun egb--churn ()
+  "Measure collections caused by decoding in this process.
+
+Run after eglot is connected but before the worker VM exists, to tell
+whether the cost of a collection is a property of the eglot process or
+of the worker VM."
+  (let ((mb (string-to-number (or (getenv "EB_CHURN") "32")))
+        (rounds (string-to-number (or (getenv "EB_CHURN_ROUNDS") "2")))
+        (tag (or (getenv "EB_CHURN_TAG") "churn")))
+    (dotimes (i rounds)
+      (let* ((e0 (car (igc--gc-events)))
+             (s0 (igc--scan-counts)))
+        (egb--churn-json mb)
+        (let* ((stats (igc--gc-events))
+               (n (- (car stats) e0))
+               (evs (last (cdr stats) (min n (length (cdr stats)))))
+               (now (igc--scan-counts))
+               (drefs (- (nth 0 now) (nth 0 s0)))
+               (dobjs (- (nth 1 now) (nth 1 s0)))
+               (dbytes (- (nth 2 now) (nth 2 s0))))
+          (dolist (e evs)
+            (princ (format (concat "EGB|%s|churn-ev|round=%d|dur=%.2f|"
+                                   "con=%.1f|live=%.1f|nnc=%.1f\n")
+                           tag i
+                           (* 1000.0 (- (nth 1 e) (nth 0 e)))
+                           (/ (nth 2 e) 1048576.0)
+                           (/ (nth 3 e) 1048576.0)
+                           (/ (nth 4 e) 1048576.0))))
+          (princ (format (concat "EGB|%s|churn|round=%d|mb=%d|events=%d|"
+                                 "refs=%.1f|objs=%.1f|bytes=%.1f|"
+                                 "refs-evt=%.0f|objs-evt=%.0f|"
+                                 "bytes-evt=%.2f\n")
+                         tag i mb n
+                         (/ drefs 1e6) (/ dobjs 1e6) (/ dbytes 1048576.0)
+                         (/ drefs (max n 1)) (/ dobjs (max n 1))
+                         (/ dbytes (max n 1) 1048576.0))))))))
 
 (let* ((dir (file-name-as-directory (make-temp-file "eglot-burst-" t)))
        (file (expand-file-name "main.c" dir))
@@ -785,10 +881,16 @@ LOGGING selects the JSONRPC events log."
       ;; documentSymbol reply is much slower than steady state.
       (dotimes (_ 3)
         (eglot--request server :textDocument/documentSymbol params))
+      ;; Section 37: measure the same decode in this process, before the
+      ;; worker VM exists.
+      (when (getenv "EB_CHURN")
+        (egb--churn))
       ;; Switch to frame-and-forward only after the handshake and warm-up,
-      ;; which are synchronous `jsonrpc-request' calls.
+      ;; which were synchronous `jsonrpc-request' calls.
       (when (equal (getenv "EB_DECODE") "worker")
         (egf--start))
+      (when (and (getenv "EB_CHURN") (getenv "EB_CHURN_AFTER"))
+        (egb--churn))
       (dotimes (round egb--rounds)
         (dolist (k egb--burst-sizes)
           (dolist (logging '(nil t))

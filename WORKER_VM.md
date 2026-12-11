@@ -4621,3 +4621,140 @@ which needs the per-collection duration readout that §34.1 did not have.
 The branch is `feature/worker-vm-hunks`; this section's benches are
 `gc_cost.el` and `eglot_burst.el` (`EB_COMMIT`, `EB_TCPU`) on top of
 `f7f56440a23`.
+
+### 37. The global graph prices a collection (2026-12-12)
+
+§36.5 asked for one counter: how many references the collector traces.
+This section adds it, with object count and object bytes.  The count
+closes §36.4's open question.  The worker's collections are expensive
+not because they happen on a worker, in a small heap, or during a
+decode: a reply that triggers a collection pays for walking the
+process's global Lisp graph, and that graph is the same whichever
+thread runs the collector.  It does not track `condemned`, `live` or
+`not_condemned`, which is why no heap parameter in §36 changed the
+duration.
+
+#### 37.1 What is counted
+
+`igc_scan_refs` increments in `IGC_FIX12_OBJ`, `igc_scan_objs` in
+`dflt_scan_obj`, and `igc_scan_bytes` adds `obj_size` there.
+`igc--scan-counts` returns `(REFERENCES OBJECTS BYTES)`, all monotonic.
+
+Three limits.  The values are process-wide, so both VMs and both
+threads contribute.  They bracket an interval, not one collection; a
+report divides by the number of collections `igc--gc-events` counted
+for it, so an interval holding several collections yields an average.
+Ambiguous stack and malloc words are scanned with `MPS_FIX12` directly
+and are not counted, nor are raw header references; what is counted is
+the format scan plus exact-root slots.
+
+#### 37.2 The same collection in the eglot process, without the worker
+
+`EB_CHURN` decodes 32 MB with the arguments `jsonrpc--json-read` uses,
+in the main thread, before any worker VM exists.  Per collection,
+one process per arm, `taskset -c 4`:
+
+| process | nnc | refs | objs | dur |
+| --- | --- | --- | --- | --- |
+| `emacs -Q`, no eglot | 27.9 | 74.7k | 17.2k | 1.6-1.7 |
+| eglot, before worker VM | 21.3 | 0.99-1.17M | 307k-385k | 8.6-13.4 |
+| eglot, after worker VM | 21.3 | 1.00-1.18M | 311k-389k | 9.0-16.1 |
+
+(ms, MB.)  Every arm condemns 16 MB and keeps 0.1 MB of young live
+data; the first collection of each round also swept an older
+generation (7 MB live, 38-60 ms) and is excluded here.  Bare Emacs
+walks 16.4 MB of object bytes per collection in 1.6 ms.  In two more
+processes the eglot arm, again before the worker VM exists, walks
+17.2-19.8 MB, only 5-20% more, but 306-387k objects instead of 17k,
+and takes 7.2-14.5 ms.  So the bytes are nearly the same and the price
+is not: what multiplied is the number of separately visited objects
+and slots.  Creating the worker VM changes nothing measurable.
+
+The burst itself, k=64, C 8 KB arm:
+
+| burst | con | nnc | refs/evt | objs/evt | bytes/evt | dur |
+| --- | --- | --- | --- | --- | --- | --- |
+| r0 no-log | 32.6 | 21.3 | 1.31M | 448k | 21.6 | 17.7-56.0 |
+| r0 log | 32.7 | 21.8 | 1.06M | 340k | 18.2 | 11.8-17.5 |
+| r1 no-log | 48.8 | 22.5 | 718k | 230k | 12.2 | 12.7-13.8 |
+| r1 log | 49.0 | 22.7 | 347k | 109k | 5.95 | 9.9-11.1 |
+
+(ms, MB.)  The count matches the main-thread churn; the duration is an
+upper bound.  `dur` is process CPU over a collection window, and the
+UI thread also runs inside it: in the first row the slowest reply
+overlaps 56.0 ms of collection time, of which the worker thread's own
+CPU is 14.2 ms.  The reference count errs the other way, because
+collections that finish outside a reply's parse window are inside no
+`egf--scan-deltas` interval.
+
+Dropping the decoded reply and the raw body from the channel
+(`EB_LEAN=1`) leaves both in the range of the non-lean arm measured in
+the same run: 0.58-1.16M references and 29-97 ms, against 0.37-1.31M
+and 26-77 ms.  That run was host-loaded, so the intervals are all the
+comparison supports, and they show no separation.  What the trace
+walks is not the queued reply objects.
+
+Nor is it the queue's depth.  Bounding the channel at 8 in-flight
+replies (`EB_MAXINFLIGHT=8`) leaves the first round at 1.28M
+references per collection, against 1.31M unbounded above, while the
+condemned set grows to 48.6 MB because the UI reuses a reply later.
+One round cannot resolve the reply gaps, which are 14.2-47.4 ms
+against 17.7-56.0 ms; the reference count is flat.
+
+#### 37.3 Growing the global graph reproduces it
+
+`gc_cost.el` interns symbols and decorates them with plists after a
+warm baseline, then runs the same 16 MB decode:
+
+| phase | nnc | refs | objs | bytes | dur |
+| --- | --- | --- | --- | --- | --- |
+| base | 27.9 | 74.7k | 17.2k | 16.4 | 1.6-1.7 |
+| +20k symbols | 34.7 | 926k | 439k | 29.9 | 9.7-10.0 |
+| +20k more | 42.1 | 662k | 296k | 24.0 | 5.0-5.1 |
+
+(ms, MB.)  The first collection of a decorated arm is a full one (40.2
+and 26.4 ms) and is excluded.  The steady rows have 0.03 MB of young
+live data.  Interning 20k symbols with a six-element plist takes a 1.6
+ms collection to 10 ms with an unchanged condemned size: work is 12x,
+time 6x.  This is an intervention, so the relation is causal for this
+path, not merely correlated.  A second 20k did not raise it further (5
+ms); the effect is not linear in symbol count and we did not chase why.
+
+Bytes do not explain the split.  Bare Emacs touches 16.4 MB in 1.6 ms,
+~10 GB/s, which is a cheap pass; the decorated heap touches 29.9 MB in
+10 ms, 3 GB/s, and the burst 21.6 MB in 12-18 ms, 1-2 GB/s.  The
+difference is how many small objects the trace visits and in what
+order, which is what the reference and object counts measure.
+
+#### 37.4 What this decides
+
+The per-VM arena has no lever here.  An arena changes which bytes a
+collection covers; it does not remove the global graph from the trace,
+and §37.2 shows the same cost with and without the worker VM in the
+process.  Making this collection cheap means giving the collector a
+small graph, which means not sharing one: a worker process loading
+only what it needs, the same conclusion §34.5 reached from the
+scheduler side.  Allocating fewer Lisp objects in the worker is a
+second, independent lever: it does not make a collection cheaper, it
+makes collections rarer.  §37.2's `EB_LEAN` arm shows the reply's own
+objects are not what a collection costs, so this lever trades
+allocations, not scan size.
+
+It also means the 16 ms target cannot be met by choosing a thread.  A
+reply whose parse triggers one of these collections waits 8.6-13.4 ms
+of collector CPU for it, whether the CPU is charged to the UI thread
+or to a worker.  The worker only moves the wait off the UI thread when
+the UI is free to run, which §35 showed it often is not.
+
+The next measurement is a per-root breakdown: count references fixed
+inside each registered root's scan, so the graph can be split into
+symbol table, buffers, specpdl and the rest, and the smallest set a
+worker really needs can be named.  That reuses the same macros and
+would tell whether a stripped worker process is a day's work or a
+project.
+
+The branch is `feature/worker-vm-hunks`; this section adds
+`igc--scan-counts` to `igc.c` and the `EB_CHURN`, `EB_LEAN` and
+`EB_MAXINFLIGHT` switches plus the `refs`/`objs`/`bytes`
+instrumentation to `gc_cost.el` and `eglot_burst.el` on top of
+`1ee8e32a16e`.

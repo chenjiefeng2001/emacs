@@ -24,9 +24,13 @@
 (defvar gcc--total 0
   "Total completed collections already reported.")
 
+(defvar gcc--scan-base '(0 0 0)
+  "Scan counters at the last `gcc--sync', as (REFS OBJS BYTES).")
+
 (defun gcc--sync ()
   "Forget the collections completed so far."
-  (setq gcc--total (car (igc--gc-events))))
+  (setq gcc--total (car (igc--gc-events)))
+  (setq gcc--scan-base (igc--scan-counts)))
 
 (defun gcc--new-events ()
   "Return events completed since the last `gcc--sync'."
@@ -83,17 +87,24 @@ SHAPE is `big' (8 KB vectors), `mid' (10-element lists) or `small'
   (igc--collect))
 
 (defun gcc--report (phase tag)
-  "Print the collections since the last sync."
-  (let ((evs (gcc--new-events)))
+  "Print the collections since the last sync, and the work they did."
+  (let* ((evs (gcc--new-events))
+         (now (igc--scan-counts))
+         (drefs (- (nth 0 now) (nth 0 gcc--scan-base)))
+         (dobjs (- (nth 1 now) (nth 1 gcc--scan-base)))
+         (dbytes (- (nth 2 now) (nth 2 gcc--scan-base)))
+         (n (length evs)))
     (if (null evs)
         (princ (format "GCC|%s|%s|none\n" phase tag))
       (dolist (e evs)
-        (princ (format "GCC|%s|%s|dur=%.2f|con=%.2f|live=%.2f|nnc=%.2f\n"
+        (princ (format (concat "GCC|%s|%s|dur=%.2f|con=%.2f|live=%.2f|"
+                               "nnc=%.2f|refs=%d|objs=%d|bytes=%.1f\n")
                        phase tag
                        (* 1000.0 (- (nth 1 e) (nth 0 e)))
                        (/ (nth 2 e) 1048576.0)
                        (/ (nth 3 e) 1048576.0)
-                       (/ (nth 4 e) 1048576.0)))))))
+                       (/ (nth 4 e) 1048576.0)
+                       (/ drefs n) (/ dobjs n) (/ dbytes n 1048576.0)))))))
 
 (defun gcc--roots-summary ()
   (let ((roots (igc--roots))
@@ -185,6 +196,49 @@ cannot be mistaken for the effect."
   (gcc--deep 800 (lambda () (gcc--churn-json 16)))
   (gcc--report "hwm-deep-live" "plist"))
 
+(defun gcc--phase-refs ()
+  "Correlate one collection's duration with the work it scanned.
+
+Each arm allocates only 8 MB, so most arms produce at most one
+collection and the scan delta printed for it covers exactly that
+collection.  The second half repeats the same arms right after a full
+collection, where section 36.3 measured the slow transient."
+  (gcc--churn-json 32)
+  (dotimes (i 10)
+    (gcc--sync)
+    (gcc--churn-json 8)
+    (gcc--report (format "refs-warm-%d" i) "plist"))
+  (gcc--reset)
+  (dotimes (i 6)
+    (gcc--sync)
+    (gcc--churn-json 8)
+    (gcc--report (format "refs-cold-%d" i) "plist")))
+
+(defun gcc--phase-globals ()
+  "Test whether the global root graph prices every collection.
+
+The symbol table is a root, so its size is scanned on every
+collection regardless of how little garbage was made.  Intern and
+decorate symbols after a warm baseline, so the difference is the
+added root graph, not the allocation itself."
+  (gcc--churn-json 32)
+  (gcc--sync)
+  (gcc--churn-json 16)
+  (gcc--report "glob-base" "plist")
+  (gcc--sync)
+  (dotimes (i 20000)
+    (let ((s (intern (format "gcc-sym-%d" i))))
+      (setplist s (list 'gcc-a (format "value-%d" i)
+                        'gcc-b (make-list 4 nil)))))
+  (gcc--churn-json 16)
+  (gcc--report "glob-sym20k" "plist")
+  (gcc--sync)
+  (dotimes (i 20000)
+    (let ((s (intern (format "gcc-sym2-%d" i))))
+      (put s 'gcc-a (make-list 10 nil))))
+  (gcc--churn-json 16)
+  (gcc--report "glob-sym40k" "plist"))
+
 (defun gcc--main ()
   (gcc--roots-summary)
   (gcc--reset)
@@ -194,9 +248,13 @@ cannot be mistaken for the effect."
   (gcc--reset)
   (gcc--phase-json)
   (gcc--reset)
+  (gcc--phase-refs)
+  (gcc--reset)
   (gcc--phase-stack)
   (gcc--reset)
   (gcc--phase-hwm)
+  (gcc--reset)
+  (gcc--phase-globals)
   (gcc--reset)
   (gcc--phase-json-thread)
   (princ "GCC|done\n"))
