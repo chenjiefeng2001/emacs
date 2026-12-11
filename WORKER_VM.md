@@ -3170,3 +3170,102 @@ release and TSan trees, still with no TSan report.  These are harness
 semantics: the wire protocol and the UI latency gate are not involved.
 
 The branch is `feature/worker-vm-hunks`, on top of `653f5d59cec`.
+
+### 26. Real eglot/clangd load: what the UI thread really pays (2026-12-11)
+
+Everything above measured the worker on its own harness.  To get a load
+that is not synthetic, `bench/worker_vm/eglot_bench.el` drives eglot
+and a real `clangd` through the ordinary `jsonrpc` path, with the
+worker build and a C fixture of 240 functions plus a struct with 60
+members.  A completion after `value.member_` returns 17 432 bytes of
+JSON and a document-symbol request returns 67 444 bytes.
+
+Run with clangd on `PATH`:
+
+    taskset -c 4 ./src/emacs -Q --batch -L lisp/progmodes \
+      -l bench/worker_vm/eglot_bench.el
+
+#### 26.1 Method
+
+The benchmark makes two warm-up completions, then alternates paired
+arms: in each round 30 completions with eglot's event log on, then 30
+with it off (`:events-buffer-config` size 0), clearing the events
+buffer between rounds so growth and GC pressure do not drift between
+the arms.  Document-symbol requests are paired the same way, 4 rounds
+of 10.  Two runs are reported because the WSL2 host is noisy; each was
+pinned to one CPU with `taskset -c 4`.  The profiled loop makes 60
+completions per arm under `profiler-start 'cpu`.
+
+#### 26.2 Wall clock
+
+Completion, median of each round:
+
+| run | log | nolog |
+| --- | --- | --- |
+| A | 12.2–19.0 ms, mean 15.4 | 12.3–20.5 ms, mean 14.6 |
+| B | 22.5–30.9 ms, mean 25.1 | 21.3–23.2 ms, mean 22.3 |
+
+Total time per 30 requests rose from 435 ms to 515 ms in run A (1.18x)
+and from 697 ms to 858 ms in run B (1.23x).  Document-symbol medians:
+24.2 vs 21.6 ms in A and 34.4 vs 29.2 ms in B; totals 245 vs 227 ms and
+345 vs 299 ms.  The log arm is consistently slower, but the size of the
+difference depends on the payload and on how much of it is the 67 KB
+symbol response.
+
+#### 26.3 Where the CPU goes
+
+`profiler-start 'cpu` samples with SIGPROF at 1 ms, so samples measure
+CPU time; sleeping in `accept-process-output` is not sampled.  Over 60
+completions:
+
+| arm | samples | jsonrpc--log-event | json-parse-buffer |
+| --- | --- | --- | --- |
+| log on | 156 | 33% (all under `format`) | 22% |
+| log off | 128 | — | 23% |
+
+That is about 2.1 ms of CPU per completion without the log and 2.6 ms
+with it; the default eglot log adds roughly 0.5 ms.  Since the same
+requests take 14–25 ms of wall time, more than 80% of a request is
+clangd latency, not UI-thread work.  The remaining UI-thread work splits
+almost evenly between JSON decode and the events log when the log is
+on; with the log off, decode is the only large Lisp-side item.
+
+The decode cost measured directly on the same payloads, 200 iterations
+for completion and 50 for symbols:
+
+| payload | bytes | per parse |
+| --- | --- | --- |
+| completion | 17 432 | 0.55–0.57 ms |
+| documentSymbol | 67 444 | 1.7–2.6 ms |
+
+The 0.55 ms figure matches the 30 profile samples over 60 requests
+within the sampling resolution.  Parse time scales with payload, so a
+large symbol response is the regime where moving decode off the UI
+thread would actually show.
+
+#### 26.4 Verdict
+
+The default eglot event log (`:size 2000000`, `:format full`) is a
+UI-thread cost of about 0.5 ms per completion and proportionally more
+for large payloads, plus occasional truncation/GC spikes; it is also
+config-dependent, so it is not a protocol invariant.  JSON decode is
+the other measurable UI-thread cost and is proportional to payload.
+Neither is where most of the wall time goes: clangd dominates.  So the
+worker case here is about keeping the UI thread free under bursts and
+large payloads (p99 and input responsiveness), not about the median of
+one request.
+
+This also says the production worker should own JSON decode and event
+logging, not just syntax computation.  The next experiment is therefore
+to wire the `jsonrpc` process filter to a worker-side parse and to
+measure the main-thread CPU drop on a 67 KB document-symbol response.
+Whether snapshot patches help at all on LSP payloads is still unmeasured;
+eglot's payloads are fresh JSON trees, not edits to a previous tree.
+
+Limits: WSL2 on a pinned CPU, not native Linux; run B was about 1.6x
+slower than run A, so the absolute numbers are host-dependent; eglot
+requests here are synchronous and in batch; treesit is not involved;
+and this path does not yet use the snapshot/patch protocol, so no UI
+latency gate is claimed.
+
+The branch is `feature/worker-vm-hunks`, on top of `3e5c6c18c4e`.
