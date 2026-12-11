@@ -863,6 +863,15 @@ of the worker VM."
                          (/ drefs (max n 1)) (/ dobjs (max n 1))
                          (/ dbytes (max n 1) 1048576.0))))))))
 
+;; Section 38: an arm that has loaded eglot's Elisp (the `require'
+;; above) but never started a server or opened a buffer, to separate
+;; the library graph from the session graph.  `EB_CHURN_PRELOAD' takes
+;; the place of the whole session.
+
+(when (getenv "EB_CHURN_PRELOAD")
+  (egb--churn)
+  (kill-emacs 0))
+
 (let* ((dir (file-name-as-directory (make-temp-file "eglot-burst-" t)))
        (file (expand-file-name "main.c" dir))
        (default-directory dir)

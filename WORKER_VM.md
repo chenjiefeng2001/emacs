@@ -4746,15 +4746,72 @@ of collector CPU for it, whether the CPU is charged to the UI thread
 or to a worker.  The worker only moves the wait off the UI thread when
 the UI is free to run, which §35 showed it often is not.
 
-The next measurement is a per-root breakdown: count references fixed
-inside each registered root's scan, so the graph can be split into
-symbol table, buffers, specpdl and the rest, and the smallest set a
-worker really needs can be named.  That reuses the same macros and
-would tell whether a stripped worker process is a day's work or a
-project.
+The per-root breakdown this section first proposed turns out not to be
+needed for the decision: §38 removes the load instead of splitting it,
+and gets the same answer about a stripped worker.  A breakdown would
+still name which part of the load dominates; it would not change what
+to build.
 
 The branch is `feature/worker-vm-hunks`; this section adds
 `igc--scan-counts` to `igc.c` and the `EB_CHURN`, `EB_LEAN` and
 `EB_MAXINFLIGHT` switches plus the `refs`/`objs`/`bytes`
 instrumentation to `gc_cost.el` and `eglot_burst.el` on top of
 `1ee8e32a16e`.
+
+### 38. What a stripped worker would pay (2026-12-12)
+
+§37.4 left the design question: if the collector's price is the
+process's global graph, how small can a worker's graph be?  A worker
+thread cannot have a different graph.  A worker process can, but only
+if it does not load what the main process loaded.  This section
+measures the loading with the decode held fixed.
+
+#### 38.1 Loading eglot without a server
+
+`EB_CHURN_PRELOAD=1` runs `egb--churn` after the file's
+`(require 'eglot)` and exits before the fixture, the connection and
+the warm-up requests.  Every arm decodes the same 32 MB in the main
+thread with the arguments `jsonrpc--json-read` uses; one process per
+arm, `taskset -c 4`:
+
+| process | syms | refs | objs | bytes | dur |
+| --- | --- | --- | --- | --- | --- |
+| `emacs -Q` | 18.4k | 74.7k | 17.2k | 16.4 | 1.6-1.7 |
+| eglot, no server | 24.0k | 0.94-1.04M | 284k-326k | 16.4-17.9 | 5.8-9.4 |
+| eglot, connected | 24.0k | 0.99-1.18M | 311k-389k | 17.2-19.8 | 8.6-13.4 |
+
+(ms, MB; `syms` is the obarray size.)  The preload arm ran twice and
+its counters agreed to the last digit, so the reference count is not
+noise-limited here.  With no worker thread in the process its
+duration is also the collection's own, not an upper bound.
+Connecting a server adds 5-13% to the reference count and nothing to
+the order of magnitude.
+
+The obarray grew by 5.6k symbols.  At the bare rate of four references
+per symbol that is 22k, against the ~900k that appeared: the symbols
+are not the cost by themselves.  What their definitions keep alive is
+the rest: function cells with byte-code vectors, their constant
+vectors, plists and values.  A collection walks all of it however
+little the decode allocated.
+
+#### 38.2 What this decides for a worker
+
+A worker process that loads eglot's Elisp pays what the main process
+pays; the server and its traffic are not the term.  A process that
+loads only the parser and a thin protocol layer stays at the bare
+figure, 75k references and 1.6 ms, which leaves room for a collection
+inside a reply.
+
+So the process boundary has to be `json.c` and a little C, not a
+second Emacs that happens to load the same world.  This also retires
+the same-process options for good: per-VM arenas (§36), queue limits
+and reply trimming (§37.2) all leave the graph in place.
+
+What remains is to build one and measure it: how much Lisp the driver
+needs, and whether its collections stay near the bare figure while a
+decode queue and the protocol are live.  The reference counter added
+in §37 is the instrument; `EB_CHURN_PRELOAD` is the cheapest arm of
+it that a worker can copy.
+
+The branch is `feature/worker-vm-hunks`; this section adds the
+`EB_CHURN_PRELOAD` arm to `eglot_burst.el` on top of `c7242e649b2`.
