@@ -3407,4 +3407,20 @@ lock waits even in the baseline arm (16–20 ms).  The comparison
 between arms is still sound because each arm was repeated in a fresh
 process, and the ordering of the effects held across those repeats.
 
-The branch is `feature/worker-vm-hunks`, on top of `fe268bcc871`.
+#### 27.5 Verdict for the eglot path
+
+Section 26's per-request costs are inside the gate: 0.25–0.57 ms to
+decode a 17 KB completion, 0.9–2.6 ms for 67 KB symbols, and about
+0.5 ms for the events log.  Offloading those single requests to a
+worker would require a chunked decoder and a result merge, and a
+non-yielding worker would hold the lock longer than the inline decode
+(§27.1).  The case for moving decode is a burst of queued responses,
+which this bench does not measure.
+
+The decision is therefore: keep eglot's decode and logging on the UI
+thread for now.  If a realistic burst pushes the UI p99 over 16 ms, the
+worker path to build is chunked (~29–58 KB) with an explicit merge
+step; the per-VM C decoder remains the research option, not the low-risk
+one.
+
+The branch is `feature/worker-vm-hunks`, on top of `9006aa9451c`.
