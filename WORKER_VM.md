@@ -3050,8 +3050,9 @@ and the full `audit_hunks` probe with no ThreadSanitizer report.
 
 #### 25.4 Honest limits
 
-- The worker patch path does not use this API yet; this is the C and
-  Lisp primitive only, with no end-to-end worker or UI measurement.
+- The multi-hunk primitive is now used by the worker service in
+  `test/src/thread-tests.el` (section 25.6), but the production worker
+  path and the UI measurement gate are still untouched.
 - The default limit is 16.  A worker that wants a byte budget rather
   than a hunk-count budget must still choose the limit, or add a
   byte-based merge rule later.
@@ -3065,9 +3066,8 @@ and the full `audit_hunks` probe with no ThreadSanitizer report.
   this is acceptable for the snapshot sizes measured in 24.2 but is
   not free.
 - The single-span API and its callers are unchanged, so no existing
-  contract moves.  The next step is to feed this primitive into the
-  worker patch protocol, then to generation/cancel tokens, before any
-  ARC ownership work.
+  contract moves.  The next step is generation/cancel tokens, before
+  any ARC ownership work.
 
 #### 25.5 Measured shape
 
@@ -3111,5 +3111,28 @@ generation token) rather than expect a thousand-edit batch to
 serialize cheaply.  The times are one call each on the same unpinned
 WSL2 host as section 24.6 and are recorded only to show the order of
 magnitude; no latency gate is claimed.
+
+#### 25.6 The worker service uses the bounded patch
+
+The `worker-vm-service` harness in `test/src/thread-tests.el` cached a
+buffer per source and, when the source changed, applied
+`buffer-snapshot-diff`'s single span.  It now calls
+`buffer-snapshot-diff-hunks` with a limit of 16 and applies each hunk in
+order, shifting later offsets by the net length of the earlier
+replacements.  A nil result still means the text did not change and
+the reply action stays `reuse`; otherwise the action is `patch` and the
+worker's cached buffer is updated in place.  The retry and
+`buffer-snapshot-valid-p' logic is unchanged.
+
+One new ERT test (`threads-worker-vm-service-multi-hunk`) edits three
+positions a leaf apart in a 32 Ki-character buffer.  The local diff
+returns exactly three hunks, one query then reports `patch`, and the
+reply equals the main thread's `syntax-ppss` for the new revision.
+The service's rebuild counter stays at one.  The full thread suite is
+54/54 in both the release and the TSan/checking trees, with no
+ThreadSanitizer report.
+
+This is still a harness, not the production worker: the wire and
+binary carriers are not involved, and no UI latency gate is claimed.
 
 The branch is `feature/worker-vm-hunks`, on top of `653f5d59cec`.

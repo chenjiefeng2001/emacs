@@ -674,6 +674,23 @@
 (defvar worker-vm-service--patches 0)
 (defvar worker-vm-service-after-reply-hook nil)
 
+(defun worker-vm-service--apply-hunks (hunks)
+  "Apply HUNKS, whose offsets are into the cached text, to the current buffer.
+The hunks come from `buffer-snapshot-diff-hunks' and are applied in
+order; each later hunk's offsets are shifted by the net length change
+of the earlier ones."
+  (let ((delta 0))
+    (dolist (hunk hunks)
+      (let* ((beg (aref hunk 0))
+             (end (aref hunk 1))
+             (repl (aref hunk 2))
+             (from (+ 1 beg delta))
+             (to (+ 1 end delta)))
+        (delete-region from to)
+        (goto-char from)
+        (insert repl)
+        (setq delta (+ delta (- (length repl) (- end beg))))))))
+
 (defun worker-vm-service--worker (req out)
   (let ((cache-source nil)
         (cache-modiff nil)
@@ -715,17 +732,15 @@
                     (setq action 'reuse))
                    (t
                     ;; The source text changed: patch the cache with the
-                    ;; rope diff instead of reinserting the whole text.
-                    (let ((diff (buffer-snapshot-diff cache-snapshot snap)))
-                      (if (null diff)
+                    ;; bounded multi-hunk rope diff instead of
+                    ;; reinserting the whole text.
+                    (let ((hunks (buffer-snapshot-diff-hunks
+                                  cache-snapshot snap 16)))
+                      (if (null hunks)
                           (setq action 'reuse)
                         (setq action 'patch)
                         (with-current-buffer cache-buffer
-                          (let ((beg (1+ (aref diff 0)))
-                                (end (1+ (aref diff 1))))
-                            (delete-region beg end)
-                            (goto-char beg)
-                            (insert (aref diff 2)))
+                          (worker-vm-service--apply-hunks hunks)
                           (set-buffer-modified-p nil))))
                     (setq cache-modiff modiff
                           cache-snapshot snap)))
@@ -916,6 +931,43 @@
             (should (equal got
                            (list (nth 0 want) (nth 3 want)
                                  (nth 4 want) (nth 9 want))))))
+      (worker-vm-service-stop))))
+
+(ert-deftest threads-worker-vm-service-multi-hunk ()
+  "One query after three distant edits applies a bounded hunk patch."
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'buffer-snapshot-diff))
+  (skip-unless (fboundp 'buffer-snapshot-diff-hunks))
+  (require 'syntax)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (dotimes (_ (* 8 1024))
+      (insert "(a) "))
+    (worker-vm-service-start (current-buffer))
+    (unwind-protect
+        (progn
+          (worker-vm-service-query (point-max))
+          (should (= worker-vm-service--rebuilds 1))
+          (should (= worker-vm-service--patches 0))
+          (let* ((s0 (buffer-snapshot))
+                 (delta 0))
+            (dolist (spot (list 4096 (* 4 4096) (* 7 4096)))
+              (goto-char (1+ (+ spot delta)))
+              (insert "(")
+              (setq delta (1+ delta)))
+            (let ((s1 (buffer-snapshot)))
+              ;; Three separated hunks locally; the worker patch path
+              ;; must apply all of them to keep the cache in sync.
+              (should (= (length (buffer-snapshot-diff-hunks s0 s1 16)) 3)))
+            (let ((got (worker-vm-service-query (point-max)))
+                  (want (syntax-ppss (point-max))))
+              (should (= worker-vm-service--rebuilds 1))
+              (should (= worker-vm-service--patches 1))
+              (should (= worker-vm-service--retries 0))
+              (should (equal got
+                             (list (nth 0 want) (nth 3 want)
+                                   (nth 4 want) (nth 9 want)))))))
       (worker-vm-service-stop))))
 
 (defvar threads-test--plain 1)
