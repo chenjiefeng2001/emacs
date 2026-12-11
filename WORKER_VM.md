@@ -3535,9 +3535,9 @@ needs a streaming JSON parser that this tree does not have.
 The minimal frame-and-forward design is still worth prototyping: the
 UI-side filter would only find `Content-Length`, extract the raw body
 and hand it to a worker, and the worker would parse whole messages
-with a yield between messages.  The UI then waits at most one parse
-plus any collection pause, which in the burst tail is still 30–44 ms:
-that clears the mean but not the tail.
+with a yield between messages.  Section 29 builds that prototype: it
+removes the lock wait, but the periodic 16 ms work gap remains, so the
+tail is not parse-side alone.
 
 Decode outside the global lock remains the only measured option that
 can bound the tail; it needs the per-VM C decoder and the MPS
@@ -3561,3 +3561,86 @@ values is still sound because every cell was repeated in three fresh
 processes with the same warm-up.
 
 The branch is `feature/worker-vm-hunks`, on top of `9bd6d76f9c9`.
+
+### 29. Frame-and-forward removes the lock wait, not the work gap (2026-12-12)
+
+Section 28.5 asked for a frame-and-forward prototype.  The idea is to
+leave only framing on the UI thread: the process filter finds
+`Content-Length`, extracts the raw body and hands it to an isolated
+worker, which parses whole messages and yields between them.  Parse
+and therefore the lock hold move off the UI thread.
+
+`bench/worker_vm/worker_frame.el` prototypes that split without
+touching `jsonrpc`.  It builds a 69 001-byte documentSymbol-shaped
+JSON array (320 symbols) and one process sends 32 of them to an
+isolated worker over a channel.  The UI then behaves like an idle
+event loop: a tiny insert/delete and `thread-yield` after each send,
+then a 0.6 s spin.  Three arms:
+
+- `inline`: the UI parses the 32 payloads itself, no worker.
+- `frame-tight`: the worker parses all 32 and never yields.
+- `frame-yield`: the worker parses each payload and yields after it.
+
+Each arm runs in a fresh process, pinned with `taskset -c 4`, three
+times.  Lock waits are read from the worker-VM counters (§10.1,
+§10.2); the work column is the UI spin loop's own wall gap between
+iterations, not a timer gap.
+
+#### 29.1 Results
+
+| arm | lock waits | mean wait | UI work gap (max) | worker parse (max) |
+| --- | --- | --- | --- | --- |
+| inline | 0 | — | 16.7–18.2 ms | 0.7–1.3 ms |
+| frame-tight | 1 | 3.8–12.3 ms | 19.6–24.5 ms | 0.9–1.4 ms |
+| frame-yield | 1 | 0.18–0.47 ms | 17.0–27.6 ms | 1.4–10.8 ms |
+
+The parse distribution of the payload in a tight loop of 50, same
+process, is mean 0.8–2.3 ms, p50 0.6–1.0 ms, p99 11.4–33.8 ms.  A
+single parse is under a millisecond at the median and two orders of
+magnitude larger at the tail, exactly the shape section 27.2 found.
+
+#### 29.2 What the split fixes and what it does not
+
+The lock side works.  The non-yielding worker makes one long wait of
+3.8–12.3 ms; yielding after each message reduces that to 0.18–0.47 ms,
+and no wait was ever longer than the arm maximum.  For 32 messages of
+this size, lock contention is no longer the UI's problem.
+
+The gate does not move.  Every arm, including inline and frame-yield,
+has a 16.7–27.6 ms work gap.  The lock counters in the frame-yield arm
+are under half a millisecond, so that gap is *not* mutex contention:
+it is the periodic process-wide cost that sections 27.2 and 28.3 saw,
+now landing in whichever thread happens to trigger it.  Moving parse
+to a worker moves the allocation and any collection pause with it, but
+the main thread still allocates on every edit and still waits for the
+process as a whole.
+
+Frame-yield's worker parse maximum also reaches 10.8 ms in one run
+while its UI wait stays under half a millisecond.  That is the right
+shape: the worker absorbs the tail, the UI does not queue behind it.
+But the UI's own gap reaches 27.6 ms in another run with a 1.6 ms
+parse maximum, so the residual is not parse either.
+
+#### 29.3 Limits
+
+The 32 payloads are the same string object sent repeatedly, and the
+worker drops the parsed results; a production path would receive
+distinct process buffers and dispatch results to continuations, which
+retains more heap and may enlarge the tail.  The UI loop is a batch
+spin, not a pty event loop; the work gap includes OS scheduling and
+cannot be attributed to MPS/IGC from Lisp counters.  The prototype
+therefore bounds the *lock* side (sub-millisecond when yielding) and
+says nothing final about the UI gate.
+
+#### 29.4 Verdict
+
+The contention half of frame-and-forward is viable: a worker that
+yields between whole messages leaves the UI with sub-millisecond lock
+waits.  The remaining 16–28 ms stall is process-wide and does not
+disappear when parse moves, so the next investigation is the periodic
+cost itself — the MPS allocation/collection breakdown that §23.6 and
+§27.2 already ask for — not more decode plumbing.  Until that is
+measured, a production `jsonrpc` rewrite would trade a measured lock
+wait for an unmeasured process-wide pause.
+
+The branch is `feature/worker-vm-hunks`, on top of `189f5ae0a4e`.
