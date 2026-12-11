@@ -664,15 +664,29 @@
 ;; buffer; only a different source buffer rebuilds from scratch.  The
 ;; reply carries the action (`rebuild', `patch' or `reuse') so the
 ;; caller and the tests can see which path ran.  A result is only
-;; published while `buffer-snapshot-valid-p' still holds; otherwise the
-;; caller retakes the snapshot and retries.
+;; published while `buffer-snapshot-valid-p' still holds and the reply
+;; still carries the snapshot's modiff; otherwise the caller retakes
+;; the snapshot and retries.  Each service instance has an epoch, so a
+;; reply from a restarted service is discarded rather than committed.
+;; A queued `(cancel id)' suppresses the matching query's reply, and a
+;; quit or wait timeout cancels the in-flight id.
 
 (defvar worker-vm-service--conn nil)
 (defvar worker-vm-service--next-id 0)
 (defvar worker-vm-service--retries 0)
 (defvar worker-vm-service--rebuilds 0)
 (defvar worker-vm-service--patches 0)
+(defvar worker-vm-service--epoch 0)
+(defvar worker-vm-service--cancelled 0)
+(defvar worker-vm-service--epoch-misses 0)
 (defvar worker-vm-service-after-reply-hook nil)
+
+(defun worker-vm-service--cache-size-ok-p (snap)
+  "Non-nil when the worker cache has SNAP's character count.
+A cheap post-rebuild/post-patch consistency check: the patch offsets
+are character offsets, so a length mismatch means the hunk arithmetic
+went wrong."
+  (= (buffer-size) (buffer-snapshot-chars snap)))
 
 (defun worker-vm-service--apply-hunks (hunks)
   "Apply HUNKS, whose offsets are into the cached text, to the current buffer.
@@ -695,63 +709,88 @@ of the earlier ones."
   (let ((cache-source nil)
         (cache-modiff nil)
         (cache-snapshot nil)
-        (cache-buffer nil))
+        (cache-buffer nil)
+        (cancelled nil))
     (catch 'worker-vm-service-stop
       (condition-case err
           (while t
             (let ((msg (channel-receive req)))
-              (if (eq (car msg) 'stop)
-                  (progn
-                    (when (buffer-live-p cache-buffer)
-                      (kill-buffer cache-buffer))
-                    (channel-send out (list 'stopped))
-                    (throw 'worker-vm-service-stop nil))
+              (cond
+               ((eq (car msg) 'stop)
+                (when (buffer-live-p cache-buffer)
+                  (kill-buffer cache-buffer))
+                (channel-send out (list 'stopped))
+                (throw 'worker-vm-service-stop nil))
+               ((eq (car msg) 'cancel)
+                ;; A request cancelled before the worker reached it.
+                ;; It may still be followed by its query message, which
+                ;; is then answered with no syntax result.
+                (push (nth 1 msg) cancelled))
+               (t
                 (let* ((id (nth 1 msg))
                        (snap (nth 2 msg))
                        (pos (nth 3 msg))
                        (source (buffer-snapshot-buffer snap))
                        (modiff (buffer-snapshot-modiff snap))
                        (action nil))
-                  (cond
-                   ((or (null cache-buffer)
-                        (not (eq cache-source source)))
-                    (setq action 'rebuild)
-                    (when (buffer-live-p cache-buffer)
-                      (kill-buffer cache-buffer))
-                    (setq cache-buffer
-                          (generate-new-buffer " *worker-vm snapshot*")
-                          cache-source source
-                          cache-modiff modiff
-                          cache-snapshot snap)
-                    (with-current-buffer cache-buffer
-                      (emacs-lisp-mode)
-                      (insert (buffer-snapshot-text snap))
-                      (set-buffer-modified-p nil)))
-                   ((eql cache-modiff modiff)
-                    ;; Same text tick; a property-only change lands here.
-                    (setq action 'reuse))
-                   (t
-                    ;; The source text changed: patch the cache with the
-                    ;; bounded multi-hunk rope diff instead of
-                    ;; reinserting the whole text.
-                    (let ((hunks (buffer-snapshot-diff-hunks
-                                  cache-snapshot snap 16)))
-                      (if (null hunks)
-                          (setq action 'reuse)
-                        (setq action 'patch)
+                  ;; Drop cancels for ids already handled, so the list
+                  ;; stays bounded under a long-lived worker.
+                  (let (keep)
+                    (dolist (x cancelled)
+                      (when (>= x id) (push x keep)))
+                    (setq cancelled keep))
+                  (if (memql id cancelled)
+                      (progn
+                        (setq cancelled (delq id cancelled))
+                        ;; Acknowledge the cancellation so a test (or a
+                        ;; protocol tracer) can see it was not a lost
+                        ;; message.  No syntax result is sent.
+                        (channel-send out (list 'canceled id)))
+                    (progn
+                      (cond
+                       ((or (null cache-buffer)
+                            (not (eq cache-source source)))
+                        (setq action 'rebuild)
+                        (when (buffer-live-p cache-buffer)
+                          (kill-buffer cache-buffer))
+                        (setq cache-buffer
+                              (generate-new-buffer " *worker-vm snapshot*")
+                              cache-source source
+                              cache-modiff modiff
+                              cache-snapshot snap)
                         (with-current-buffer cache-buffer
-                          (worker-vm-service--apply-hunks hunks)
-                          (set-buffer-modified-p nil))))
-                    (setq cache-modiff modiff
-                          cache-snapshot snap)))
-                  (with-current-buffer cache-buffer
-                    (setq pos (min (max 1 pos) (point-max)))
-                    (let ((p (syntax-ppss pos)))
-                      (channel-send out
-                                    (list 'reply id
-                                          (nth 0 p) (nth 3 p)
-                                          (nth 4 p) (nth 9 p)
-                                          action))))))))
+                          (emacs-lisp-mode)
+                          (insert (buffer-snapshot-text snap))
+                          (set-buffer-modified-p nil)
+                          (unless (worker-vm-service--cache-size-ok-p snap)
+                            (error "Rebuild size mismatch"))))
+                       ((eql cache-modiff modiff)
+                        ;; Same text tick; a property-only change lands here.
+                        (setq action 'reuse))
+                       (t
+                        ;; The source text changed: patch the cache with the
+                        ;; bounded multi-hunk rope diff instead of
+                        ;; reinserting the whole text.
+                        (let ((hunks (buffer-snapshot-diff-hunks
+                                      cache-snapshot snap 16)))
+                          (if (null hunks)
+                              (setq action 'reuse)
+                            (setq action 'patch)
+                            (with-current-buffer cache-buffer
+                              (worker-vm-service--apply-hunks hunks)
+                              (set-buffer-modified-p nil)
+                              (unless (worker-vm-service--cache-size-ok-p snap)
+                                (error "Patch size mismatch"))))))
+                        (setq cache-modiff modiff
+                              cache-snapshot snap)))
+                      (with-current-buffer cache-buffer
+                        (setq pos (min (max 1 pos) (point-max)))
+                        (let ((p (syntax-ppss pos)))
+                          (channel-send out
+                                        (list 'reply id
+                                              (nth 0 p) (nth 3 p)
+                                              (nth 4 p) (nth 9 p)
+                                              action modiff))))))))))
         (error (channel-send out (list 'error err)))))))
 
 (defun worker-vm-service-start (&optional buffer)
@@ -762,13 +801,17 @@ of the earlier ones."
          (buf (or buffer (current-buffer)))
          (thread (make-thread
                   (lambda () (worker-vm-service--worker req out))
-                  "worker-vm-service" nil t)))
-    (setq worker-vm-service--conn
-          (list :req req :out out :thread thread :buffer buf)
+                  "worker-vm-service" 'silently t)))
+    (setq worker-vm-service--epoch (1+ worker-vm-service--epoch)
+          worker-vm-service--conn
+          (list :req req :out out :thread thread :buffer buf
+                :epoch worker-vm-service--epoch)
           worker-vm-service--next-id 0
           worker-vm-service--retries 0
           worker-vm-service--rebuilds 0
           worker-vm-service--patches 0
+          worker-vm-service--cancelled 0
+          worker-vm-service--epoch-misses 0
           worker-vm-service-after-reply-hook nil)
     worker-vm-service--conn))
 
@@ -777,7 +820,8 @@ of the earlier ones."
     (when conn
       (channel-send (plist-get conn :req) '(stop))
       (thread-join (plist-get conn :thread))
-      (setq worker-vm-service--conn nil))))
+      (setq worker-vm-service--epoch (1+ worker-vm-service--epoch)
+            worker-vm-service--conn nil))))
 
 ;; Wait for a reply without blocking the event loop.  A blocking
 ;; `channel-receive' would freeze timers and input for the whole
@@ -809,7 +853,11 @@ of the earlier ones."
            ((eq (car msg) 'error)
             (throw 'worker-vm-service-reply msg))
            ((eq (car msg) 'stopped)
-            (throw 'worker-vm-service-reply msg))))))))
+            (throw 'worker-vm-service-reply msg))
+           ((eq (car msg) 'canceled)
+            ;; A cancellation acknowledgement for some id; continue
+            ;; waiting for the reply to our own request.
+            nil)))))))
 
 (defun worker-vm-service-query (pos &optional max-attempts)
   (let ((conn worker-vm-service--conn)
@@ -817,31 +865,63 @@ of the earlier ones."
         (limit (or max-attempts 5))
         result)
     (unless conn (error "No worker service is running"))
-    (unless (thread-live-p (plist-get conn :thread))
-      (error "Worker service thread is not running: %S" (thread-last-error)))
     (while (and (not result) (< attempts limit))
       (setq attempts (1+ attempts))
-      (let* ((snap (buffer-snapshot (plist-get conn :buffer)))
+      ;; A restart gives the service a new epoch.  Discard anything
+      ;; produced under the old one rather than committing it.
+      (unless (and conn
+                   (eq conn worker-vm-service--conn)
+                   (eql (plist-get conn :epoch) worker-vm-service--epoch))
+        (setq conn worker-vm-service--conn)
+        (when conn
+          (setq worker-vm-service--epoch-misses
+                (1+ worker-vm-service--epoch-misses))))
+      (unless conn (error "Worker service was stopped"))
+      (unless (thread-live-p (plist-get conn :thread))
+        (error "Worker service thread is not running: %S" (thread-last-error)))
+      (unless (buffer-live-p (plist-get conn :buffer))
+        (error "Worker service source buffer was killed"))
+      (let* ((source (plist-get conn :buffer))
+             (epoch (plist-get conn :epoch))
+             (snap (buffer-snapshot source))
+             (modiff (buffer-snapshot-modiff snap))
              (id (setq worker-vm-service--next-id
                        (1+ worker-vm-service--next-id)))
-             (reply (progn
-                      (channel-send (plist-get conn :req)
-                                    (list 'query id snap pos))
-                      (worker-vm-service--receive id))))
+             (reply (condition-case err
+                        (progn
+                          (channel-send (plist-get conn :req)
+                                        (list 'query id snap pos))
+                          (worker-vm-service--receive id))
+                      (quit
+                       (channel-send (plist-get conn :req) (list 'cancel id))
+                       (setq worker-vm-service--cancelled
+                             (1+ worker-vm-service--cancelled))
+                       (signal (car err) (cdr err)))
+                      (error
+                       (channel-send (plist-get conn :req) (list 'cancel id))
+                       (setq worker-vm-service--cancelled
+                             (1+ worker-vm-service--cancelled))
+                       (signal (car err) (cdr err))))))
         (when (eq (car reply) 'error)
           (error "Worker error: %S" (nth 1 reply)))
-        (pcase (nth 6 reply)
-          ('rebuild (setq worker-vm-service--rebuilds
-                          (1+ worker-vm-service--rebuilds)))
-          ('patch (setq worker-vm-service--patches
-                        (1+ worker-vm-service--patches))))
         (when worker-vm-service-after-reply-hook
           (funcall worker-vm-service-after-reply-hook snap))
-        (if (buffer-snapshot-valid-p snap)
-            (setq result (list (nth 2 reply) (nth 3 reply)
-                               (nth 4 reply) (nth 5 reply)))
-          (setq worker-vm-service--retries
-                (1+ worker-vm-service--retries))))
+        (if (or (not (eq conn worker-vm-service--conn))
+                (not (eql epoch worker-vm-service--epoch)))
+            (setq worker-vm-service--epoch-misses
+                  (1+ worker-vm-service--epoch-misses)
+                  conn worker-vm-service--conn)
+          (pcase (nth 6 reply)
+            ('rebuild (setq worker-vm-service--rebuilds
+                            (1+ worker-vm-service--rebuilds)))
+            ('patch (setq worker-vm-service--patches
+                          (1+ worker-vm-service--patches))))
+          (if (and (eql (nth 7 reply) modiff)
+                   (buffer-snapshot-valid-p snap))
+              (setq result (list (nth 2 reply) (nth 3 reply)
+                                 (nth 4 reply) (nth 5 reply)))
+            (setq worker-vm-service--retries
+                  (1+ worker-vm-service--retries)))))
       (when (and (not result) (>= attempts limit))
         (error "Snapshot stayed stale after %d attempts" attempts)))
     result))
@@ -969,6 +1049,86 @@ of the earlier ones."
                              (list (nth 0 want) (nth 3 want)
                                    (nth 4 want) (nth 9 want)))))))
       (worker-vm-service-stop))))
+
+(ert-deftest threads-worker-vm-service-killed-source ()
+  "A query whose source buffer was killed signals a clear error."
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'buffer-snapshot))
+  (require 'syntax)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert "(a (b))\n")
+    (worker-vm-service-start (current-buffer))
+    (unwind-protect
+        (progn
+          (kill-buffer (current-buffer))
+          (let ((err (should-error (worker-vm-service-query 1)
+                                   :type 'error)))
+            (should (string-match-p "killed" (cadr err)))))
+      (worker-vm-service-stop))))
+
+(ert-deftest threads-worker-vm-service-cancel ()
+  "A cancel queued before its query suppresses the syntax reply."
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'buffer-snapshot))
+  (require 'syntax)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert "(a (b))\n")
+    (worker-vm-service-start (current-buffer))
+    (unwind-protect
+        (let* ((conn worker-vm-service--conn)
+               (req (plist-get conn :req))
+               (out (plist-get conn :out))
+               (snap (buffer-snapshot))
+               (id 10000))
+          (channel-send req (list 'cancel id))
+          (channel-send req (list 'query id snap (point-max)))
+          (worker-vm-service--wait-for-reply out)
+          ;; The worker acknowledges the cancel and sends no syntax.
+          (should (equal (channel-receive out) (list 'canceled id)))
+          ;; The same worker still serves the next request.
+          (let ((got (worker-vm-service-query (point-max)))
+                (want (syntax-ppss (point-max))))
+            (should (= worker-vm-service--rebuilds 1))
+            (should (equal got
+                           (list (nth 0 want) (nth 3 want)
+                                 (nth 4 want) (nth 9 want)))))
+      (worker-vm-service-stop)))))
+
+(ert-deftest threads-worker-vm-service-epoch-restart ()
+  "A reply from a previous service epoch is discarded, not committed."
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'buffer-snapshot))
+  (require 'syntax)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (insert "(a (b) \"str\")\n")
+    (worker-vm-service-start (current-buffer))
+    (let ((restarted nil))
+      (unwind-protect
+          (progn
+            (setq worker-vm-service-after-reply-hook
+                  (lambda (_snap)
+                    (unless restarted
+                      (setq restarted t)
+                      (worker-vm-service-stop)
+                      (worker-vm-service-start (current-buffer)))))
+            (let ((got (worker-vm-service-query (point-max)))
+                  (want (syntax-ppss (point-max))))
+              (should restarted)
+              ;; The first reply belonged to the old epoch; a new worker
+              ;; rebuilt and answered the retry.
+              (should (= worker-vm-service--epoch-misses 1))
+              (should (= worker-vm-service--rebuilds 1))
+              (should (equal got
+                             (list (nth 0 want) (nth 3 want)
+                                   (nth 4 want) (nth 9 want))))))
+        (setq worker-vm-service-after-reply-hook nil)
+        (worker-vm-service-stop)))))
 
 (defvar threads-test--plain 1)
 

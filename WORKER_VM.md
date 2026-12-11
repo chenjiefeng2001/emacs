@@ -3129,10 +3129,44 @@ positions a leaf apart in a 32 Ki-character buffer.  The local diff
 returns exactly three hunks, one query then reports `patch`, and the
 reply equals the main thread's `syntax-ppss` for the new revision.
 The service's rebuild counter stays at one.  The full thread suite is
-54/54 in both the release and the TSan/checking trees, with no
+57/57 in both the release and the TSan/checking trees, with no
 ThreadSanitizer report.
 
-This is still a harness, not the production worker: the wire and
-binary carriers are not involved, and no UI latency gate is claimed.
+#### 25.7 Epochs, cancels and cheap patch checks
+
+The harness now has three guards that the production protocol will
+need:
+
+- **Epoch.**  `worker-vm-service-start` and `-stop` increment a
+  service epoch, and the connection records it.  A reply carries the
+  epoch implicitly through the connection identity.  If a reply
+  arrives after the service was restarted (the test restarts it from
+  `worker-vm-service-after-reply-hook`), the reply is discarded and
+  the query retries against the new worker.  One restart produces one
+  `epoch-misses` count and one new rebuild, not a committed stale
+  result.
+- **Cancel.**  `(cancel ID)` sent before the matching `(query ID ...)`
+  is recorded by the worker and acknowledged with `(canceled ID)`;
+  the query produces no syntax result.  The cancel list is pruned at
+  least once per request and never reuses ids, so it stays bounded.
+  `condition-case` around the wait sends a cancel for the in-flight
+  id on `quit` (C-g) and on a wait timeout, then re-signals.
+- **Patch version and size.**  The worker echoes the snapshot's
+  `modiff` in the reply, and the caller only commits a reply whose
+  modiff still matches the snapshot it sent.  After a rebuild or a
+  hunk patch the worker checks that the cache's character count equals
+  `buffer-snapshot-chars` of the target snapshot; a mismatch is sent
+  as a worker error instead of poisoning the cache.
+
+The killed-source case is explicit: `worker-vm-service-query` checks
+`buffer-live-p` each attempt and signals "source buffer was killed".
+The worker thread is created with buffer disposition `silently` so
+killing the source does not destroy the thread before that check runs.
+
+Three ERT tests cover these paths
+(`threads-worker-vm-service-cancel`,
+`-killed-source`, `-epoch-restart`).  The full suite is 57/57 in the
+release and TSan trees, still with no TSan report.  These are harness
+semantics: the wire protocol and the UI latency gate are not involved.
 
 The branch is `feature/worker-vm-hunks`, on top of `653f5d59cec`.
