@@ -2954,3 +2954,162 @@ host with a fixed governor.
 
 The branch is `feature/worker-vm`; sections 23-24 sit on top of
 `e5cc3ce006a`.
+
+### 25. Bounded multi-hunk snapshot diffs (2026-12-11)
+
+Section 22's `buffer-snapshot-diff` returns one contiguous span from
+the first changed character to the last.  That is the right contract
+for a single edit and the cheapest one for the UI, but a worker that
+edits three distant regions produces one replacement spanning nearly
+the whole buffer.  This section adds an opt-in bounded multi-hunk API
+without changing the established single-span API or the snapshot
+representation.
+
+#### 25.1 The API
+
+`(buffer-snapshot-diff-hunks OLD NEW &optional LIMIT)` returns nil when
+the texts are equal, otherwise a list of vectors `[BEG END
+REPLACEMENT]` in ascending order.  `BEG` and `END` are 0-based
+character offsets into `OLD`; applying hunk *k* requires adding the
+sum of `length(REPLACEMENT) - (END - BEG)` of the preceding hunks to
+its offsets.  `LIMIT` defaults to 16 and must be a positive fixnum; a
+non-positive or non-fixnum argument signals `args-out-of-range` or
+`wrong-type-argument`.  `LIMIT` 1 is exactly
+`(list (buffer-snapshot-diff OLD NEW))` when there is a change: the
+merge step below collapses every raw hunk into the one span the old
+API would return.
+
+Hunks are ordered and disjoint in old-text coordinates, but they need
+not cover only changed characters: when neighbouring hunks are merged,
+the hunk includes the unchanged text between them.  Crucial
+invariants are that applying the hunks in order reproduces `NEW`, and
+that no hunk list longer than `LIMIT` is ever returned.
+
+#### 25.2 The algorithm
+
+The diff uses the same immutable rope as section 22.  It collects the
+two leaf arrays, computes the character-level common prefix and suffix
+exactly as the single-span path does, and then walks the middle:
+
+- New leaves fully inside the new middle are inserted into an
+  open-addressed table keyed by the leaf object (raw `BASE_EQ`
+  identity, hashed by the tagged word).  Old leaves fully inside the
+  old middle are looked up in that table.  A hit is an *anchor*: the
+  same immutable string object appears in both ropes, so the text
+  between two anchors is unchanged and needs no materialization.
+- A hunk is emitted between the previous anchor's end and the next
+  anchor's start.  Unmatched old leaves are swept into the next hunk,
+  which is why a changed leaf that coalescing rebuilt loses its
+  anchor without making the result wrong; it only makes the hunk
+  larger.
+- The monotonic checks (`start < new_cur` or `sa[i] < old_cur`) keep
+  a duplicated leaf object from producing out-of-order anchors.
+- If the raw diff has more than `LIMIT` hunks, a binary heap repeatedly
+  merges the adjacent pair separated by the shortest unchanged run in
+  new coordinates.  The unchanged run has the same length in old
+  coordinates because it is anchored, so extending the left hunk over
+  it is valid.  Stale heap entries are detected by comparing the
+  stored gap with the current one and skipped; the tie-break is the
+  leftmost index, so the result is deterministic.
+- Only after the hunks reach `LIMIT` are replacement strings
+  materialized with `rope_substring`, using `NEW`'s multibyteness.
+
+Cost is O(leaves) for collection and hashing plus the changed
+characters materialized, **when leaves are shared**.  When the ropes
+share nothing but the text is still similar, the character-level
+prefix/suffix comparison touches the common text, so the honest bound
+is O(text) in that case.  A multibyte-representation change is still
+one hunk covering all of `OLD`, as in the single-span API.  Property
+edits do not change the text and yield nil.
+
+#### 25.3 Tests and audit
+
+`test/src/buffer-tests.el` adds five ERT tests:
+
+- basic equivalence with `buffer-snapshot-diff` for one edit;
+- three edits at the start of separate leaves produce exactly three
+  hunks, and applying them reproduces the text; `LIMIT` 1 equals the
+  single span;
+- `LIMIT` 2 merges the nearest pair (the three edits are equally
+  spaced, so the tie-break merges the left pair) and still applies;
+- 120 random batches of five mixed insert/delete/replace operations,
+  checked at `LIMIT` 6 and `LIMIT` 1, including multibyte pieces;
+- a multibyte toggle is one whole-buffer hunk with `NEW`'s
+  representation.
+
+`bench/worker_vm/audit_hunks.el` is the adversarial probe.  It verifies
+hunk ordering, bounds, non-empty hunks, and exact application for 800
+random batches at limits 1, 2, 3, 6, 16 and 64, reverse application,
+a 1 M-character buffer with 2 000 scattered edits, a 1 M rebuild with
+no text change (nil), and a killed snapshot after GC.  All probes pass
+(`AUDIT HUNKS ALL OK`), as do the ten suites used in sections 23-24
+(buffer 443 tests: 442 expected + 1 skipped; the other nine unchanged)
+and a clean `make` with no warnings in the touched files.  The
+TSan/checking tree also passes the buffer suite (443 tests, 28.7 s)
+and the full `audit_hunks` probe with no ThreadSanitizer report.
+
+#### 25.4 Honest limits
+
+- The worker patch path does not use this API yet; this is the C and
+  Lisp primitive only, with no end-to-end worker or UI measurement.
+- The default limit is 16.  A worker that wants a byte budget rather
+  than a hunk-count budget must still choose the limit, or add a
+  byte-based merge rule later.
+- Coalescing can remove anchors, so a "three distant edits" diff may
+  legitimately come back as two hunks whose first hunk spans a large
+  unchanged run.  The bound is on hunk count, not on total replacement
+  bytes.  This is recorded rather than hidden because it is the
+  observed behaviour of the current rope.
+- The implementation allocates one leaf array per side and an
+  optional anchor table per diff.  It is O(leaves) memory, not O(1);
+  this is acceptable for the snapshot sizes measured in 24.2 but is
+  not free.
+- The single-span API and its callers are unchanged, so no existing
+  contract moves.  The next step is to feed this primitive into the
+  worker patch protocol, then to generation/cancel tokens, before any
+  ARC ownership work.
+
+#### 25.5 Measured shape
+
+`bench/worker_vm/hunks_bench.el` compares the same snapshot pair at
+limits 1, 4 and 16.  It reports *materialized replacement characters*,
+which is the bytes the worker patch actually carries, and a single
+unpinned wall-clock call after a GC.  Two scenarios: three insertions
+at leaf boundaries in an all-`a` buffer, and 1 000 scattered
+one-character insertions.  Sizes are 2^20 and 10 * 2^20 characters.
+
+| scenario | limit | hunks | replacement chars | call time |
+| --- | --- | --- | --- | --- |
+| 3 distant edits, 1 MiB | 1 | 1 | 692 233 | 827 us |
+| 3 distant edits, 1 MiB | 4 | 3 | 8 201 | 30.8 us |
+| 3 distant edits, 1 MiB | 16 | 3 | 8 201 | 59.1 us |
+| 3 distant edits, 10 MiB | 1 | 1 | 6 983 689 | 1 624 us |
+| 3 distant edits, 10 MiB | 4 | 3 | 8 201 | 91.3 us |
+| 3 distant edits, 10 MiB | 16 | 3 | 8 201 | 50.1 us |
+| 1 000 scattered, 100 K | 1 | 1 | 100 939 | 23.6 us |
+| 1 000 scattered, 100 K | 4 | 1 | 100 939 | 10.3 us |
+| 1 000 scattered, 100 K | 16 | 1 | 100 939 | 10.0 us |
+| 1 000 scattered, 1 MiB | 1 | 1 | 977 023 | 185.0 us |
+| 1 000 scattered, 1 MiB | 4 | 1 | 977 023 | 127.6 us |
+| 1 000 scattered, 1 MiB | 16 | 1 | 977 023 | 120.2 us |
+
+The real result is the character column, not the microseconds: three
+distant edits drop from 84x (1 MiB) and 851x (10 MiB) the materialized
+text to 8 201 characters.  The 8 201 figure is three hunks of about
+2 733 characters each, because each boundary edit rebuilds a full leaf
+and the hunk then covers the rebuilt leaf up to the next anchor; the
+payload is bounded by the rope leaf size, not by the buffer size.
+
+The last four rows are the counter-example.  A single snapshot pair
+with 1 000 edits across a 1 MiB buffer yields one hunk of almost the
+whole text: repeated edits and coalescing rebuild enough leaves that
+few identity anchors survive, so the bounded diff has nothing to
+prune.  The API is still correct and still bounded by `LIMIT`, but it
+does not reduce bytes in that regime.  The worker protocol therefore
+should send modest edit batches per snapshot (or rely on a later
+generation token) rather than expect a thousand-edit batch to
+serialize cheaply.  The times are one call each on the same unpinned
+WSL2 host as section 24.6 and are recorded only to show the order of
+magnitude; no latency gate is claimed.
+
+The branch is `feature/worker-vm-hunks`, on top of `653f5d59cec`.

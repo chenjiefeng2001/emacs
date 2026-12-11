@@ -8902,6 +8902,140 @@ Finally, kill the buffer and its temporary file."
               (setq text ctext
                     prev cur))))))))
 
+(defun buffer-snapshot--apply-hunks (text hunks)
+  "Apply HUNKS, as returned by `buffer-snapshot-diff-hunks', to TEXT.
+The hunks use offsets into the original TEXT; later hunks are shifted
+by the replacement length of the earlier ones."
+  (let ((delta 0))
+    (dolist (hunk hunks text)
+      (let ((beg (aref hunk 0))
+            (end (aref hunk 1))
+            (replacement (aref hunk 2)))
+        (setq text (concat (substring text 0 (+ beg delta))
+                           replacement
+                           (substring text (+ end delta)))
+              delta (+ delta (- (length replacement) (- end beg))))))))
+
+(ert-deftest buffer-snapshot-diff-hunks-basic ()
+  (with-temp-buffer
+    (insert "hello world\n")
+    (let* ((s1 (buffer-snapshot))
+           (text1 (buffer-snapshot-text s1)))
+      (should (null (buffer-snapshot-diff-hunks s1 s1)))
+      (should (null (buffer-snapshot-diff-hunks s1 (buffer-snapshot))))
+      (goto-char 6)
+      (insert "brave ")
+      (let* ((s2 (buffer-snapshot))
+             (text2 (buffer-snapshot-text s2))
+             (hunks (buffer-snapshot-diff-hunks s1 s2)))
+        (should (equal hunks (list (buffer-snapshot-diff s1 s2))))
+        (should (equal (buffer-snapshot--apply-hunks text1 hunks) text2))))))
+
+(ert-deftest buffer-snapshot-diff-hunks-separates-distant-edits ()
+  "Three edits in different leaves produce three bounded hunks."
+  (with-temp-buffer
+    (insert (make-string (* 8 4096) ?a))
+    (let* ((s1 (buffer-snapshot))
+           (text1 (buffer-snapshot-text s1))
+           ;; Insert at the start of leaves 1, 4 and 7.  An edit at a
+           ;; leaf boundary rebuilds just that leaf, so the leaves in
+           ;; between keep their identity and act as diff anchors.
+           (spots (list 4096 (* 4 4096) (* 7 4096)))
+           (delta 0))
+      (dolist (spot spots)
+        (goto-char (1+ (+ spot delta)))
+        (insert "X")
+        (setq delta (1+ delta)))
+      (let* ((s2 (buffer-snapshot))
+             (text2 (buffer-snapshot-text s2))
+             (hunks (buffer-snapshot-diff-hunks s1 s2 16))
+             (one (buffer-snapshot-diff-hunks s1 s2 1)))
+        (should (= (length hunks) 3))
+        (should (equal (buffer-snapshot--apply-hunks text1 hunks) text2))
+        ;; LIMIT 1 is the existing single-span contract.
+        (should (equal one (list (buffer-snapshot-diff s1 s2))))
+        (should (equal (buffer-snapshot--apply-hunks text1 one) text2))))))
+
+(ert-deftest buffer-snapshot-diff-hunks-limit-merges-nearest ()
+  (with-temp-buffer
+    (insert (make-string (* 8 4096) ?a))
+    (let* ((s1 (buffer-snapshot))
+           (text1 (buffer-snapshot-text s1))
+           (spots (list 4096 (* 4 4096) (* 7 4096)))
+           (delta 0))
+      (dolist (spot spots)
+        (goto-char (1+ (+ spot delta)))
+        (insert "X")
+        (setq delta (1+ delta)))
+      (let* ((s2 (buffer-snapshot))
+             (text2 (buffer-snapshot-text s2))
+             (two (buffer-snapshot-diff-hunks s1 s2 2)))
+        (should (= (length two) 2))
+        ;; The three edits are equally spaced, so the tie-break merges
+        ;; the first pair; the merged hunk covers the second edit too.
+        (should (= (aref (nth 0 two) 0) 4096))
+        (should (> (aref (nth 0 two) 1) (* 4 4096)))
+        (should (equal (buffer-snapshot--apply-hunks text1 two) text2))
+        (should-error (buffer-snapshot-diff-hunks s1 s2 0)
+                      :type 'args-out-of-range)
+        (should-error (buffer-snapshot-diff-hunks s1 s2 "x")
+                      :type 'wrong-type-argument)))))
+
+(ert-deftest buffer-snapshot-diff-hunks-random-batches ()
+  "Apply bounded hunks for batches of edits between two snapshots."
+  (random "worker-vm-hunks")
+  (let ((pieces ["a" "b" "Z" "飞" "中x" "é" "  "]))
+    (with-temp-buffer
+      (insert (make-string 12000 ?a))
+      (let ((prev (buffer-snapshot)))
+        (dotimes (_ 120)
+          (let ((text (buffer-snapshot-text prev)))
+            (dotimes (_ 5)
+              (let* ((len (buffer-size))
+                     (op (random 3)))
+                (pcase op
+                  (0
+                   (goto-char (1+ (random (1+ len))))
+                   (insert (aref pieces (random (length pieces)))))
+                  (1
+                   (when (> len 0)
+                     (let ((beg (random len)))
+                       (delete-region (1+ beg)
+                                      (1+ (min len (+ beg 1 (random 30))))))))
+                  (2
+                   (when (> len 0)
+                     (let ((beg (random len)))
+                       (delete-region (1+ beg)
+                                      (1+ (min len (+ beg 1 (random 30)))))
+                       (goto-char (1+ beg))
+                       (insert (aref pieces (random (length pieces))))))))))
+            (let* ((cur (buffer-snapshot))
+                   (ctext (buffer-snapshot-text cur))
+                   (hunks (buffer-snapshot-diff-hunks prev cur 6))
+                   (one (buffer-snapshot-diff-hunks prev cur 1)))
+              (should (<= (length hunks) 6))
+              (should (equal (buffer-snapshot--apply-hunks text hunks)
+                             ctext))
+              (should (equal one (list (buffer-snapshot-diff prev cur))))
+              (should (equal (buffer-snapshot--apply-hunks text one)
+                             ctext))
+              (setq prev cur))))))))
+
+(ert-deftest buffer-snapshot-diff-hunks-multibyte-toggle ()
+  (with-temp-buffer
+    (insert "aé")
+    (let* ((s1 (buffer-snapshot))
+           (chars1 (buffer-snapshot-chars s1)))
+      (set-buffer-multibyte nil)
+      (let* ((s2 (buffer-snapshot))
+             (text2 (buffer-snapshot-text s2))
+             (hunks (buffer-snapshot-diff-hunks s1 s2)))
+        (should (= (length hunks) 1))
+        (should (= (aref (nth 0 hunks) 0) 0))
+        (should (= (aref (nth 0 hunks) 1) chars1))
+        (should (eq (multibyte-string-p (aref (nth 0 hunks) 2))
+                    (multibyte-string-p text2)))))))
+
 (ert-deftest buffer-snapshot-rope-coalesces-edits ()
   "Scattered small edits do not add a leaf per edit."
   (with-temp-buffer

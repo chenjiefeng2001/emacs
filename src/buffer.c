@@ -2506,6 +2506,302 @@ rope_leaves_suffix (Lisp_Object *la, ptrdiff_t na,
   return suffix;
 }
 
+/* One replacement in the bounded multi-hunk diff.  The offsets are
+   0-based characters in the old text; NEXT links the live hunks in
+   ascending order.  */
+struct rope_hunk
+{
+  ptrdiff_t old_beg, old_end, new_beg, new_end;
+  ptrdiff_t next;
+};
+
+/* Open-addressed map from a shared leaf object to its new start.  */
+struct rope_anchor
+{
+  Lisp_Object key;
+  ptrdiff_t start;
+};
+
+/* Adjacent hunks with the smallest unchanged gap are merged first when
+   the raw diff has more hunks than the caller's limit.  */
+struct rope_merge
+{
+  ptrdiff_t gap;
+  ptrdiff_t index;
+};
+
+static uintptr_t
+rope_object_hash (Lisp_Object obj)
+{
+  /* Object identity, not text: only leaves shared by both ropes are
+     anchors, so hashing the tagged word is enough.  The shifts stay
+     below 32 bits so this also works on 32-bit builds.  */
+  uintptr_t w = (uintptr_t) XLI (obj);
+  w ^= w >> 17;
+  w *= (uintptr_t) 0x9e3779b1u;
+  w ^= w >> 11;
+  return w;
+}
+
+static void
+rope_anchor_insert (struct rope_anchor *table, ptrdiff_t size,
+		    Lisp_Object key, ptrdiff_t start)
+{
+  ptrdiff_t i = rope_object_hash (key) & (size - 1);
+  while (!NILP (table[i].key))
+    i = (i + 1) & (size - 1);
+  table[i].key = key;
+  table[i].start = start;
+}
+
+static bool
+rope_anchor_lookup (struct rope_anchor *table, ptrdiff_t size,
+		    Lisp_Object key, ptrdiff_t *start)
+{
+  ptrdiff_t i = rope_object_hash (key) & (size - 1);
+  while (!NILP (table[i].key))
+    {
+      if (BASE_EQ (table[i].key, key))
+	{
+	  *start = table[i].start;
+	  return true;
+	}
+      i = (i + 1) & (size - 1);
+    }
+  return false;
+}
+
+static bool
+rope_merge_less (const struct rope_merge *a, const struct rope_merge *b)
+{
+  if (a->gap != b->gap)
+    return a->gap < b->gap;
+  return a->index < b->index;
+}
+
+static void
+rope_merge_push (struct rope_merge *heap, ptrdiff_t *n,
+		 ptrdiff_t gap, ptrdiff_t index)
+{
+  ptrdiff_t i = (*n)++;
+  heap[i].gap = gap;
+  heap[i].index = index;
+  while (i > 0)
+    {
+      ptrdiff_t parent = (i - 1) / 2;
+      if (!rope_merge_less (&heap[i], &heap[parent]))
+	break;
+      struct rope_merge tmp = heap[i];
+      heap[i] = heap[parent];
+      heap[parent] = tmp;
+      i = parent;
+    }
+}
+
+static struct rope_merge
+rope_merge_pop (struct rope_merge *heap, ptrdiff_t *n)
+{
+  struct rope_merge top = heap[0];
+  heap[0] = heap[--(*n)];
+  ptrdiff_t i = 0;
+  for (;;)
+    {
+      ptrdiff_t left = 2 * i + 1, right = left + 1, best = i;
+      if (left < *n && rope_merge_less (&heap[left], &heap[best]))
+	best = left;
+      if (right < *n && rope_merge_less (&heap[right], &heap[best]))
+	best = right;
+      if (best == i)
+	break;
+      struct rope_merge tmp = heap[i];
+      heap[i] = heap[best];
+      heap[best] = tmp;
+      i = best;
+    }
+  return top;
+}
+
+static void
+rope_add_hunk (struct rope_hunk *hunks, ptrdiff_t *n,
+	       ptrdiff_t old_beg, ptrdiff_t old_end,
+	       ptrdiff_t new_beg, ptrdiff_t new_end)
+{
+  if (old_beg == old_end && new_beg == new_end)
+    return;
+  ptrdiff_t i = (*n)++;
+  hunks[i].old_beg = old_beg;
+  hunks[i].old_end = old_end;
+  hunks[i].new_beg = new_beg;
+  hunks[i].new_end = new_end;
+  hunks[i].next = -1;
+  if (i > 0)
+    hunks[i - 1].next = i;
+}
+
+/* Return up to LIMIT hunks describing the change from RA to RB, or nil
+   when the texts are equal.  SAME_MB is false when the two snapshots
+   use different byte representations, in which case the change is
+   replaced wholesale.  MB selects the replacement's representation.
+   Leaves shared by identity are anchors, so the scan is O(leaves) and
+   only the gaps between anchors are materialized.  */
+static Lisp_Object
+rope_diff_hunks (Lisp_Object ra, Lisp_Object rb, bool same_mb, bool mb,
+		 ptrdiff_t limit)
+{
+  ptrdiff_t ca = rope_chars (ra), cb = rope_chars (rb);
+  if (BASE_EQ (ra, rb) || (ca == 0 && cb == 0))
+    return Qnil;
+
+  struct rope_hunk *hunks;
+  ptrdiff_t nh = 0;
+
+  if (!same_mb)
+    {
+      nh = 0;
+      hunks = xnmalloc (2, sizeof *hunks);
+      rope_add_hunk (hunks, &nh, 0, ca, 0, cb);
+    }
+  else
+    {
+      ptrdiff_t na = rope_leaf_count (ra), nb = rope_leaf_count (rb);
+      Lisp_Object *la = xnmalloc (na + 1, sizeof *la);
+      Lisp_Object *lb = xnmalloc (nb + 1, sizeof *lb);
+      ptrdiff_t nla = 0, nlb = 0;
+      rope_collect_leaves (ra, la, &nla);
+      rope_collect_leaves (rb, lb, &nlb);
+
+      ptrdiff_t *sa = xnmalloc (nla + 1, sizeof *sa);
+      ptrdiff_t *sb = xnmalloc (nlb + 1, sizeof *sb);
+      sa[0] = 0;
+      for (ptrdiff_t i = 0; i < nla; i++)
+	sa[i + 1] = sa[i] + SCHARS (la[i]);
+      sb[0] = 0;
+      for (ptrdiff_t i = 0; i < nlb; i++)
+	sb[i + 1] = sb[i] + SCHARS (lb[i]);
+      eassert (sa[nla] == ca && sb[nlb] == cb);
+
+      ptrdiff_t prefix = rope_leaves_prefix (la, nla, lb, nlb);
+      ptrdiff_t suffix = rope_leaves_suffix (la, nla, lb, nlb);
+      eassert (prefix <= min (ca, cb));
+      ptrdiff_t room = min (ca, cb) - prefix;
+      if (suffix > room)
+	suffix = room;
+      ptrdiff_t beg = prefix;
+      ptrdiff_t old_end = ca - suffix;
+      ptrdiff_t new_end = cb - suffix;
+      if (old_end < beg)
+	old_end = beg;
+      if (new_end < beg)
+	new_end = beg;
+
+      hunks = xnmalloc (min (nla, nlb) + 2, sizeof *hunks);
+      if (beg < old_end || beg < new_end)
+	{
+	  /* Index new leaves fully inside the middle by object.  A
+	     leaf that was rebuilt with identical text but is not the
+	     same object is simply not an anchor; that makes the hunk
+	     larger, never wrong.  */
+	  ptrdiff_t anchors = 0;
+	  for (ptrdiff_t i = 0; i < nlb; i++)
+	    if (sb[i] >= beg && sb[i + 1] <= new_end)
+	      anchors++;
+	  struct rope_anchor *table = NULL;
+	  ptrdiff_t tsize = 0;
+	  if (anchors > 0)
+	    {
+	      tsize = 1;
+	      while (tsize < 2 * anchors)
+		tsize <<= 1;
+	      table = xnmalloc (tsize, sizeof *table);
+	      for (ptrdiff_t i = 0; i < tsize; i++)
+		table[i].key = Qnil;
+	      for (ptrdiff_t i = 0; i < nlb; i++)
+		if (sb[i] >= beg && sb[i + 1] <= new_end)
+		  rope_anchor_insert (table, tsize, lb[i], sb[i]);
+	    }
+
+	  ptrdiff_t old_cur = beg, new_cur = beg;
+	  for (ptrdiff_t i = 0; i < nla; i++)
+	    {
+	      if (sa[i] < beg || sa[i + 1] > old_end)
+		continue;
+	      ptrdiff_t start;
+	      if (!table
+		  || !rope_anchor_lookup (table, tsize, la[i], &start))
+		continue;
+	      if (start < new_cur || sa[i] < old_cur)
+		continue;
+	      if (sa[i] > old_cur || start > new_cur)
+		rope_add_hunk (hunks, &nh, old_cur, sa[i], new_cur, start);
+	      old_cur = sa[i + 1];
+	      new_cur = start + (sa[i + 1] - sa[i]);
+	    }
+	  if (old_cur < old_end || new_cur < new_end)
+	    rope_add_hunk (hunks, &nh, old_cur, old_end, new_cur, new_end);
+
+	  if (table)
+	    xfree (table);
+	}
+
+      xfree (sa);
+      xfree (sb);
+      xfree (la);
+      xfree (lb);
+    }
+
+  /* Merge the closest neighbours until at most LIMIT hunks remain.
+     The text between two hunks is anchored (equal in old and new), so
+     extending a hunk across it is valid.  */
+  if (nh > limit)
+    {
+      ptrdiff_t heap_n = 0;
+      struct rope_merge *heap = xnmalloc (2 * nh + 1, sizeof *heap);
+      for (ptrdiff_t i = 0; i + 1 < nh; i++)
+	{
+	  ptrdiff_t gap = hunks[i + 1].new_beg - hunks[i].new_end;
+	  eassert (gap >= 0);
+	  rope_merge_push (heap, &heap_n, gap, i);
+	}
+      while (nh > limit && heap_n > 0)
+	{
+	  struct rope_merge item = rope_merge_pop (heap, &heap_n);
+	  ptrdiff_t i = item.index, j = hunks[i].next;
+	  if (hunks[i].next == -2 || j < 0 || hunks[j].next == -2)
+	    continue;
+	  if (item.gap != hunks[j].new_beg - hunks[i].new_end)
+	    continue;
+	  hunks[i].old_end = hunks[j].old_end;
+	  hunks[i].new_end = hunks[j].new_end;
+	  hunks[i].next = hunks[j].next;
+	  hunks[j].next = -2;
+	  nh--;
+	  if (hunks[i].next >= 0)
+	    {
+	      ptrdiff_t k = hunks[i].next;
+	      ptrdiff_t gap = hunks[k].new_beg - hunks[i].new_end;
+	      eassert (gap >= 0);
+	      rope_merge_push (heap, &heap_n, gap, i);
+	    }
+	}
+      xfree (heap);
+    }
+
+  Lisp_Object result = Qnil;
+  if (nh > 0)
+    for (ptrdiff_t i = 0; i >= 0; i = hunks[i].next)
+      {
+	Lisp_Object replacement
+	  = rope_substring (rb, hunks[i].new_beg, hunks[i].new_end, mb);
+	Lisp_Object hunk = make_uninit_vector (3);
+	ASET (hunk, 0, make_fixnum (hunks[i].old_beg));
+	ASET (hunk, 1, make_fixnum (hunks[i].old_end));
+	ASET (hunk, 2, replacement);
+	result = Fcons (hunk, result);
+      }
+  xfree (hunks);
+  return Fnreverse (result);
+}
+
 DEFUN ("buffer-snapshot", Fbuffer_snapshot, Sbuffer_snapshot, 0, 1, 0,
        doc: /* Return an immutable snapshot of BUFFER's text.
 BUFFER defaults to the current buffer.  The snapshot is an opaque
@@ -2513,7 +2809,9 @@ BUFFER defaults to the current buffer.  The snapshot is an opaque
 `buffer-snapshot-buffer', `buffer-snapshot-modiff',
 `buffer-snapshot-multibyte', `buffer-snapshot-chars',
 `buffer-snapshot-bytes' and `buffer-snapshot-newlines' for its
-properties, and `buffer-snapshot-valid-p' to test optimistic validity.
+properties, `buffer-snapshot-diff' or `buffer-snapshot-diff-hunks' for
+the change to another snapshot, and `buffer-snapshot-valid-p' to test
+optimistic validity.
 The snapshot ignores narrowing.
 
 Taking the snapshot is O(1) once the buffer's rope exists (the first
@@ -2663,7 +2961,9 @@ the span walks one pointer per leaf (about 4096 characters each) and
 compares no unchanged bytes, then only the changed characters are
 materialized into REPLACEMENT.  A single edit therefore costs
 O(leaves + changed characters) with a small constant, instead of
-O(text) byte copying.  */)
+O(text) byte copying.  Use `buffer-snapshot-diff-hunks' when the
+change may consist of several distant edits and a bounded list of
+smaller replacements is preferable.  */)
   (Lisp_Object old, Lisp_Object new)
 {
   CHECK_BUFFER_SNAPSHOT (old);
@@ -2721,6 +3021,46 @@ O(text) byte copying.  */)
   ASET (result, 1, make_fixnum (old_end));
   ASET (result, 2, replacement);
   return result;
+}
+
+DEFUN ("buffer-snapshot-diff-hunks", Fbuffer_snapshot_diff_hunks,
+       Sbuffer_snapshot_diff_hunks, 2, 3, 0,
+       doc: /* Return text differences from OLD to NEW as at most LIMIT hunks.
+Each hunk is a vector [BEG END REPLACEMENT] with the same meaning as
+`buffer-snapshot-diff': delete characters [BEG,END) from OLD's text and
+insert REPLACEMENT at BEG.  BEG and END are 0-based character offsets
+into OLD, not into the text produced by earlier hunks, and the hunks
+are returned in ascending order.  When applying them, add the sum of
+\(length(REPLACEMENT) - (END - BEG)) of all preceding hunks to each BEG
+and END.
+
+LIMIT defaults to 16 and must be positive.  If the change has more
+disjoint hunks than LIMIT, the adjacent hunks separated by the shortest
+unchanged runs are merged until LIMIT remain; a merged hunk includes
+the unchanged text between its parts.  A change of the multibyte
+representation is always one hunk covering all of OLD.
+
+The scan anchors on leaf strings that both snapshots share and skips
+them by identity, so it costs O(leaves) plus the changed characters,
+not O(text).  It returns nil when the texts are equal.  Property-only
+changes do not change the text and yield nil.  */)
+  (Lisp_Object old, Lisp_Object new, Lisp_Object limit)
+{
+  CHECK_BUFFER_SNAPSHOT (old);
+  CHECK_BUFFER_SNAPSHOT (new);
+  ptrdiff_t lim = 16;
+  if (!NILP (limit))
+    {
+      CHECK_FIXNUM (limit);
+      lim = XFIXNUM (limit);
+      if (lim < 1)
+	args_out_of_range (limit, limit);
+    }
+  struct Lisp_Buffer_Snapshot *o = XBUFFER_SNAPSHOT (old);
+  struct Lisp_Buffer_Snapshot *n = XBUFFER_SNAPSHOT (new);
+  return rope_diff_hunks (o->rope, n->rope,
+			  EQ (o->multibyte, n->multibyte),
+			  !NILP (n->multibyte), lim);
 }
 
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
@@ -7286,6 +7626,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_text);
   defsubr (&Sbuffer_snapshot_substring);
   defsubr (&Sbuffer_snapshot_diff);
+  defsubr (&Sbuffer_snapshot_diff_hunks);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
