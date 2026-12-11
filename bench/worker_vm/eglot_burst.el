@@ -31,10 +31,14 @@
 (require 'cl-lib)
 
 ;; Optional MPS pause-time override, e.g. EB_PAUSE=0.001.  Section 30
-;; shows that the default 10 ms target produces the 18-22 ms tails.
-(when (and (getenv "EB_PAUSE") (fboundp 'igc--set-pause-time))
-  (igc--set-pause-time (string-to-number (getenv "EB_PAUSE")))
-  (princ (format "EBG|pause|seconds=%s\n" (getenv "EB_PAUSE"))))
+;; shows that the default 10 ms target produces the 18-22 ms tails.  An
+;; empty value means "leave the default": `string-to-number' would turn
+;; it into 0, which disables the target and stalls the UI for hundreds
+;; of milliseconds (see section 31.3).
+(let ((pause (getenv "EB_PAUSE")))
+  (when (and pause (not (equal pause "")) (fboundp 'igc--set-pause-time))
+    (igc--set-pause-time (string-to-number pause))
+    (princ (format "EBG|pause|seconds=%s\n" pause))))
 
 (defvar egb--filter-times nil
   "Milliseconds spent in each `jsonrpc--process-filter' call.")
@@ -56,7 +60,10 @@
 
 (defvar egb--rounds (string-to-number (or (getenv "EB_ROUNDS") "3")))
 
-(defvar egb--burst-sizes '(1 8 32 64))
+(defvar egb--burst-sizes
+  (if (getenv "EB_SIZES")
+      (mapcar #'string-to-number (split-string (getenv "EB_SIZES") "," t))
+    '(1 8 32 64)))
 
 (defun egb--write-fixture (file)
   (with-temp-file file
@@ -118,6 +125,170 @@ TICKS is newest first, as built by pushes."
 (advice-add 'jsonrpc--process-filter :around #'egb--advice-filter)
 (advice-add 'jsonrpc--json-read :around #'egb--advice-read)
 
+;; Optional frame-and-forward decode, section 31.  With EB_DECODE=worker
+;; the process filter only frames messages and forwards the raw body to
+;; an isolated worker; the worker parses and yields after each message,
+;; and a UI timer drains and dispatches the results.  The default path
+;; is untouched.
+(defvar egf--req nil)
+(defvar egf--rep nil)
+(defvar egf--conn nil)
+(defvar egf--worker nil)
+(defvar egf--timer nil)
+(defvar egf--parse-times nil)
+(defvar egf--forwarded 0)
+(defvar egf--forward-times nil)
+(defvar egf--drain-times nil)
+
+(defun egf--worker-loop (req rep)
+  (let (done)
+    (while (not done)
+      (let ((item (channel-receive req)))
+        (if (eq item 'stop)
+            (setq done t)
+          (let* ((body (nth 0 item))
+                 (t0 (float-time))
+                 (message
+                  (condition-case nil
+                      (with-temp-buffer
+                        (set-buffer-multibyte nil)
+                        (insert body)
+                        (goto-char (point-min))
+                        (json-parse-buffer :object-type 'plist
+                                           :null-object nil
+                                           :false-object :json-false))
+                    (error nil)))
+                 (ms (* 1000.0 (- (float-time) t0))))
+            (channel-send rep (list body ms message))
+            (thread-yield)))))))
+
+(defun egf--drain ()
+  (when egf--conn
+    (while (channel-pending-p egf--rep)
+      (let* ((item (channel-receive egf--rep))
+             (body (nth 0 item))
+             (ms (nth 1 item))
+             (message (nth 2 item)))
+        (push ms egf--parse-times)
+        (push (float-time) egf--drain-times)
+        ;; Do not call `jsonrpc-connection-receive' here: the bench
+        ;; only needs to know when a reply was decoded, and a sync
+        ;; continuation would have to throw from this timer.  Count
+        ;; replies (messages with an id) instead.
+        (when (and message (plist-get message :id))
+          (cl-incf egb--done))))))
+
+(defun egf--process-filter (proc string)
+  "Frame messages for PROC and forward bodies to the decode worker."
+  (let ((t0 (float-time))
+        (reads egf--forwarded))
+    (prog1 (egf--filter-body proc string)
+      (push (* 1000.0 (- (float-time) t0)) egb--filter-times)
+      (push (- egf--forwarded reads) egb--filter-msgs))))
+
+(defun egf--filter-body (proc string)
+  ;; Re-entering the filter would inspect a partially framed buffer, so
+  ;; defer instead, the way `jsonrpc--process-filter' does.
+  (if jsonrpc--in-process-filter
+      (run-at-time 0 nil #'egf--process-filter proc string)
+    (when (buffer-live-p (process-buffer proc))
+    (with-current-buffer (process-buffer proc)
+      (let* ((conn (process-get proc 'jsonrpc-connection))
+             (expected-bytes (jsonrpc--expected-bytes conn)))
+        (setq egf--conn conn)
+        (save-excursion
+          (goto-char (process-mark proc))
+          (let ((inhibit-read-only t)) (insert string))
+          (set-marker (process-mark proc) (point)))
+        (unwind-protect
+            (let (done)
+              (while (not done)
+                (cond
+                 ((not expected-bytes)
+                  (setq expected-bytes
+                        (and (search-forward-regexp
+                              (rx bol "Content-Length: " (group (+ digit))
+                                  "\r\n"
+                                  (* (* (not (in ":\n"))) ": "
+                                     (* (not (in "\r\n"))) "\r\n")
+                                  "\r\n")
+                              (+ (point) 100)
+                              t)
+                             (string-to-number (match-string 1))))
+                  (unless expected-bytes
+                    (setq done :waiting)))
+                 (t
+                  (let ((available-bytes (- (position-bytes (process-mark proc))
+                                            (position-bytes (point)))))
+                    (cond
+                     ((>= available-bytes expected-bytes)
+                      (let* ((message-end
+                              (byte-to-position
+                               (+ (position-bytes (point)) expected-bytes)))
+                             (body (buffer-substring-no-properties
+                                    (point) message-end)))
+                        (channel-send egf--req (list body))
+                        (cl-incf egf--forwarded)
+                        (push (float-time) egf--forward-times)
+                        (goto-char message-end)
+                        (let ((inhibit-read-only t))
+                          (delete-region (point-min) (point)))
+                        (setq expected-bytes nil)))
+                     (t (setq done :waiting))))))))
+          (setf (jsonrpc--expected-bytes conn) expected-bytes)))
+      ;; Do not wait for the next timer tick to collect what the worker
+      ;; may already have decoded.
+      (run-at-time 0 nil #'egf--drain)))))
+
+(defun egf--start ()
+  (setq egf--req (make-channel)
+        egf--rep (make-channel)
+        egf--worker (make-thread
+                     (lambda () (egf--worker-loop egf--req egf--rep))
+                     "egf-worker" nil t)
+        egf--timer (run-at-time 0 0.005 #'egf--drain))
+  (advice-add 'jsonrpc--process-filter :override #'egf--process-filter))
+
+(defun egf--stop ()
+  (when egf--timer (cancel-timer egf--timer))
+  (advice-remove 'jsonrpc--process-filter #'egf--process-filter)
+  (when egf--worker
+    (channel-send egf--req 'stop)
+    (thread-join egf--worker)))
+
+(defun egf--report (tag)
+  (let* ((times (sort (copy-sequence egf--parse-times) #'<))
+         (n (length times)))
+    (when (> n 0)
+      (princ (format "EGW|%s|worker-parse|n=%d|p50=%.2f|p99=%.2f|max=%.2f|forwarded=%d\n"
+                     tag n
+                     (egb--percentile times 0.5)
+                     (egb--percentile times 0.99)
+                     (car (last times))
+                     egf--forwarded)))
+    (let* ((fwd (nreverse (copy-sequence egf--forward-times)))
+           (drn (nreverse (copy-sequence egf--drain-times))))
+      (when fwd
+        (let* ((gaps (let (out (l fwd))
+                       (while (cdr l)
+                         (push (- (cadr l) (car l)) out)
+                         (setq l (cdr l)))
+                       (nreverse out)))
+               (gs (sort (copy-sequence gaps) #'<))
+               (lags (cl-loop for f in fwd for d in drn
+                              collect (- d f)))
+               (ls (sort (copy-sequence lags) #'<)))
+          (princ (format
+                  (concat "EGW|%s|flow|n=%d|fwd-span=%.1f|fwd-gap-p99=%.2f|"
+                          "fwd-gap-max=%.2f|drain-span=%.1f|lag-p99=%.2f|lag-max=%.2f\n")
+                  tag (length fwd)
+                  (* 1000.0 (- (car (last fwd)) (car fwd)))
+                  (* 1000.0 (if gs (egb--percentile gs 0.99) 0.0))
+                  (* 1000.0 (if gs (car (last gs)) 0.0))
+                  (* 1000.0 (- (car (last drn)) (car drn)))
+                  (* 1000.0 (if ls (egb--percentile ls 0.99) 0.0))
+                  (* 1000.0 (if ls (car (last ls)) 0.0)))))))))
+
 (defun egb--report (tag k logging drain)
   "Print one burst report for TAG, K requests, LOGGING on or off, DRAIN ms."
   (let* ((ftimes (sort (copy-sequence egb--filter-times) #'<))
@@ -126,14 +297,14 @@ TICKS is newest first, as built by pushes."
          (gsorted (sort (copy-sequence gaps) #'<))
          (fn (length ftimes))
          (gn (length gsorted))
-         (p (lambda (list p) (egb--percentile list p)))
+         (p (lambda (list p) (if list (egb--percentile list p) 0.0)))
          (over16 (cl-count-if (lambda (g) (> g 0.016)) gaps))
          (over5 (cl-count-if (lambda (g) (> g 0.005)) gaps))
          (fsum (cl-reduce #'+ ftimes :initial-value 0.0))
          (fmax (if ftimes (car (last ftimes)) 0.0))
          (mmax (if fmsgs (apply #'max fmsgs) 0))
          (rtimes (sort (copy-sequence egb--read-times) #'<))
-         (rp99 (funcall p rtimes 0.99))
+         (rp99 (if rtimes (funcall p rtimes 0.99) 0.0))
          (rmax (if rtimes (car (last rtimes)) 0.0)))
     (princ (format
             (concat "EGB|%s|k=%d|log=%s|filters=%d|reads=%d|"
@@ -159,7 +330,11 @@ LOGGING selects the JSONRPC events log."
         egb--filter-msgs nil
         egb--json-reads 0
         egb--ticks nil
-        egb--done 0)
+        egb--done 0
+        egf--parse-times nil
+        egf--forwarded 0
+        egf--forward-times nil
+        egf--drain-times nil)
   (egb--set-logging server logging)
   (let* ((params (egb--doc-symbol-params))
          (timer (run-at-time 0 0.005 #'egb--tick))
@@ -181,12 +356,15 @@ LOGGING selects the JSONRPC events log."
             (accept-process-output nil 0.001))
           (setq drain (* 1000.0 (- (float-time) t0))))
       (cancel-timer timer))
-    (egb--report tag k logging drain)))
+    (egb--report tag k logging drain)
+    (when egf--req
+      (egf--report tag))))
 
 (let* ((dir (file-name-as-directory (make-temp-file "eglot-burst-" t)))
        (file (expand-file-name "main.c" dir))
        (default-directory dir)
-       (jsonrpc-default-request-timeout 30))
+       (jsonrpc-default-request-timeout
+        (if (equal (getenv "EB_DECODE") "worker") 3600 30)))
   (make-directory (expand-file-name ".git" dir))
   (egb--write-fixture file)
   (with-current-buffer (find-file-noselect file)
@@ -200,12 +378,20 @@ LOGGING selects the JSONRPC events log."
       ;; documentSymbol reply is much slower than steady state.
       (dotimes (_ 3)
         (eglot--request server :textDocument/documentSymbol params))
+      ;; Switch to frame-and-forward only after the handshake and warm-up,
+      ;; which are synchronous `jsonrpc-request' calls.
+      (when (equal (getenv "EB_DECODE") "worker")
+        (egf--start))
       (dotimes (round egb--rounds)
         (dolist (k egb--burst-sizes)
           (dolist (logging '(nil t))
             (egb--burst server k logging
                         (format "round%d-%s" round
                                 (if logging "log" "nolog"))))))
+      ;; Go back to the inline filter before the synchronous shutdown
+      ;; handshake, whose reply the forward path would not dispatch.
+      (when egf--worker
+        (egf--stop))
       (eglot-shutdown server nil 3)
       (accept-process-output nil 1)))
   (delete-directory dir t))

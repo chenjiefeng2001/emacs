@@ -3753,3 +3753,204 @@ minor-fault counts) before changing `jsonrpc`; if it is heap commit,
 the fix is arena tuning or pre-commit, not another decoder.
 
 The branch is `feature/worker-vm-hunks`, on top of `cb2428823ab`.
+
+### 31. Frame-and-forward moves the parse but not the lock (2026-12-12)
+
+Section 30 ended with a prediction: if the burst tail is the parse
+itself, then moving the parse to a worker should take it out of
+`jsonrpc--process-filter`, and the remaining UI gap should be the
+collector's pause target, which a shorter target can bound.  This
+section builds that prototype into §28's bench and measures it on the
+same workload.  Half of the prediction holds.
+
+`EB_DECODE=worker` replaces the process filter with one that only
+frames complete messages, copies each raw body across a channel, and
+parses it with `json-parse-buffer` in an isolated worker that yields
+after every message.  A UI timer drains decoded messages and counts
+replies.  The worker starts after the handshake and the warm-up
+requests, so only the burst goes through it.  Three arms, one fresh
+process per run, `taskset -c 4`, three runs of three rounds per cell:
+
+- `inline` — §28's default path.
+- `worker` — frame-and-forward, default pause target.
+- `worker-p1` — frame-and-forward with `EB_PAUSE=0.001`.
+
+Table 31.1 gives per-cell medians over the nine rounds.  `gap` is the
+longest interval between two iterations of the UI loop, `filter` the
+longest single `jsonrpc--process-filter` call, and `wmax` the longest
+single parse inside the worker.
+
+| arm | k | log | gap (ms) | >16 ms | filter (ms) | wmax (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| inline | 1 | off | 5.2 | 0/9 | 0.9 | -- |
+| inline | 1 | on | 5.6 | 3/9 | 0.9 | -- |
+| inline | 8 | off | 12.6 | 3/9 | 1.0 | -- |
+| inline | 8 | on | 7.9 | 3/9 | 1.6 | -- |
+| inline | 32 | off | 18.7 | 6/9 | 14.3 | -- |
+| inline | 32 | on | 31.6 | 7/9 | 11.9 | -- |
+| inline | 64 | off | 43.3 | 8/9 | 28.8 | -- |
+| inline | 64 | on | 46.8 | 9/9 | 43.4 | -- |
+| worker | 1 | off | 5.1 | 0/9 | 0.1 | 0.5 |
+| worker | 1 | on | 5.6 | 3/9 | 0.1 | 0.5 |
+| worker | 8 | off | 5.9 | 2/9 | 0.1 | 0.7 |
+| worker | 8 | on | 5.3 | 0/9 | 0.1 | 0.6 |
+| worker | 32 | off | 19.6 | 5/9 | 0.4 | 10.7 |
+| worker | 32 | on | 16.1 | 6/9 | 0.2 | 12.0 |
+| worker | 64 | off | 26.9 | 8/9 | 1.5 | 12.5 |
+| worker | 64 | on | 28.4 | 8/9 | 9.6 | 25.3 |
+| worker-p1 | 1 | off | 5.2 | 0/9 | 0.1 | 0.5 |
+| worker-p1 | 1 | on | 5.5 | 2/9 | 0.1 | 0.7 |
+| worker-p1 | 8 | off | 6.2 | 0/9 | 0.2 | 0.7 |
+| worker-p1 | 8 | on | 5.5 | 0/9 | 0.2 | 0.9 |
+| worker-p1 | 32 | off | 31.1 | 9/9 | 1.3 | 27.3 |
+| worker-p1 | 32 | on | 31.8 | 8/9 | 1.3 | 28.3 |
+| worker-p1 | 64 | off | 30.4 | 9/9 | 14.2 | 27.0 |
+| worker-p1 | 64 | on | 30.7 | 9/9 | 1.9 | 27.0 |
+
+The filter cost collapses as designed: at the cells that used to fail
+it drops from 12–43 ms to 0.2–9.6 ms, and the mux never parses more
+than one message per call, so the UI thread no longer walks 67 KB
+inside a process event.  At k=8 the worker arm meets the gate in
+every logged round (0/9) and in 7/9 unlogged, versus 3/9 inline, so
+the split is a real win in the range where eglot actually batches:
+document sync, diagnostics and small requests.
+
+The gap does not follow.  In the paired run of §31.1, over all 64
+high-k rounds, no round had a worker parse above 16 ms with a UI gap
+at or below it (0 cases), the two correlate at r=0.90, and the gap
+exceeds the parse by 4.7 ms at the median.  Twenty of the 64 rounds
+had a gap above 16 ms while the parse stayed under it; that is
+consistent with the UI's own collections, which §30 measured at
+18–22 ms at this target, so one collection is already enough.
+
+The reason is structural.  An isolated worker gets private global
+slots, but Lisp still runs under `global_lock`, so `json-parse-buffer`
+in the worker excludes the UI for its whole duration.  Yielding
+between messages is too coarse: one 67 KB reply is a single
+uninterruptible call, and §31.2 shows its p99 is 9–22 ms even in
+isolation.  Frame-and-forward therefore removes the parse from the
+*filter* (and from the filter's own re-entrancy budget) without
+removing it from the *lock*.
+
+#### 31.1 A short pause target does not help the decode arm
+
+The three arms above ran sequentially, so the `worker-p1` column
+could be host drift.  Re-ran `worker` and `worker-p1` as an
+interleaved A/B: four blocks, two fresh processes each, two rounds per
+cell, alternating order within a block, still pinned to one core.
+
+| k | log | arm | >16 ms | gap (ms) | wmax (ms) |
+| --- | --- | --- | --- | --- | --- |
+| 32 | off | worker | 4/8 | 21.5 | 2.4 |
+| 32 | off | worker-p1 | 8/8 | 25.5 | 6.5 |
+| 32 | on | worker | 5/8 | 21.7 | 10.9 |
+| 32 | on | worker-p1 | 8/8 | 31.6 | 26.0 |
+| 64 | off | worker | 6/8 | 26.8 | 11.8 |
+| 64 | off | worker-p1 | 7/8 | 31.8 | 25.8 |
+| 64 | on | worker | 7/8 | 30.3 | 27.1 |
+| 64 | on | worker-p1 | 8/8 | 28.5 | 25.6 |
+
+The paired difference (worker-p1 minus worker) is +5.3 ms at the
+median for k=32 and +2.6 ms for k=64.  Only the two first-block cells
+favour `worker-p1`, by 78 and 93 ms, and both are cold-start outliers
+in the `worker` arm (106 and 129 ms) rather than wins for the shorter
+target.  So on this workload a 1 ms target is neutral to worse, and
+it raises the failure rate at k=32 from 4–5/8 to 8/8.
+
+This reverses §30's synthetic result, and the reason is the lock.  In
+the idle loop the collection was the only work, so bounding each
+pause bounded the gap.  In a decode burst the collection is triggered
+by the parse's own allocation; slicing it more finely does not let
+the UI in, because the UI cannot run until the parse releases
+`global_lock`, and it adds preemption points inside the critical
+section.  `wmax` rises accordingly (2.4→6.5 ms at k=32 off), and the
+gap follows `wmax`.  A pause target can make the UI's *own* pauses
+short; it cannot shorten a lock hold that some other thread owns.
+
+#### 31.2 Where the parse time goes
+
+§30.2 asked whether the slow parse is arena commit or parser
+self-time.  `bench/worker_vm/parse_cost.el` measures one 69 KB
+`json-parse-buffer` per iteration and records the wall time, the
+minor-fault delta from `/proc/self/stat`, and the deltas of
+`committed` and `spare-committed` from `igc-info`.  Three fresh
+processes per arm, 200 iterations:
+
+| arm | p50 (ms) | p99 (ms) | max (ms) | slow commit | fast commit | corr |
+| --- | --- | --- | --- | --- | --- | --- |
+| plain | 0.6–1.0 | 9.7–22.1 | 10.0–22.3 | 79–86 KB | 0.5–11 KB | 0.38–0.86 |
+| pause1 | 0.5 | 9.2–9.9 | 9.6–10.5 | 62–94 KB | 0.5–2.3 KB | 0.65–0.87 |
+| warm | 0.5 | 8.3–9.4 | 8.6–10.3 | 150–360 KB | 3.4–5.2 KB | 0.66–0.73 |
+
+The median parse is 0.5–1.0 ms; the tail is 10–30× that, and the
+slow parses are the ones that allocate: they commit 79–86 KB against
+0.5–11 KB for the rest, with a correlation of 0.8 or better in the
+clean runs.  Minor faults are also higher on slow parses
+(21–51 versus 8–31) but correlate weakly (0.09–0.47), so first-touch
+page faults are a symptom of the commit, not the whole cost.
+
+The arena ramps, it does not leak.  `committed` grows by 17–19 MB
+over 200 parses while `spare-committed` grows from 8 KB to 13–15 MB,
+and on 800 iterations the spare settles near 4 MB with the arena at
+about 38 MB.  That is one-off growth to a steady state, not
+per-message retention.
+
+The `warm` arm is the control the first version of this bench got
+wrong: holding 64 MB live changed the collector's behaviour instead
+of pre-committing the pages the parse needs.  Touching and releasing
+64 MB first is not reproducible either — one run gave the memory back
+(committed fell 50 MB) and two kept it — so "pre-commit" is not a
+demonstrated fix.  What the data supports is narrower: the tail is
+allocation inside the parse, so the lever is the arena's commit
+policy, not the parser and not another decoder.
+
+#### 31.3 What would actually fix it
+
+The measurement rules out the cheap option.  A `jsonrpc` rewrite that
+only moves `json-parse-buffer` to a thread buys the filter cost and
+the k≤8 cells, but it cannot move the 16 ms gate at k≥32, because the
+gate is now the worker's lock hold.  Three routes remain, in
+increasing order of cost:
+
+1. A parser that can release the lock mid-message, i.e. an
+   incremental decoder that yields between chunks.  `json-parse-buffer`
+   is monolithic, so this is a C change plus a re-entrancy contract.
+2. Per-VM Lisp execution, so a worker's parse does not take
+   `global_lock`.  That is the ownership work already sketched in
+   §23.6 and §27.2, and §31 gives it a concrete budget: it must keep
+   a 67 KB parse's p99 under about 11 ms, because the UI's own
+   collections already spend 5 ms of a 16 ms frame.
+3. Decode out of process and ship a cheaper binary form, replacing
+   JSON parsing on the UI thread with a linear reader.  This is the
+   `:binary` case of the wire/binary split, and it stays inside the
+   existing process-boundary rule.
+
+The shape to keep is frame-and-forward.  It is the only arm that
+keeps the filter flat, it wins outright at k≤8, and it composes with
+whichever of the three routes comes first.  What it must not be sold
+as is a fix for the 16 ms gate on large replies.
+
+#### 31.4 Limits
+
+The burst is a batch loop, not a pty, and the payload is one repeated
+67 KB `documentSymbol` reply, so absolute numbers are not a native
+Linux UI baseline.  The worker arm counts decoded replies instead of
+calling `jsonrpc-connection-receive`, so its drain time is not
+comparable to `inline` and is not used; a production version would
+also have to dispatch from somewhere other than a timer, because the
+synchronous `jsonrpc-request` continuation expects to throw from the
+filter's dynamic extent.  The 5 ms drain timer also delays a decoded
+reply by 3–27 ms after the filter forwarded it, which is latency a
+real dispatch path would inherit.  The timer sets the low-k floor
+(5.0–5.6 ms), so k=1 says nothing about the gate beyond "no
+regression".  The three-arm run was sequential; §31.1's interleaved
+run is the one to trust for the pause-target comparison, and it has
+only eight rounds per cell.  `parse_cost.el` reads
+`/proc/self/stat` inside the measured window, which adds a small
+fixed cost per iteration.  Finally, an empty `EB_PAUSE` used to parse
+as 0 — an unbounded target — and stalled the UI for 100–800 ms; the
+bench now treats an empty value as unset.
+
+The branch is `feature/worker-vm-hunks`; this section's bench is
+`bench/worker_vm/eglot_burst.el` and `parse_cost.el` on top of
+`751a1e9b625`.
