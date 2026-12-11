@@ -3235,13 +3235,15 @@ for completion and 50 for symbols:
 
 | payload | bytes | per parse |
 | --- | --- | --- |
-| completion | 17 432 | 0.55–0.57 ms |
-| documentSymbol | 67 444 | 1.7–2.6 ms |
+| completion | 17 432 | 0.25–0.57 ms |
+| documentSymbol | 67 444 | 0.90–2.6 ms |
 
 The 0.55 ms figure matches the 30 profile samples over 60 requests
-within the sampling resolution.  Parse time scales with payload, so a
-large symbol response is the regime where moving decode off the UI
-thread would actually show.
+within the sampling resolution.  A later run on the same host measured
+0.25 and 0.90 ms, so these are ranges, not constants; the ratio still
+tracks payload.  Parse time scales with payload, so a large symbol
+response is the regime where moving decode off the UI thread would
+actually show.
 
 #### 26.4 Verdict
 
@@ -3269,3 +3271,127 @@ and this path does not yet use the snapshot/patch protocol, so no UI
 latency gate is claimed.
 
 The branch is `feature/worker-vm-hunks`, on top of `3e5c6c18c4e`.
+
+### 27. A worker only helps if it yields: JSON decode holds the lock (2026-12-11)
+
+Section 26 concluded that the worker should own JSON decode and the
+`jsonrpc` events log.  This section tests whether a same-process worker
+can actually absorb that work.  It cannot do so by simple offload: an
+isolated VM gives the worker private global *slots*, but Lisp execution
+still runs under the one global lock, and `json-parse-buffer` holds that
+lock for the whole parse.
+
+`bench/worker_vm/worker_interference.el` makes this measurable.  A
+synthetic completion array of 582 032 bytes (6 000 items) stands in for
+a large LSP payload.  The main thread performs a tiny edit and yields to
+other threads on every iteration, like an idle UI event loop.  The same
+decode runs four ways: inline on the main thread, on an isolated worker
+that never yields, on a worker that yields after each whole payload, and
+on a worker that decodes the payload in four chunks and yields between
+chunks.  The reported wait is read from the worker-VM counters
+`worker-ui-lock-waits', `-wait-us', `-max-us', `-blocks', `-block-us',
+`-spin-us' and `worker-ui-handoffs' (§10.1, §10.2), so it is exactly
+the time the main thread spends contending for the global lock; wall
+clock around `thread-yield` would also include OS scheduling and GC
+pauses.  Each arm runs in a fresh process, pinned with `taskset -c 4`,
+three times:
+
+    WI_ARM=worker-chunk taskset -c 4 ./src/emacs -Q --batch \
+      -l bench/worker_vm/worker_interference.el
+
+Without `WI_ARM` all arms run in one process.
+
+#### 27.1 Lock holds
+
+| arm | lock waits | mean wait | worst wait in arm | blocked total | decodes |
+| --- | --- | --- | --- | --- | --- |
+| baseline | 0 | — | 0 | 0 | — |
+| inline (main) | 0 | — | 0 | 0 | 62–67 |
+| worker, no yield | 1 | 585–618 ms | 585–618 ms | 585–618 ms | 71–73 |
+| worker, yield per payload | 7–9 | 18.5–21.9 ms | 25.3–31.6 ms | 130–192 ms | 37–44 |
+| worker, yield per quarter | 10–13 | 1.1–1.4 ms | 1.7–1.9 ms | 12.1–14.8 ms | 192–204 |
+
+The "worst wait in arm" column is the new value of
+`worker-ui-lock-wait-max-us' in that fresh process.  Every contended
+wait fell back to the blocking mutex; the spin column is 4–74 us for
+the whole arm, so the numbers are block time, not a polling artefact.
+
+The result is not subtle.  A worker that never yields holds the lock
+for the whole measurement: the main thread makes one 585–618 ms wait
+and never runs Lisp again until the arm ends.  That is worse than doing
+the decode inline, where the main thread at least interleaves its own
+work.  Yielding once per 582 KB payload only hands the lock over at
+payload granularity, so the UI still waits one whole decode, 25–32 ms
+at worst.  Splitting into four 145 KB decodes with a yield between
+them drops the mean wait to 1.1–1.4 ms and the arm maximum to under
+2 ms; the UI is locked out for one chunk, not one payload.
+
+That last figure is not unconditional: repeating all five arms in one
+process instead of fresh ones, after two earlier decode arms, once put
+the chunked arm at a 12 ms mean for the same number of waits.  Heap
+state can turn a few chunk decodes into a multi-chunk stall (see
+§27.2); chunking makes the common case short, it does not remove a
+periodic process-wide cost.
+
+#### 27.2 Why one decode is 3.7 ms at the median but ~40 ms at the tail
+
+The decode cost is not steady.  Fifty iterations of the same payload,
+same process:
+
+| payload | mean | p50 | p99 / max |
+| --- | --- | --- | --- |
+| 582 KB whole | 9.1–10.5 ms | 3.7–4.2 ms | 39–45 ms |
+| 4 × 145 KB chunks | 6.5–7.0 ms | 4.1–4.4 ms | 20–25 ms |
+
+The distribution is bimodal: most decodes are near the median and a
+few are about ten times slower.  Because that tail appears in every
+run (inline work gaps exceed 16 ms 10–12 times per 0.6 s arm, with
+maxima of 37–41 ms), it is a periodic cost in the process, not only
+host noise.  Under this MPS build the Lisp-visible GC counters cannot
+observe MPS/IGC pauses (§10.1), so this measurement cannot say whether
+the tail is collection, an allocation slow path, or the host; it is
+honest only to call it a periodic cost that the lock wait inherits.
+
+Chunking lowers the p99 from about 40 ms to about 20–25 ms, which is
+still above a 16 ms gate.  To meet 16 ms with this design the chunks
+must be finer (roughly 32–64 KB, nine to eighteen chunks per payload),
+or the decode must happen outside the global lock.  Fine chunks also
+let the cancel path (§25.7) interrupt between chunks instead of after a
+whole payload.
+
+#### 27.3 What this changes about section 26
+
+Section 26's conclusion stands but needs a qualifier: the production
+worker can own JSON decode and event logging, but only with bounded
+chunks and a yield between them, because the decode itself holds the
+global lock.  Moving the work to a worker and leaving it in one call
+would make the UI stall worse, not better.  The events log is a smaller
+instance of the same rule: formatting a 17 KB response costs about
+0.5 ms of lock hold, which is inside the gate; formatting 67 KB costs
+proportionally more.
+
+Two options follow, and they need different evidence:
+
+- **Chunked cooperative decode.**  Keep the decoder on the worker, make
+  it yield every N bytes, and treat each chunk as a cancellation point.
+  The gate then depends on the chunk's p99, not the payload's size.
+- **Decode outside the lock.**  Parse in C under a per-VM lock while
+  the result is built in shared heap, or adopt the C-memory/ARC rope
+  direction so that the parse does not contend for the global lock at
+  all.  This is the expensive change and needs the MPS allocation
+  breakdown that is still missing (§23.6).
+
+#### 27.4 Limits
+
+The payload is synthetic; the host is WSL2 pinned to one CPU, not
+native Linux; eglot and clangd are not in this loop; and the lock
+counters observe only mutex contention.  This bench is batch, not the
+pty UI measurement of section 10, so it makes no UI p99 claim; it
+measures only how long the main thread is locked out.  GC pauses and
+OS scheduling while the main thread is off-CPU are therefore *not*
+counted, so the wall-clock work gaps in the same runs can exceed the
+lock waits even in the baseline arm (16–20 ms).  The comparison
+between arms is still sound because each arm was repeated in a fresh
+process, and the ordering of the effects held across those repeats.
+
+The branch is `feature/worker-vm-hunks`, on top of `fe268bcc871`.
