@@ -24,6 +24,11 @@
 
 (require 'cl-lib)
 
+;; Optional MPS pause-time override, e.g. WF_PAUSE=0.001.
+(when (and (getenv "WF_PAUSE") (fboundp 'igc--set-pause-time))
+  (igc--set-pause-time (string-to-number (getenv "WF_PAUSE")))
+  (princ (format "WF|pause|seconds=%s\n" (getenv "WF_PAUSE"))))
+
 (defvar wf--gaps nil)
 
 (defvar wf--payload nil

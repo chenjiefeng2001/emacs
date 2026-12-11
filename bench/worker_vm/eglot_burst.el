@@ -30,6 +30,12 @@
 (require 'eglot)
 (require 'cl-lib)
 
+;; Optional MPS pause-time override, e.g. EB_PAUSE=0.001.  Section 30
+;; shows that the default 10 ms target produces the 18-22 ms tails.
+(when (and (getenv "EB_PAUSE") (fboundp 'igc--set-pause-time))
+  (igc--set-pause-time (string-to-number (getenv "EB_PAUSE")))
+  (princ (format "EBG|pause|seconds=%s\n" (getenv "EB_PAUSE"))))
+
 (defvar egb--filter-times nil
   "Milliseconds spent in each `jsonrpc--process-filter' call.")
 

@@ -3641,6 +3641,115 @@ disappear when parse moves, so the next investigation is the periodic
 cost itself — the MPS allocation/collection breakdown that §23.6 and
 §27.2 already ask for — not more decode plumbing.  Until that is
 measured, a production `jsonrpc` rewrite would trade a measured lock
-wait for an unmeasured process-wide pause.
+wait for an unmeasured process-wide pause.  Section 30 does that
+measurement and identifies the gap as the collector's pause target.
 
-The branch is `feature/worker-vm-hunks`, on top of `189f5ae0a4e`.
+### 30. The work gap is a collection pause, not the burst tail (2026-12-12)
+
+Section 29 left a 16–28 ms UI work gap that did not move when parse
+moved to a worker, and guessed it was a periodic process-wide cost.
+Two cheap experiments identify it, using the internal
+`igc--set-pause-time` knob.
+
+First, `bench/worker_vm/yield_cost.el` measures the spin loop itself
+with no worker and different wait primitives.  Each row is three fresh
+processes pinned with `taskset -c 4`, 0.6 s per process:
+
+| wait | iterations | p99 | max | >5 ms | >16 ms |
+| --- | --- | --- | --- | --- | --- |
+| none | 189k–325k | 0.00–0.01 ms | 27.4–35.1 ms | 2–4 | 2–3 |
+| `thread-yield` | 280k–297k | 0.00 ms | 25.5–26.0 ms | 2–3 | 2–3 |
+| `sleep-for` 0.1 ms | ~61 | 10.2–11.2 ms | 10.2–11.2 ms | 60–61 | 0 |
+| `accept-process-output` 1ms | ~61 | 10.2–11.6 ms | 10.4–11.6 ms | 60–61 | 0 |
+
+The no-wait loop has the same 25–35 ms tail as the yielding one, so
+`thread-yield` is not the cause.  The tail is periodic (2–4 events per
+0.6 s) and process-wide.
+
+Second, the same no-wait loop with `igc--set-pause-time`:
+
+| pause target | max | >16 ms (of 3) |
+| --- | --- | --- | --- |
+| default (10 ms target) | 18.5–22.2 ms | 3 |
+| 10 ms explicit | 17.8–20.0 ms | 3 |
+| 1 ms | 10.7–11.9 ms | 0 |
+| 0.5 ms | 10.4–11.2 ms | 0 |
+| 50 ms | 24.3–37.2 ms | 3 |
+| unbounded | 26.9–42.1 ms | 3 |
+
+So the 16–28 ms gap is the incremental collector pausing for its
+target.  A 1 ms or shorter target removes it in this loop.  The
+remaining ~10–11 ms maximum is common to every sub-10 ms target, so it
+is not the pause target either; on this host it is also the order of
+the sleep and `accept-process-output` quantum, which makes scheduling
+the likelier source.
+
+Applying the same knob to the section 29 prototype
+(`WF_PAUSE=0.001`, three fresh processes):
+
+| arm | lock waits | UI work gap (max) |
+| --- | --- | --- |
+| inline | 0 | 9.9–14.9 ms |
+| frame-tight | 1 (2.8–17.1 ms) | 19.6–23.2 ms |
+| frame-yield | 0–1 (≤0.41 ms) | 8.5–9.1 ms |
+
+Frame-yield now stays under the 16 ms gate in every run: the worker
+absorbs the collection pause between messages, and the UI's own
+collections are short.  Frame-tight still fails, because a worker that
+never yields holds the global lock across many messages.
+
+The real burst does not follow.  Re-running §28's `eglot_burst.el`
+with `EB_PAUSE=0.001`, three runs × three rounds per cell:
+
+| k | log | >16 ms, default | >16 ms, 1 ms |
+| --- | --- | --- | --- |
+| 32 | off | 8/9 | 7/9 |
+| 32 | on | 9/9 | 8/9 |
+| 64 | off | 8/9 | 8/9 |
+| 64 | on | 9/9 | 8/9 |
+
+The k=1 and k=8 cells are essentially unchanged (k=1 off is 0/9 in
+both runs).  The worst cold rounds still reach 68–84 ms and the worst
+warm rounds 30–50 ms, while `filter-max` tracks `gap-max` to within a
+millisecond or two; when the reply is read, `read-max` tracks both.
+Lowering the pause target therefore does not touch the burst tail: the
+time is spent inside one filter call that parses one large reply, not
+in a collection pause between calls.  Drain time is unchanged within
+noise (k=32 medians 542–616 ms versus 656–720 ms; k=64 1169–1305 ms
+versus 1218–1328 ms), so the shorter target did not buy its win with
+throughput in this workload.
+
+What it means:
+
+- The §29 gap was real but is the collector's pause target, not a
+  reason to keep parse on the UI thread.
+- The §28 burst tail is parse self-time inside a single filter call.
+  A pause-target change cannot split it; only moving that call off the
+  UI thread, or splitting the message, can.
+- The two fixes are independent and compose: frame-yield plus a 1 ms
+  target gives sub-millisecond lock waits and an 8.5–9.1 ms UI gap in
+  the prototype, while either alone leaves a tail.
+
+#### 30.1 Limits
+
+`igc--set-pause-time` is an internal testing interface and is not a
+proposal for `master`.  On WSL2 the 10–11 ms floor is the host
+scheduler, so absolute margins are not native-Linux numbers.  The
+synthetic frame prototype parses the same string repeatedly and drops
+the result, so its sub-10 ms figure is a lower bound on a real
+dispatch path.  The burst and the prototype use a batch loop, not a
+pty.  Finally, "the pause target does not move the burst tail" is an
+empirical statement about this collector and workload, not a proof
+that no collection runs inside `json-parse-buffer`; a synchronous
+allocation-failure collection could ignore the target.
+
+#### 30.2 Next
+
+The remaining question is what the 30–80 ms filter call spends its
+time on: arena commit and page faults from the objects a parse
+allocates, or genuine parse work that a per-reply measurement misses.
+Instrument that call with `igc-info`'s `committed` (and, if available,
+minor-fault counts) before changing `jsonrpc`; if it is heap commit,
+the fix is arena tuning or pre-commit, not another decoder.
+
+The branch is `feature/worker-vm-hunks`, on top of `cb2428823ab`.
