@@ -4159,20 +4159,20 @@ spans stay within a byte limit.  Strings are skipped with a small
 escape-aware helper, so a `"result":` inside a string value or a
 nested object cannot be mistaken for the member.  The first version
 never flushed the last group, so the final element vanished from the
-chunk list (a 70 KB reply reported four chunks instead of five); the
-fix appends the pending group after the closing `]`.
+chunk list (a 320-element reply reported four chunks instead of five);
+the fix appends the pending group after the closing `]`.
 
 The helper accepts unibyte strings only, because the offsets are byte
 offsets and `substring` counts characters in a multibyte string.  A
 multibyte body returns nil and the caller falls back to one parse.
 
-`bench/worker_vm/json_split_test.el` checks the shapes: a 70 KB reply
-reassembles exactly (`same=t`), the prefix and suffix parse with an
-empty array in place of the elements, a member named `result` inside a
-nested object is not taken for the top-level one, and `noresult`,
-`empty`, `bool` and `string-value` all behave.  Limits of 100, 8192
-and 0 group into 20, 5 and 1 chunks; a chunk exceeds the limit only
-when it holds a single wider element.
+`bench/worker_vm/json_split_test.el` checks the shapes: a 35 KB,
+320-element reply reassembles exactly (`same=t`), the prefix and suffix
+parse with an empty array in place of the elements, a member named
+`result` inside a nested object is not taken for the top-level one,
+and `noresult`, `empty`, `bool` and `string-value` all behave.
+Limits of 100, 8192 and 0 group into 20, 5 and 1 chunks; a chunk
+exceeds the limit only when it holds a single wider element.
 
 #### 33.2 The splitter costs 220 times less than the scanner
 
