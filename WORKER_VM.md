@@ -3364,6 +3364,9 @@ same item shape at smaller counts:
 At ~58 KB the p99 sits at 10–16 ms and at ~29 KB at 9–12 ms, so a
 16 ms gate wants chunks of at most about 58 KB, and about 29 KB to
 keep margin.  For the 582 KB payload that is ten to twenty chunks.
+These chunks are separate JSON documents of the same item shape; a
+single LSP reply is one JSON document and cannot be split this way
+without a streaming parser (§28.5).
 
 Four chunks at 145 KB only lower the p99 from about 40–48 ms to
 20–23 ms, still above the gate.  So the chunked-cooperative option is
@@ -3415,7 +3418,7 @@ decode a 17 KB completion, 0.9–2.6 ms for 67 KB symbols, and about
 worker would require a chunked decoder and a result merge, and a
 non-yielding worker would hold the lock longer than the inline decode
 (§27.1).  The case for moving decode is a burst of queued responses,
-which this bench does not measure.
+which §28 measures.
 
 The decision is therefore: keep eglot's decode and logging on the UI
 thread for now.  If a realistic burst pushes the UI p99 over 16 ms, the
@@ -3424,3 +3427,137 @@ step; the per-VM C decoder remains the research option, not the low-risk
 one.
 
 The branch is `feature/worker-vm-hunks`, on top of `9006aa9451c`.
+
+### 28. A burst of large replies is a serial parse stall (2026-12-12)
+
+Section 27.5 left one case open: many queued responses of ordinary
+size, rather than one large payload.  This section measures that case
+with real clangd, using `bench/worker_vm/eglot_burst.el` and the same
+fixture as section 26 (240 functions, 67 444-byte documentSymbol).
+
+For each burst size K in 1, 8, 32 and 64, the bench sends K requests
+back-to-back through `jsonrpc-async-request` and drains them with 1 ms
+`accept-process-output`.  It deliberately uses the generic async path:
+`eglot--async-request` cancels earlier same-hint requests and can drop
+callbacks when no hint is given, which would not model a queued burst.
+Three things are recorded on the main thread:
+
+- advice around `jsonrpc--process-filter`: wall time per call, and how
+  many JSON messages that call parsed;
+- advice around `jsonrpc--json-read`: parse time alone;
+- a repeating 5 ms timer: gap percentiles, i.e. how long the main
+  thread went without running Lisp while the stream drained.
+
+Every K runs with the JSONRPC events log both off and on, three rounds
+per process, in three fresh processes pinned with `taskset -c 4`, so
+each table cell has nine rounds.  The events buffer is cleared at the
+start of every logging-on round.  Drain time includes clangd's compute
+and is not a UI metric; the filter and gap numbers are main-thread
+work.  This is batch, not the pty measurement of section 10, so it
+makes no UI p99 claim.
+
+#### 28.1 Results
+
+| K | log | rounds >16 | worst gap | filter | parse | drain |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | off | 0/9 | 5.4–13.2 ms | 1.1–1.4 ms | 1.2 ms | 29 ms |
+| 1 | on | 3/9 | 58–274 ms | 1.4 ms | 1.1 ms | 28 ms |
+| 8 | off | 0–2/9 | 15.4–18.8 ms | 1.4–3.0 ms | 2.3 ms | 200 ms |
+| 8 | on | 2–3/9 | 30.2–41.7 ms | 28.7–39.7 ms | 39.4 ms | 177 ms |
+| 32 | off | 6–8/9 | 38.7–39.7 ms | 34.3–36.7 ms | 36.4 ms | 656 ms |
+| 32 | on | 9/9 | 39.5–46.5 ms | 35.3–36.6 ms | 35.0 ms | 720 ms |
+| 64 | off | 8–9/9 | 39.8–43.7 ms | 37.6–40.4 ms | 40.1 ms | 1 218 ms |
+| 64 | on | 9/9 | 35.2–49.1 ms | 33.6–43.9 ms | 41.4 ms | 1 328 ms |
+
+The "worst" columns are maxima across the nine rounds; the parse column
+is from the run that carried parse advice.  The gap can exceed the
+filter because it also includes timer scheduling and any other Lisp
+that runs between ticks.
+
+#### 28.2 There is no batching; the stall is serial parse
+
+Every reply arrived in about three filter calls: 3 calls for K=1, 24
+for K=8, 95 for K=32 and 189 for K=64.  The message count parsed in one
+call never exceeded one.  clangd writes one response at a time, and
+`jsonrpc--process-filter` parses at most one complete message per
+invocation.  So the burst is not one giant parse of 32 messages; it is
+32 parses back-to-back, with no idle point at which timers can run.
+That is why K=1 stays under the gate while K≥32 does not.
+
+Filter time and parse time move together.  In the same cell the worst
+filter and worst parse are within about 2 ms of each other (32 K no
+log: 36.7 vs 36.4 ms; 64 K log: 43.9 vs 41.4 ms).  Inserting the
+chunk, finding `Content-Length` and deleting the consumed region
+therefore cost about 1–2 ms; the long stalls are `json-parse-buffer`.
+
+#### 28.3 Parse cost grows under heap pressure
+
+A single 67 KB documentSymbol parses in 0.9–2.6 ms (§26.3).  Under a
+burst the same payload reaches 30–44 ms.  The bytes did not change.
+The process retains the decoded structures of earlier replies in the
+message queue and continuations while later replies are parsed, and
+those allocations trigger the periodic cost that section 27.2 already
+saw.  The burst is therefore not the sum of standalone parse times:
+the per-parse tail grows by an order of magnitude.  Under MPS the
+Lisp-visible GC counters cannot attribute that pause, so this is a
+measured slowdown, not a proven GC explanation.
+
+This also fits the one anomalous 39.7 ms parse in the K=8 logging arm
+while the K=8 no-log worst parse stayed at 2.3 ms: logging keeps more
+strings and buffer text alive.
+
+#### 28.4 The first large log event is a cold stall
+
+In every fresh process, the first logging-on round showed a 58–274 ms
+timer gap even for K=1, while filter and parse stayed under 1.5 ms.
+It did not recur in later rounds of the same process.  The events
+buffer is created and cleared before the timer starts, so this is not
+buffer creation inside the measured interval; it is the first
+formatted 67 KB event and the allocation it triggers.  It is a
+one-time cold cost rather than steady-state burst behaviour, but it is
+large enough that a future logging design cannot ignore the first
+event.
+
+#### 28.5 Consequences for the worker plan
+
+Section 27.5's condition is met for synthetic bursts: 32 concurrent
+large replies crossed 16 ms in six to nine of nine rounds, and 64
+reached 44–49 ms, with logging on crossing more often.  The failure is
+parse-side, so the fix has to change who parses and what is retained.
+
+Section 27's chunk sizes do not transfer directly.  Its chunks were
+independent JSON arrays of the same item shape; one LSP reply is a
+single JSON document.  Splitting a reply at item boundaries is legal
+only where the protocol shape is a top-level array (documentSymbol
+happens to be one) and needs an explicit merge rule; otherwise it
+needs a streaming JSON parser that this tree does not have.
+
+The minimal frame-and-forward design is still worth prototyping: the
+UI-side filter would only find `Content-Length`, extract the raw body
+and hand it to a worker, and the worker would parse whole messages
+with a yield between messages.  The UI then waits at most one parse
+plus any collection pause, which in the burst tail is still 30–44 ms:
+that clears the mean but not the tail.
+
+Decode outside the global lock remains the only measured option that
+can bound the tail; it needs the per-VM C decoder and the MPS
+allocation breakdown, which is still missing (§23.6).
+
+The decision for now is not to rewrite `jsonrpc` or eglot.  The burst
+is synthetic: it asks the same document for 32 or 64 documentSymbols
+at once, which no normal editing session does.  If a real interaction
+reproduces it, prototype frame-and-forward and measure the tail before
+committing to a merge protocol.  Do not assume that item-boundary
+chunks are available for every reply.
+
+#### 28.6 Limits
+
+The requests are synthetic and concurrent against one document; the
+host is WSL2 pinned to one CPU, not native Linux; the timer gaps are
+batch measurements, not the pty UI gate; the advice adds small
+overhead; drain includes clangd's own compute; and MPS/IGC pauses
+cannot be attributed from Lisp counters.  The comparison between K
+values is still sound because every cell was repeated in three fresh
+processes with the same warm-up.
+
+The branch is `feature/worker-vm-hunks`, on top of `9bd6d76f9c9`.
