@@ -1700,6 +1700,212 @@ string_byte_to_line (Lisp_Object obj, ptrdiff_t byte)
   return count_newlines (SDATA (obj), byte);
 }
 
+/* Bench helper, see bench/worker_vm.  A decoder that wants to split a
+   large reply array into lock-sized pieces needs the element
+   boundaries, and finding them from Lisp costs far more than parsing
+   (WORKER_VM.md, section 32).  These routines walk the unibyte JSON
+   text once, at C speed, and report the top-level "result" array and
+   groups of whole elements no wider than LIMIT bytes.  */
+
+static bool
+json_ws_byte (unsigned char c)
+{
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static ptrdiff_t
+json_skip_string_bytes (const unsigned char *s, ptrdiff_t n, ptrdiff_t i)
+{
+  /* S[I] is the opening quote.  Return the index just past the closing
+     quote, or N if the string is not terminated.  */
+  i++;
+  while (i < n)
+    {
+      if (s[i] == '\\')
+	i += (i + 1 < n) ? 2 : 1;
+      else if (s[i] == '"')
+	return i + 1;
+      else
+	i++;
+    }
+  return n;
+}
+
+struct json_chunk_state
+{
+  Lisp_Object chunks;		/* reversed list of (START . END) */
+  ptrdiff_t limit;
+  ptrdiff_t start, end;
+};
+
+static void
+json_chunk_add (struct json_chunk_state *st, ptrdiff_t start, ptrdiff_t end)
+{
+  if (end <= start)
+    return;
+  if (st->start < 0)
+    st->start = start;
+  else if (end - st->start > st->limit)
+    {
+      st->chunks = Fcons (Fcons (make_fixnum (st->start),
+				 make_fixnum (st->end)),
+			  st->chunks);
+      st->start = start;
+    }
+  st->end = end;
+}
+
+static Lisp_Object
+json_split_result (Lisp_Object string, ptrdiff_t limit)
+{
+  const unsigned char *s = SDATA (string);
+  ptrdiff_t n = SBYTES (string);
+  ptrdiff_t i = 0, depth, open = -1;
+
+  if (limit <= 0)
+    limit = PTRDIFF_MAX;
+
+  while (i < n && json_ws_byte (s[i]))
+    i++;
+  if (i >= n || s[i] != '{')
+    return Qnil;
+  i++;
+  depth = 1;
+
+  /* Find a top-level member named "result" whose value is an array.
+     At depth 1, a string that is followed by ':' is a member name.  */
+  while (i < n)
+    {
+      unsigned char c = s[i];
+
+      if (c == '"')
+	{
+	  ptrdiff_t start = i;
+	  i = json_skip_string_bytes (s, n, i);
+	  if (depth == 1 && i - start == 8
+	      && memcmp (s + start, "\"result\"", 8) == 0)
+	    {
+	      ptrdiff_t j = i;
+	      while (j < n && json_ws_byte (s[j]))
+		j++;
+	      if (j < n && s[j] == ':')
+		{
+		  j++;
+		  while (j < n && json_ws_byte (s[j]))
+		    j++;
+		  if (j < n && s[j] == '[')
+		    {
+		      open = j;
+		      break;
+		    }
+		}
+	    }
+	}
+      else if (c == '{' || c == '[')
+	{
+	  depth++;
+	  i++;
+	}
+      else if (c == '}' || c == ']')
+	{
+	  if (--depth == 0)
+	    return Qnil;
+	  i++;
+	}
+      else
+	i++;
+    }
+
+  if (open < 0)
+    return Qnil;
+
+  {
+    struct json_chunk_state st = { Qnil, limit, -1, -1 };
+    ptrdiff_t elem_start, close = -1;
+
+    i = open + 1;
+    while (i < n && json_ws_byte (s[i]))
+      i++;
+    elem_start = i;
+    depth = 1;
+
+    while (i < n)
+      {
+	unsigned char c = s[i];
+
+	if (c == '"')
+	  {
+	    i = json_skip_string_bytes (s, n, i);
+	    continue;
+	  }
+	if (c == '{' || c == '[')
+	  {
+	    depth++;
+	    i++;
+	    continue;
+	  }
+	if (c == '}' || c == ']')
+	  {
+	    depth--;
+	    if (depth == 0)
+	      {
+		ptrdiff_t end = i;
+		while (end > elem_start && json_ws_byte (s[end - 1]))
+		  end--;
+		json_chunk_add (&st, elem_start, end);
+		close = i + 1;
+		break;
+	      }
+	    i++;
+	    continue;
+	  }
+	if (c == ',' && depth == 1)
+	  {
+	    ptrdiff_t end = i;
+	    while (end > elem_start && json_ws_byte (s[end - 1]))
+	      end--;
+	    json_chunk_add (&st, elem_start, end);
+	    i++;
+	    while (i < n && json_ws_byte (s[i]))
+	      i++;
+	    elem_start = i;
+	    continue;
+	  }
+	i++;
+      }
+
+    if (close < 0)
+      return Qnil;
+    if (st.start >= 0 && st.end > st.start)
+      st.chunks = Fcons (Fcons (make_fixnum (st.start),
+				make_fixnum (st.end)),
+			 st.chunks);
+    return list3 (make_fixnum (open), make_fixnum (close),
+		  Fnreverse (st.chunks));
+  }
+}
+
+DEFUN ("json--split-result-array", Fjson_split_result_array,
+       Sjson_split_result_array, 2, 2, 0,
+       doc: /* Split the top-level "result" array of STRING into chunks.
+This is a bench helper for bench/worker_vm, not a stable API.
+
+STRING must be unibyte, so that byte and character offsets coincide.
+Return nil if there is no top-level "result" member with an array
+value.  Otherwise return (OPEN CLOSE (START . END) ...), where OPEN is
+the offset of the `[' and CLOSE the offset just past the matching `]'.
+Each (START . END) pair spans one or more whole elements; a pair is
+kept within LIMIT bytes, unless it holds a single element wider than
+LIMIT.  LIMIT <= 0 means no limit.  */)
+  (Lisp_Object string, Lisp_Object limit)
+{
+  CHECK_STRING (string);
+  CHECK_FIXNUM (limit);
+  if (STRING_MULTIBYTE (string))
+    return Qnil;
+  return json_split_result (string, XFIXNUM (limit));
+}
+
 DEFUN ("json-parse-string", Fjson_parse_string, Sjson_parse_string, 1, MANY,
        NULL,
        doc: /* Parse the JSON STRING into a Lisp value.
@@ -1886,4 +2092,5 @@ syms_of_json (void)
   defsubr (&Sjson_insert);
   defsubr (&Sjson_parse_string);
   defsubr (&Sjson_parse_buffer);
+  defsubr (&Sjson_split_result_array);
 }

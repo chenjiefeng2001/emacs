@@ -322,6 +322,10 @@ Deliberately left open (verified as limitations, not silently shipped):
   pre-`let` value in that VM rather than restoring "shared view".
 - Main-VM symbol access pays one TLS load and pointer compare.
 - Isolated VMs require MPS; non-MPS builds refuse them.
+- `json--split-result-array` splits only between whole elements, so a
+  single element wider than the byte budget still holds the lock for
+  its whole parse; a parser that yields inside a value is not written.
+  The helper is a bench API (`json--`), not a stable interface.
 
 ## 8. Measurement gate (after implementation)
 
@@ -4119,8 +4123,8 @@ cannot make the hand-back cheap.
 
 - The chunker belongs in `json.c`.  An Elisp splitter costs 30x the
   parse and its extra allocations make the collector worse.  A C
-  per-element parser that releases the lock every ~32 KB avoids both,
-  at the same reply sizes.
+  per-element parser that releases the lock every ~32 KB avoids the
+  scan but not the pause (§33).
 - Even a C splitter only bounds the decode share, about 2-4 ms p99 at
   32 KB.  The 12-28 ms tail at 64 KB and above is a collector pause,
   and a 1 ms pause target does not remove it.  Route 1 is necessary
@@ -4136,3 +4140,129 @@ cannot make the hand-back cheap.
 The branch is `feature/worker-vm-hunks`; this section's benches are
 `eglot_burst.el`, `scan_cost.el`, `lock_hold.el`, `sleepgran.el`,
 `blv_corrupt.el` and `decode_paths.el` on top of `4965f222c1a`.
+
+### 33. Route 1 in C: the scan goes, the pause stays (2026-12-12)
+
+§32.2 and §32.5 concluded that the element splitter belongs in
+`json.c`: finding the boundaries in Lisp costs thirty times the parse
+that it splits.  This section puts the splitter there, checks that it
+agrees with the Lisp scanner, prices it, and re-runs the burst to see
+how much of route 1's damage the C version repairs.  It repairs the
+scan and the throughput, and none of the gap tail.
+
+#### 33.1 The splitter
+
+`json--split-result-array` walks a unibyte body once and returns
+`(OPEN CLOSE (START . END) ...)`: the offsets of the top-level
+`"result"` member's brackets, and groups of whole elements whose
+spans stay within a byte limit.  Strings are skipped with a small
+escape-aware helper, so a `"result":` inside a string value or a
+nested object cannot be mistaken for the member.  The first version
+never flushed the last group, so the final element vanished from the
+chunk list (a 70 KB reply reported four chunks instead of five); the
+fix appends the pending group after the closing `]`.
+
+The helper accepts unibyte strings only, because the offsets are byte
+offsets and `substring` counts characters in a multibyte string.  A
+multibyte body returns nil and the caller falls back to one parse.
+
+`bench/worker_vm/json_split_test.el` checks the shapes: a 70 KB reply
+reassembles exactly (`same=t`), the prefix and suffix parse with an
+empty array in place of the elements, a member named `result` inside a
+nested object is not taken for the top-level one, and `noresult`,
+`empty`, `bool` and `string-value` all behave.  Limits of 100, 8192
+and 0 group into 20, 5 and 1 chunks; a chunk exceeds the limit only
+when it holds a single wider element.
+
+#### 33.2 The splitter costs 220 times less than the scanner
+
+`scan_cost.el` now times the C helper next to the two Lisp scanners.
+100 iterations, no other thread alive, `taskset -c 6`:
+
+| body | chunks | regexp scan | C splitter |
+| --- | --- | --- | --- |
+| 70,554 B | 9 | 13.4 | 0.06 |
+| 141,730 B | 18 | 26.1 | 0.13 |
+| 285,415 B | 36 | 56.0 | 0.27 |
+
+(ms, p50.)  The Lisp scanner's p99 is 25 / 36 / 94 ms; the C helper's
+is 0.11 / 0.37 / 0.78 ms.  The boundaries are identical at all three
+sizes (`scan-c-same|yes`).  The part of §32.2 that mattered, a 19 ms
+boundary scan inside the lock, is gone.
+
+Splitting does not add parse cost either.  In the same run the whole
+reply parses in 0.47 / 0.91 / 1.85 ms p50 (10.8 / 12.8 / 19.7 p99)
+and the split parse takes 0.44 / 0.91 / 1.94 (8.6 / 9.9 / 13.8).
+Splitting is the same work with smaller workspaces, and its tail is
+lower in one thread.
+
+#### 33.3 The burst after the scan is gone
+
+Same burst as §32: k=64 documentSymbol replies, one fresh process per
+arm, `taskset -c 4`, three alternating blocks, six bursts per arm
+(log and no-log in each block); ranges over the six:
+
+| arm | gap p99 | gap max | >16 | filter p99 | drain |
+| --- | --- | --- | --- | --- | --- |
+| buffer | 10.9-29.3 | 31.6 | 0-3 | 0.16-11.3 | 921-1210 |
+| chunked | 15.4-21.3 | 52.2 | 4-7 | 0.40-15.0 | 2064-2568 |
+| C, 8 KB | 14.9-30.3 | 36.0 | 2-3 | 0.14-28.1 | 890-1401 |
+| C, 32 KB | 23.9-30.8 | 34.3 | 2-3 | 0.13-0.77 | 959-1014 |
+
+(ms; drain in ms for 64 replies.)  The worker's own time separates the
+arms more clearly: p50 29.9-40.0 ms for the Lisp chunker, 0.51-0.71 ms
+for the C arms, against 0.41-0.58 for the buffer arm; its scan-p99 is
+63-117 ms against 0.09-0.48.
+
+Everything the Elisp splitter broke is back: the filter p99 is again
+below a millisecond in most cells, and 64 replies drain in 0.9-1.4 s
+instead of 2.0-2.6.  The gap tail is not back.  The C arms keep a p99
+of 24-31 ms in most cells against the buffer arm's usual 11-16, and
+their over-16 count is 2-3 of about 190 samples, where the buffer arm
+has 0-3.  Chunk size does not matter: 8 KB and 32 KB land in the same
+place.
+
+#### 33.4 The tail is the collector, not the handoff
+
+Two explanations were left: the 3-8 chunk boundaries add handoffs per
+reply, or a mixed-heap pause can now land in any chunk window.
+
+`EB_YIELD=0` removes the `thread-yield` between chunks.  With the
+yields in, the C arm measures gap p99 14.7-31.0, over16 1-4, drain
+849-1612; without them, gap p99 28.4-32.0, over16 2-3, drain
+909-1049.  The two are indistinguishable.  Handoff is not the cost.
+
+The worker's p99 is the tell: 0.5 ms median, 27-33 ms p99 in most
+cells.  An 8 KB parse cannot take 27 ms.  That sample is a collector
+pause entered while the chunk is being allocated, and it is charged
+to the lock window that happens to be open.  Chunking cannot shorten
+it, because the pause length is a property of the heap; and it cannot
+make it rarer, because the chunks allocate about as much as one whole
+parse (9 substrings, 9 parser workspaces, 9 result vectors, then
+`vconcat`).
+The buffer arm pays the same pause: its worker p99 is also 25-29 ms
+in the log cells, and §31 attributed the 36-50 ms stream gaps to the
+MPS pause target.
+
+#### 33.5 What this changes
+
+- The splitter is now in C, is checked, and costs 0.06-0.27 ms with
+  identical boundaries.  Keep it: it removes the only part of route 1
+  that was outright counterproductive.
+- Chunking the decode does not move the UI tail while the heap pauses
+  for 20-30 ms.  The buffer arm already fails 16 ms on 0-3 of ~190
+  samples in these bursts; the C arms fail it on 2-3.  The difference
+  between arms is smaller than the difference between a log and a
+  no-log block.
+- The next slice is therefore the one the roadmap puts first: move
+  the rope (and the decode's transient objects) out of the MPS heap.
+  When a parse cannot trigger a moving collection, the lock-hold
+  budget of §32.3 (p99 1.9 ms at 32 KB) is the only term left.
+- A single element wider than the budget still cannot be split by
+  this helper; a 67 KB hover string is one element.  The parser itself
+  has to yield inside a value for that case, which is a different
+  `json.c` change and is not done here.
+
+The branch is `feature/worker-vm-hunks`; this section's benches are
+`json_split_test.el`, `scan_cost.el` and `eglot_burst.el` on top of
+`a5f89a5650c`.

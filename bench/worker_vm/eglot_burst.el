@@ -157,6 +157,7 @@ TICKS is newest first, as built by pushes."
 ;; included).
 (defvar egf--chunk-size (string-to-number (or (getenv "EB_CHUNK") "8192")))
 (defvar egf--scan-yield (string-to-number (or (getenv "EB_SCAN_YIELD") "256")))
+(defvar egf--chunk-yield (not (equal (getenv "EB_YIELD") "0")))
 (defvar egf--chunk-counts nil)
 (defvar egf--scan-times nil)
 (defvar egf--chunked-fallback 0)
@@ -262,9 +263,50 @@ Falls back to a whole-body parse when the shape does not match."
                            :null-object nil :false-object :json-false)))
                 (plist-put msg :result (vconcat acc))))))))))
 
+(defun egf--parse-chunked-c (body)
+  "Parse BODY, splitting with the C helper `json--split-result-array'.
+Unlike `egf--parse-chunked', the element scan is not Elisp: it costs
+microseconds instead of tens of milliseconds, and it does not touch a
+buffer at all."
+  (setq egf--last-chunks 0 egf--last-scan 0.0 egf--last-fallback 0)
+  (let* ((t0 (float-time))
+         (loc (json--split-result-array body egf--chunk-size))
+         (scan (* 1000.0 (- (float-time) t0))))
+    (setq egf--last-scan scan)
+    (if (not loc)
+        (progn
+          (setq egf--last-fallback 1)
+          (json-parse-string body :object-type 'plist
+                             :null-object nil :false-object :json-false))
+      (let* ((open (nth 0 loc))
+             (close (nth 1 loc))
+             (chunks (nth 2 loc))
+             (acc nil))
+        (setq egf--last-chunks (length chunks))
+        (dolist (ch chunks)
+          (let ((text (concat "["
+                              (substring body (car ch) (cdr ch))
+                              "]")))
+            (setq acc (nconc acc (append
+                                  (json-parse-string
+                                   text :object-type 'plist
+                                   :null-object nil :false-object :json-false)
+                                  nil))))
+          (when egf--chunk-yield
+            (thread-yield)))
+        (let* ((head (substring body 0 (1+ open)))
+               (tail (substring body close))
+               (msg (json-parse-string
+                     (concat head "]" tail)
+                     :object-type 'plist
+                     :null-object nil :false-object :json-false)))
+          (plist-put msg :result (vconcat acc)))))))
+
 (defun egf--worker-parse (body)
   (let ((mode (or (getenv "EB_PARSE") "buffer")))
     (cond ((equal mode "chunked") (egf--parse-chunked body))
+          ((and (equal mode "c") (fboundp 'json--split-result-array))
+           (egf--parse-chunked-c body))
           ((equal mode "string")
            (json-parse-string body :object-type 'plist
                               :null-object nil :false-object :json-false))

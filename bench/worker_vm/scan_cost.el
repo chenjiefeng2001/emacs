@@ -104,8 +104,8 @@
                  (plist-get st :p50) (plist-get st :p99)
                  (plist-get st :max))))
 
-(defun sct--chunk-texts (loc)
-  "Split the array at LOC into JSON array texts of <= sct--chunk bytes."
+(defun sct--ranges (loc)
+  "Group the array at LOC into (START . END) element runs <= sct--chunk."
   (let* ((open (nth 0 loc))
          (close (nth 1 loc))
          (commas (nth 2 loc))
@@ -118,9 +118,12 @@
                (when cur (push cur chunks))
                (setq cur (cons s e))))
     (when cur (push cur chunks))
-    (mapcar (lambda (ch)
-              (concat "[" (buffer-substring-no-properties (car ch) (cdr ch)) "]"))
-            (nreverse chunks))))
+    (nreverse chunks)))
+
+(defun sct--chunk-texts (loc)
+  (mapcar (lambda (ch)
+            (concat "[" (buffer-substring-no-properties (car ch) (cdr ch)) "]"))
+          (sct--ranges loc)))
 
 (defun sct--timeit (fn)
   (let ((t0 (float-time)))
@@ -135,7 +138,10 @@
        (chunks nil)
        (whole nil)
        (split nil)
-       (same nil))
+       (same nil)
+       (c-times nil)
+       (c-loc nil)
+       (c-same nil))
   (with-temp-buffer
     (set-buffer-multibyte nil)
     (insert body)
@@ -180,6 +186,20 @@
   (sct--report "scan-regex" (sct--stats regex-times))
   (sct--report "scan-skip" (sct--stats skip-times))
   (if same (princ "SC|scan-mismatch|yes\n") (princ "SC|scan-mismatch|no\n"))
+  (when (fboundp 'json--split-result-array)
+    (dotimes (_ 3) (json--split-result-array body sct--chunk))
+    (dotimes (_ sct--iter)
+      (push (sct--timeit
+             (lambda () (setq c-loc (json--split-result-array
+                                     body sct--chunk))))
+            c-times))
+    ;; C reports 0-based byte offsets; the buffer scanner reports
+    ;; 1-based positions, so shift the C pairs by one.
+    (setq c-same (equal (mapcar (lambda (ch) (cons (1+ (car ch)) (1+ (cdr ch))))
+                                (nth 2 c-loc))
+                        (sct--ranges loc)))
+    (sct--report "scan-c" (sct--stats c-times))
+    (princ (format "SC|scan-c-same|%s\n" (if c-same "yes" "no"))))
   (sct--report "parse-whole" (sct--stats whole))
   (sct--report "parse-split" (sct--stats split)))
 (princ "SCAN COST done\n")
