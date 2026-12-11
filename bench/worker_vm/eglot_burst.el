@@ -167,6 +167,8 @@ TICKS is newest first, as built by pushes."
   "Section 35: absolute CPU-clock time at which each worker parse ended.")
 (defvar egf--gc-events nil
   "Section 35: MPS collections reported for the current burst.")
+(defvar egf--thread-times nil
+  "Section 36: worker-thread-only CPU per reply, in ms.")
 (defvar egf--chunked-fallback 0)
 (defvar egf--scratch nil)
 ;; Written in the worker VM and shipped back with each reply, because a
@@ -325,6 +327,23 @@ buffer at all."
              (json-parse-buffer :object-type 'plist
                                 :null-object nil :false-object :json-false))))))
 
+(defun egf--thread-cpu ()
+  "Return this thread's own CPU seconds, or nil if unavailable.
+
+`get-internal-run-time' and `igc--clock' both report process CPU time,
+summed over threads.  /proc/thread-self/schedstat names the *calling*
+thread and its first field is nanoseconds on a CPU, so the difference
+of two samples excludes the UI thread.  That is what tells a real
+collector pause apart from process CPU that some other thread burned
+inside the same window.  (The `stat' file would work too, but its
+utime/stime are in 10 ms ticks.)"
+  (when (file-exists-p "/proc/thread-self/schedstat")
+    (with-temp-buffer
+      (insert-file-contents "/proc/thread-self/schedstat")
+      (goto-char (point-min))
+      (/ (string-to-number (car (split-string (buffer-string))))
+         1e9))))
+
 (defun egf--worker-loop (req rep)
   (let (done)
     (while (not done)
@@ -332,6 +351,9 @@ buffer at all."
         (if (eq item 'stop)
             (setq done t)
           (let* ((body (nth 0 item))
+                 ;; Section 36: this thread's own CPU, sampled before
+                 ;; the timed window so the /proc read is outside it.
+                 (tc0 (and (getenv "EB_TCPU") (egf--thread-cpu)))
                  ;; Section 35: CPU-clock stamps in the same domain as
                  ;; the MPS message clock, so a reply's window can be
                  ;; intersected with a collection window exactly.
@@ -343,16 +365,21 @@ buffer at all."
                  (message (condition-case nil
                               (egf--worker-parse body)
                             (error nil)))
+                 (c1 (and c0 (igc--clock)))
                  (ms (* 1000.0 (- (float-time) t0)))
                  ;; Section 34: process CPU time spent while the parse
                  ;; ran.  Wall time much larger than this with no MPS
                  ;; collection means the thread was not running.
                  (cpu (* 1000.0 (- (float-time (get-internal-run-time))
                                    (float-time rt0))))
-                 (c1 (and c0 (igc--clock))))
+                 ;; Section 36: the same interval, but only this
+                 ;; thread, so a UI-thread contribution cannot inflate
+                 ;; it.
+                 (tcpu (and tc0
+                            (* 1000.0 (- (egf--thread-cpu) tc0)))))
             (channel-send rep (list body ms message egf--last-chunks
                                     egf--last-scan egf--last-fallback cpu
-                                    c0 c1))
+                                    c0 c1 tcpu))
             (thread-yield)))))))
 
 (defun egf--drain ()
@@ -368,6 +395,8 @@ buffer at all."
         (push (nth 6 item) egf--cpu-times)
         (push (nth 7 item) egf--start-times)
         (push (nth 8 item) egf--end-times)
+        (when (nth 9 item)
+          (push (nth 9 item) egf--thread-times))
         (cl-incf egf--chunked-fallback (nth 5 item))
         (push (float-time) egf--drain-times)
         ;; Do not call `jsonrpc-connection-receive' here: the bench
@@ -616,11 +645,16 @@ LOGGING selects the JSONRPC events log."
         egf--cpu-times nil
         egf--start-times nil
         egf--end-times nil
+        egf--thread-times nil
         egf--gc-events nil
         egf--chunked-fallback 0
         egf--forwarded 0
         egf--forward-times nil
         egf--drain-times nil)
+  ;; Section 36: emulate a per-arena heap budget.  Set before the
+  ;; requests so the burst allocates and collects under this limit.
+  (when (and (getenv "EB_COMMIT") (fboundp 'igc--set-commit-limit))
+    (igc--set-commit-limit (string-to-number (getenv "EB_COMMIT"))))
   (egb--set-logging server logging)
   (let* ((params (egb--doc-symbol-params))
          (timer (run-at-time 0 0.005 #'egb--tick))
@@ -672,14 +706,19 @@ LOGGING selects the JSONRPC events log."
                           #'<))
              (cpu-total (cl-loop for e in win
                                  sum (* 1000.0 (- (nth 1 e) (nth 0 e)))))
+             (con (cl-loop for e in win sum (nth 2 e)))
+             (live (cl-loop for e in win maximize (nth 3 e)))
+             (nnc (cl-loop for e in win maximize (nth 4 e)))
              (slow 0) (ov 0) (so 0) (sn 0) (fo 0)
              (fracs nil)
-             (maxw 0.0) (maxcpu 0.0) (overlap 0.0))
+             (maxw 0.0) (maxcpu 0.0) (overlap 0.0) (maxtcpu nil)
+             (tc-rest (reverse egf--thread-times)))
         (setq egf--gc-events events)
         (dolist (r ws)
           (let* ((w (nth 0 r))
                  (c0 (nth 1 r))
                  (c1 (nth 2 r))
+                 (tc (pop tc-rest))
                  (ocpu (cl-loop for e in events
                                 for lo = (max c0 (nth 0 e))
                                 for hi = (min c1 (nth 1 e))
@@ -687,7 +726,7 @@ LOGGING selects the JSONRPC events log."
                                 sum (* 1000.0 (- hi lo))))
                  (sl (>= w 10.0)))
             (when (> w maxw)
-              (setq maxw w maxcpu (* 1000.0 (- c1 c0))))
+              (setq maxw w maxcpu (* 1000.0 (- c1 c0)) maxtcpu tc))
             (when sl (cl-incf slow))
             (when (> ocpu 0.0) (cl-incf ov))
             (when (and sl (> ocpu 0.0))
@@ -700,16 +739,25 @@ LOGGING selects the JSONRPC events log."
               (push (/ ocpu (* 1000.0 (- c1 c0))) fracs))))
         (princ (format (concat "EGB|%s|gc|k=%d|total=%d..%d|"
                                "events=%d|cpu=%.1f|dur=%.1f..%.1f|"
+                               "con=%.1f|live=%.1f|nnc=%.1f|"
                                "slow=%d|ov=%d|so=%d|sn=%d|fo=%d|"
                                "slow-overlap=%.2f|slow-cpu=%.2f|"
-                               "nfrac=%d|frac=%.0f..%.0f%%\n")
+                               "nfrac=%d|frac=%.0f..%.0f%%"
+                               "%s\n")
                        tag k gc0 total (length win) cpu-total
                        (if cdurs (car cdurs) 0.0)
                        (if cdurs (car (last cdurs)) 0.0)
+                       (/ con 1048576.0) (/ live 1048576.0) (/ nnc 1048576.0)
                        slow ov so sn fo overlap maxcpu
                        (length fracs)
                        (if fracs (* 100.0 (apply #'min fracs)) 0.0)
-                       (if fracs (* 100.0 (apply #'max fracs)) 0.0)))))
+                       (if fracs (* 100.0 (apply #'max fracs)) 0.0)
+                       (if maxtcpu
+                           (let ((ts (sort (delq nil (reverse egf--thread-times))
+                                           #'<)))
+                             (format "|wrk=%.1f..%.1f|wrk-at-max=%.1f"
+                                     (car ts) (car (last ts)) maxtcpu))
+                         "")))))
     (when igc0
       (princ (format "EGB|%s|igc|k=%d|committed=%s..%s|minflt=%s..%s\n"
                      tag k igc0 (egb--igc "committed") mf0 (egb--minflt))))

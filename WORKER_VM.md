@@ -4484,3 +4484,140 @@ stable; the share `frac` stays in 80-100% across all three sessions.
 The branch is `feature/worker-vm-hunks`; this section's bench is
 `eglot_burst.el` (`EB_IGC`, `EB_PARSE=c`) and `igc.c`
 (`igc--gc-events`, `igc--clock`) on top of `6091d3447f1`.
+
+### 36. No heap parameter prices a collection (2026-12-12)
+
+§35.4 named the parameter of the per-VM arena: the per-arena heap and
+commit limit, because one worker-arena collection must stay inside the
+frame.  This section measures that parameter before building anything.
+It sets the commit limit, the generation capacity, the retained heap,
+the live set, the object shape and the thread's stack, and none of them
+changes what one collection costs.  What does change it is whether the
+arena is warm, and the burst is not warm in the way the loop is.
+
+#### 36.1 The commit limit is not a collection budget
+
+`igc--set-commit-limit` cannot be used as "bytes per collection".  One
+process per arm, `taskset -c 4`, C 8 KB arm, k=64, two rounds:
+
+| limit | events | dur | parse p50 | outcome |
+| --- | --- | --- | --- | --- |
+| none | 2-3 | 9.9-22.8 | 0.6-0.9 | baseline |
+| 128 MB | 2-3 | 25.1-50.5 | 0.9-1.0 | same or worse |
+| 96 MB | 3-4 | 23.4-87.1 | 0.9-1.1 | slower |
+| 64 MB | 63-64 | 133-574 | 696-1376 | thrash |
+| 48-28 MB | - | - | - | abort |
+
+(ms.)  At 64 MB MPS answers the limit by collecting 63 times inside one
+burst, condemning 2.3 GB in all and spending 8-18 s of CPU; the parse
+median moves from 0.9 ms to 0.7-1.4 s.  Below 48 MB the arena cannot
+commit its working set and Emacs aborts with `MPS_RES_COMMIT_LIMIT`.
+The knob does not shorten a collection, it decides how often MPS must
+collect and, past a point, whether the process can run at all.
+
+#### 36.2 Generation capacity is not either
+
+`EMACS_IGC_GENS` at five capacities, same protocol:
+
+| chain (KB, mortality) | events | con/event | dur |
+| --- | --- | --- | --- |
+| 16000 0.5 (default) | 2-3 | 16.3 | 8.7-14.1 |
+| 8000 0.5 | 5-6 | 8.4 | 8.0-14.9 |
+| 4000 0.5 | 10-11 | 4.4 | 7.8-20.3 |
+| 2000 0.8 16000 0.5 | 22-24 | 3.0 | 7.7-197.4 |
+| 2000 0.8 8000 0.5 32000 0.2 | 23-24 | 2.9 | 7.8-192.9 |
+| 4000 0.8 16000 0.5 64000 0.2 | 10-12 | 5.6 | 7.0-118.7 |
+
+(ms, MB.)  Halving the generation halves the bytes condemned and
+doubles the count of collections, and the span of a single collection
+does not move: 16.3 MB and 4.4 MB both cost 8-20 ms.  So the pause is
+not proportional to the generation it collects.  Multi-generation
+chains are worse, not better: they collect far more often and
+eventually run a **whole-heap** collection of 119-197 ms, which the
+burst that hit it paid as 403 ms of collection CPU.
+
+#### 36.3 What a collection costs when nothing else runs
+
+`gc_cost.el` reads the durations of the collections MPS schedules on
+its own, in one process, with one variable changed at a time:
+
+| phase | con | live | nnc | dur |
+| --- | --- | --- | --- | --- |
+| 8 KB vectors, live 0 | 15.8 | 0.03 | 27.7 | 1.6-2.5 |
+| live 8 MB | 15.8 | 0.02 | 36.6 | 1.6-2.5 |
+| live 16 MB | 15.8 | 0.03 | 54.5 | 1.7-2.2 |
+| 10-element lists | 15.8 | 0.03 | 27.7 | 1.8-3.0 |
+| 2-word conses | 15.8 | 0.03 | 27.7 | 1.5-2.9 |
+| JSON, `plist`, as eglot | 15.8 | 0.03 | 27.9 | 1.6-1.9 |
+| 900 nested frames | 16.0 | 0.09 | 27.9 | 2.1-3.4 |
+| 800-frame high-water mark | 15.8 | 0.03 | 27.9 | 1.6-1.8 |
+
+(ms, MB; three runs.)  Tripling the retained heap (nnc 27.7 -> 54.5 MB)
+does not move it; neither does ten times the live set; neither does the
+object shape; and decoding with the same arguments `jsonrpc--json-read`
+uses costs what nil-filled vectors cost.  Bytes condemned, live bytes,
+retained heap, object size, object count and the scanned stack are all
+flat.  A collection of this size is 1.5-3.0 ms.
+
+The one thing that moves it is a full collection.  Right after
+`igc--collect`, the next three collections cost 8.4-16.2 ms on a
+single thread and then drop back to 1.5-2.0 ms; this reproduced in
+four phases and on both the main and a second thread.  `igc_collect`
+calls `mps_arena_release` after `mps_arena_collect`, giving the spare
+commit back, and the next ~48 MB of allocation recommits it.  A warm
+arena is 5-10x cheaper than one that has just released its memory, and
+that is the only place in this section where the price moves at all.
+
+#### 36.4 The burst pays 6-10x the same collection
+
+`egf--thread-cpu` reads `/proc/thread-self/schedstat` inside the worker
+thread, in nanoseconds, so it measures that thread rather than the
+process.  Same protocol as §35, three rounds, one core:
+
+| burst | events | con | live | nnc | dur | wrk-at-max | slow-cpu |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| r0 no-log | 2 | 32.5 | 0.4 | 21.3 | 13.9-16.1 | 16.6 | 17.1 |
+| r0 log | 2 | 32.6 | 0.4 | 21.6 | 10.4-10.9 | 11.9 | 12.7 |
+| r1 no-log | 3 | 48.8 | 0.4 | 22.2 | 10.0-15.6 | 12.3 | 14.5 |
+| r1 log | 3 | 48.9 | 0.4 | 22.7 | 10.9-21.2 | 28.5 | 22.8 |
+| r2 no-log | 4 | 65.2 | 0.6 | 23.7 | 11.6-17.1 | 16.9 | 18.6 |
+| r2 log | 4 | 65.1 | 0.4 | 24.3 | 12.6-18.7 | 17.9 | 21.0 |
+
+(ms, MB; `con` is the sum over the burst, ~16.3 MB per event.)  The
+worker's own CPU is within 4% of the whole process-CPU window, and a
+collection covers ~96% of it, so §35's share is real: the UI thread is
+not being counted twice.  But this heap is *smaller* than 36.3's:
+16.3 MB condemned, 0.4 MB live, 21-24 MB retained, against
+15.8/0.03/27.7-54.5.  A smaller heap costs 10-30 ms here and 1.6 ms
+there.  The difference survives six rounds (~200 MB of churn) without
+decaying, so it is neither warm-up nor a first-process effect.
+
+A second thread alone does not produce it: `json-thread` reproduces the
+same slow-three-then-fast pattern as the main thread, 8.4-8.7 ms then
+1.5-1.6 ms, so the thread is not the term either.  What remains is the
+number of references the collector traces in the real JSON graph, which
+is pointer-dense in a way that nil-filled vectors and conses-of-nil are
+not, or MPS's own choice of how much work to do per collection under
+this allocation pattern.
+
+#### 36.5 No arena until the price is identified
+
+§35.4 asked for a per-VM arena with a bounded heap.  The bound is
+empty: every heap parameter a per-VM arena would set is flat
+(36.1-36.3), and a collection over a *smaller* worker heap is 6-10x
+slower than the same bytes in a synthetic loop (36.4).  An arena would
+change which bytes a collection covers, not what a byte costs, and it
+would still run while the worker holds the global lock, so the UI would
+still wait for it.
+
+So the next slice is a counter, not an arena: count the references
+`dflt_scan_obj` and the fix functions trace per collection and report
+that next to `con`.  If the price is tracing, an arena cannot fix it and
+the boundary has to be a process, exactly as §34.5 concluded for a
+different reason.  If it is not tracing, the next candidate is MPS's
+decision about how much work to do per collection under this pattern,
+which needs the per-collection duration readout that §34.1 did not have.
+
+The branch is `feature/worker-vm-hunks`; this section's benches are
+`gc_cost.el` and `eglot_burst.el` (`EB_COMMIT`, `EB_TCPU`) on top of
+`f7f56440a23`.
