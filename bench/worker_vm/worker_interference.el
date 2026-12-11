@@ -189,6 +189,11 @@ WORKER-YIELD is non-nil."
                (length (car wi--chunks))))
 (wi--measure-parses "whole" (list wi--payload) 50)
 (wi--measure-parses "chunk" wi--chunks 50)
+;; Parse cost by chunk size, same item shape: 300 items is about 29 KB,
+;; 600 about 58 KB, 1200 about 116 KB.
+(wi--measure-parses "items-300" (list (wi--json-items 0 300)) 50)
+(wi--measure-parses "items-600" (list (wi--json-items 0 600)) 50)
+(wi--measure-parses "items-1200" (list (wi--json-items 0 1200)) 50)
 
 (let* ((spec (or (getenv "WI_ARM")
                  "baseline,inline,worker-tight,worker-yield,worker-chunk,baseline-after"))

@@ -3333,15 +3333,15 @@ state can turn a few chunk decodes into a multi-chunk stall (see
 §27.2); chunking makes the common case short, it does not remove a
 periodic process-wide cost.
 
-#### 27.2 Why one decode is 3.7 ms at the median but ~40 ms at the tail
+#### 27.2 Why one decode is ~4 ms at the median but ~45 ms at the tail
 
 The decode cost is not steady.  Fifty iterations of the same payload,
 same process:
 
 | payload | mean | p50 | p99 / max |
 | --- | --- | --- | --- |
-| 582 KB whole | 9.1–10.5 ms | 3.7–4.2 ms | 39–45 ms |
-| 4 × 145 KB chunks | 6.5–7.0 ms | 4.1–4.4 ms | 20–25 ms |
+| 582 KB whole | 10.0–10.1 ms | 3.8–4.3 ms | 42–48 ms |
+| 4 × 145 KB chunks | 6.6–6.9 ms | 4.0–4.3 ms | 20–23 ms |
 
 The distribution is bimodal: most decodes are near the median and a
 few are about ten times slower.  Because that tail appears in every
@@ -3352,12 +3352,24 @@ observe MPS/IGC pauses (§10.1), so this measurement cannot say whether
 the tail is collection, an allocation slow path, or the host; it is
 honest only to call it a periodic cost that the lock wait inherits.
 
-Chunking lowers the p99 from about 40 ms to about 20–25 ms, which is
-still above a 16 ms gate.  To meet 16 ms with this design the chunks
-must be finer (roughly 32–64 KB, nine to eighteen chunks per payload),
-or the decode must happen outside the global lock.  Fine chunks also
-let the cancel path (§25.7) interrupt between chunks instead of after a
-whole payload.
+To find the chunk size that clears the gate, the bench also parses the
+same item shape at smaller counts:
+
+| items | bytes | mean | p50 | p99 |
+| --- | --- | --- | --- | --- |
+| 300 | ≈29 KB | 0.4–0.5 ms | 0.2 ms | 9.3–12.4 ms |
+| 600 | ≈58 KB | 0.6–0.7 ms | 0.4 ms | 9.9–15.7 ms |
+| 1 200 | ≈116 KB | 1.2–1.6 ms | 0.7–0.8 ms | 12.8–17.8 ms |
+
+At ~58 KB the p99 sits at 10–16 ms and at ~29 KB at 9–12 ms, so a
+16 ms gate wants chunks of at most about 58 KB, and about 29 KB to
+keep margin.  For the 582 KB payload that is ten to twenty chunks.
+
+Four chunks at 145 KB only lower the p99 from about 40–48 ms to
+20–23 ms, still above the gate.  So the chunked-cooperative option is
+viable, but the chunk size is a measured parameter, not a detail; fine
+chunks also let the cancel path (§25.7) interrupt between chunks
+instead of after a whole payload.
 
 #### 27.3 What this changes about section 26
 
@@ -3373,8 +3385,9 @@ proportionally more.
 Two options follow, and they need different evidence:
 
 - **Chunked cooperative decode.**  Keep the decoder on the worker, make
-  it yield every N bytes, and treat each chunk as a cancellation point.
-  The gate then depends on the chunk's p99, not the payload's size.
+  it yield every ~29–58 KB, and treat each chunk as a cancellation
+  point.  The gate then depends on the chunk's p99, not the payload's
+  size.
 - **Decode outside the lock.**  Parse in C under a per-VM lock while
   the result is built in shared heap, or adopt the C-memory/ARC rope
   direction so that the parse does not contend for the global lock at
