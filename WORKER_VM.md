@@ -5102,5 +5102,56 @@ collector run between elements instead of inside the parse.  §39's
 8 ms is the collection this section measured; the boundary moves it
 but cannot shrink it.
 
-Files: `bench/worker_vm/evdist_run.sh`, `igc--scan-totals` in
-`src/igc.c`, and the `EB_EVDIST` path in `bench/worker_vm/eglot_burst.el`.
+#### 40.5 The scan does not follow the generation or the shape
+
+`shape_refs.el` decodes the §37 document 6000 times, one core, and
+reads the counters after each decode.  The same document in five
+shapes, default generation:
+
+| object / array | colls | refs p50 | objs p50 | scanned | condemned |
+| --- | --- | --- | --- | --- | --- |
+| plist / vector | 5 | 924k | 278k | 17.0 MB | 15.8 MB |
+| alist / vector | 6 | 901k | 269k | 16.7 MB | 15.9 MB |
+| hash / vector | 12 | 894k | 267k | 16.7 MB | 15.9 MB |
+| plist / list | 6 | 895k | 267k | 16.6 MB | 15.9 MB |
+| alist / list | 5 | 896k | 268k | 16.6 MB | 15.9 MB |
+
+Then the plist/vector shape with a 4 MB generation instead of 16 MB:
+
+| generation | colls | refs p50 | objs p50 | scanned | condemned |
+| --- | --- | --- | --- | --- | --- |
+| 16 MB | 5 | 924k | 278k | 17.0 MB | 15.8 MB |
+| 4 MB | 22 | 907k | 272k | 16.8 MB | 4.1 MB |
+
+The condemned bytes follow the generation: 15.8 MB, then 4.1 MB.  The
+work the scanner does does not: ~900k references, ~270k objects and
+16.7 MB of object memory in both, and in every shape.  A plist member
+and an alist member differ by one cons and move the reference count
+by 2%; a hash table is collected twice as often and traces the same
+graph.  Most of what the scanner walks is therefore not the freshly
+condemned generation.
+
+#### 40.6 The yield cannot make the collection smaller
+
+§40.4 closed by pointing at a yield inside `json.c`, and §39.6
+proposed it for a single element large enough to exhaust the
+generation, on the theory that the collection would then be smaller.
+40.5 says it would not: the scanned set stays at ~900k references and
+16.7 MB when the condemned set falls fourfold.  An element-level
+yield would move the same collection to a different byte offset, not
+shrink it.
+
+What would shrink it is a smaller graph between collections, and the
+decoded value is only part of that graph: a 4.9 KB document is
+followed by a 16.7 MB scan, so the scan is not limited to the freshly
+decoded value.  That is a question about what the worker keeps alive
+and for how long, not about where the parser checks.
+
+For the UI the conclusion stands: the 8 ms of §39 is the collection,
+the boundary moves it, and neither the parser nor the arena
+parameters make it smaller.  The only remaining lever is to decode in
+a process that is allowed to block.
+
+Files: `bench/worker_vm/evdist_run.sh`, `bench/worker_vm/shape_refs.el`,
+`igc--scan-totals` in `src/igc.c`, and the `EB_EVDIST` path in
+`bench/worker_vm/eglot_burst.el`.
