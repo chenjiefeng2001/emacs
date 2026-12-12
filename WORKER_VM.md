@@ -5780,3 +5780,67 @@ semantic-graph items remain blocked on their Stage N+2/N+3 bases.
 
 Files: `bench/worker_vm/crdt_deliver.el`,
 `bench/worker_vm/crdt_deliver_run.sh`.
+
+### 48. Eg-walker-style walk: right origins fix interleaving (2026-12-12)
+
+§47.4's first item: the traversal itself.  Ops now capture a right
+origin at insert time (first visible item to the right, or END),
+and merge walks events in canonical causal order — (lamport,
+replica, seq), which respects dependencies given the clock update
+rule — inserting each item by scanning right from its left origin:
+skip items that causally precede it, skip concurrent items whose
+right origin lies beyond its own, stop at its right origin.
+Deletes only mark; the walk list carries tombstones, the published
+fork root does not.  This is Eg-walker's rule in structure;
+tie-breaking among equal right origins falls out of the canonical
+processing order rather than an id comparison added per scan.
+
+#### 48.1 Scenarios
+
+§46's S1-S4 outcomes are unchanged (`aYXbcd`, `aXYbcd`, `aYcd`,
+`aXd`).  S5 is the interleaving case: base `AB`; R1 inserts `x`
+after A, then `y` between A and x; R2 inserts `p` after A, then
+`q` between A and p (each replica typing leftward at one spot).
+Sibling order interleaves the blocks; the walk keeps both intact:
+
+| order | result |
+| --- | --- |
+| §46 sibling rule | `AqypxB` |
+| this walk | `AqpyxB` |
+
+#### 48.2 Timing arm
+
+Same generation as §46.3: 600-line base, 2x1000 seeded ops
+(2000 total, now with right origins), 1814 merged lines.  Both
+merges run over the identical op set in one process:
+
+| walk merge | sibling merge | publish | hunks | same text |
+| --- | --- | --- | --- | --- |
+| 1436.45 | 85.32 | 38.28 | 1 | nil |
+
+(ms.)  Published text equals the walk's merged text (`bad=0`).
+The walk is 17x the sibling merge here, entirely prototype
+structure: the document is an Elisp list, every scan step does
+`nth` plus two `cl-position` searches over up to ~2200 items.
+The sibling rule pays one hash build and per-sibling sorts.  An
+indexed sequence (the rope itself, or an order-statistic tree)
+reduces the walk's scan to neighbor steps; that is the C/in-core
+form §47.4 already names, not a different algorithm.  Publish is
+38.28 ms via section 45 fork replaces; hunks collapse to 1 at
+this op density for the §45 seam reasons, in both orders.
+
+#### 48.3 What follows
+
+Landed: right-origin capture, canonical-order walk, interleaving
+scenario S5 where the walk keeps blocks contiguous and sibling
+order does not, published into fork roots with convergence to
+the canonical result by construction.  Still open, in roadmap
+order: feed the walk incrementally from §47's buffered delivery
+instead of recomputing from the op set; waiter-indexed delivery
+and incremental order maintenance from §47.3; and the C version
+of the walk over an indexed sequence.  The reference Eg-walker
+additionally supports move ops and its own event-graph ordering;
+neither is claimed here.
+
+Files: `bench/worker_vm/egwalk_publish.el`,
+`bench/worker_vm/egwalk_run.sh`.
