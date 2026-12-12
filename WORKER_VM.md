@@ -6439,3 +6439,42 @@ Buffer suite re-run green (444 tests, 1 skipped).
 Files: `src/buffer.c` (`crdt--repair-insert`),
 `bench/worker_vm/egwalk_crepair.el`,
 `bench/worker_vm/egwalk_crepair_run.sh`.
+
+### 60. Whole-batch publish in C (2026-12-12)
+
+§54's conclusion was that a further C step would have to take
+the whole batch publish or the loop; the alignment alone
+bought nothing.  This section takes the batch:
+`crdt--publish-batch` (buffer.c) sorts the delivered pool,
+walks the merge, diffs against the previously published
+sequence, and applies the runs — one C call per batch,
+returning [snapshot nruns merged-items].  The walk-merge,
+publish-runs and snapshot-replace cores were first extracted
+to static helpers (`crdt_walk_merge`, `crdt_publish_runs`,
+`crdt_snapshot_replace`) shared with their §52/§54/§45 DEFUN
+wrappers; buffer suite stays green through the refactor.
+
+Same workload and checks as §53 (600-line base, 2x1000 seeded
+ops, three shuffles):
+
+| seed | deliver+publish ms | publish runs |
+| --- | --- | --- |
+| 111 | 253.88 | 1036 |
+| 222222 | 230.44 | 1044 |
+| 3333333 | 241.96 | 1010 |
+
+All seeds converge to the one-shot walk (`bad=0`); run counts
+again identical to §53/§54.  Per-seed end-to-end drops from
+701-872 ms (§53) to 230-254 ms.  The batch-internal work —
+sort, C walk (~28 ms of §52's), C runs, ~1000 split/join
+applies — is now a small fraction of the total; what remains
+is the Elisp delivery loop itself (arrive/apply/wake hash
+operations over 2000 ops).  That is the next C candidate by
+the same logic, and §54's lesson applies to it in advance:
+measure first, because each successive removal has moved
+the bottleneck rather than eliminating the loop.
+
+Files: `src/buffer.c` (`crdt--publish-batch`),
+`bench/worker_vm/egwalk_cbatch.el`,
+`bench/worker_vm/egwalk_cbatch_run.sh`.  Buffer suite re-run
+green (444 tests, 1 skipped).

@@ -3096,6 +3096,22 @@ transactions (WORKER_VM.md sections 44-45).  */)
   return make_snapshot_from (snapshot, XBUFFER_SNAPSHOT (snapshot)->rope);
 }
 
+
+/* Core of `buffer-snapshot-replace' without the argument checks:
+   caller guarantees BEG/END in range and REPLACEMENT fits.  */
+static Lisp_Object
+crdt_snapshot_replace (Lisp_Object snapshot, ptrdiff_t b, ptrdiff_t e,
+		       Lisp_Object replacement)
+{
+  struct Lisp_Buffer_Snapshot *snap = XBUFFER_SNAPSHOT (snapshot);
+  Lisp_Object left, rest, mid, right;
+  rope_split (snap->rope, b, &left, &rest);
+  rope_split (rest, e - b, &mid, &right);
+  Lisp_Object piece = SCHARS (replacement) == 0 ? Qnil : replacement;
+  Lisp_Object root = rope_join (rope_join (left, piece), right);
+  return make_snapshot_from (snapshot, root);
+}
+
 DEFUN ("buffer-snapshot-replace", Fbuffer_snapshot_replace,
        Sbuffer_snapshot_replace, 4, 4, 0,
        doc: /* Return a branch of SNAPSHOT with one range replaced.
@@ -3143,12 +3159,7 @@ must be a string with the snapshot's multibyteness.  */)
 					     SBYTES (replacement),
 					     SBYTES (replacement));
     }
-  Lisp_Object left, rest, mid, right;
-  rope_split (snap->rope, b, &left, &rest);
-  rope_split (rest, e - b, &mid, &right);
-  Lisp_Object piece = SCHARS (replacement) == 0 ? Qnil : replacement;
-  Lisp_Object root = rope_join (rope_join (left, piece), right);
-  return make_snapshot_from (snapshot, root);
+  return crdt_snapshot_replace (snapshot, b, e, replacement);
 }
 
 /* Section 52: C version of the indexed walk (bench/worker_vm/egwalk_c.el).
@@ -3183,15 +3194,8 @@ crdt_precedes_p (Lisp_Object y, Lisp_Object x)
   return false;
 }
 
-DEFUN ("crdt--walk-merge-sorted", Fcrdt__walk_merge_sorted,
-       Scrdt__walk_merge_sorted, 2, 2, 0,
-       doc: /* Merge sorted OPS over BASE-ITEMS by the section 48 walk.
-BASE-ITEMS and the result are lists of item vectors
-[ID TEXT LEFT RIGHT LAMPORT REPLICA SEQ SEEN].  OPS must be in
-canonical causal order (lamport, replica, seq); delete ops are
-vectors [:del ID ...] with the same trailing fields.  Returns the
-visible items in walk order.  Internal bench use.  */)
-  (Lisp_Object base_items, Lisp_Object ops)
+static Lisp_Object
+crdt_walk_merge (Lisp_Object base_items, Lisp_Object ops)
 {
   Lisp_Object cellmap = CALLN (Fmake_hash_table, QCtest, Qequal);
   Lisp_Object deleted = CALLN (Fmake_hash_table, QCtest, Qequal);
@@ -3253,6 +3257,19 @@ visible items in walk order.  Internal bench use.  */)
   return Fnreverse (out);
 }
 
+DEFUN ("crdt--walk-merge-sorted", Fcrdt__walk_merge_sorted,
+       Scrdt__walk_merge_sorted, 2, 2, 0,
+       doc: /* Merge sorted OPS over BASE-ITEMS by the section 48 walk.
+BASE-ITEMS and the result are lists of item vectors
+[ID TEXT LEFT RIGHT LAMPORT REPLICA SEQ SEEN].  OPS must be in
+canonical causal order (lamport, replica, seq); delete ops are
+vectors [:del ID ...] with the same trailing fields.  Returns the
+visible items in walk order.  Internal bench use.  */)
+  (Lisp_Object base_items, Lisp_Object ops)
+{
+  return crdt_walk_merge (base_items, ops);
+}
+
 /* Section 54: item-sequence publish runs in C (bench egwalk_cpub.el).
    PREV and NEW are item vectors [ID TEXT ...].  Returns runs
    [BEG END REPLACEMENT] in descending BEG order, deletions and
@@ -3261,15 +3278,8 @@ visible items in walk order.  Internal bench use.  */)
    relative order changed is force-deleted at its old position and
    re-inserted at its new one.  Every loop iteration advances.  */
 
-DEFUN ("crdt--publish-runs", Fcrdt__publish_runs, Scrdt__publish_runs,
-       2, 2, 0,
-       doc: /* Return publish runs from PREV-ITEMS to NEW-ITEMS.
-Arguments are vectors of item vectors [ID TEXT ...].  Each run is
-[BEG END REPLACEMENT] in PREV character offsets, ascending runs
-collected then consed front, so the list is descending by BEG and
-can be applied in order with `buffer-snapshot-replace'.  Internal
-bench use.  */)
-  (Lisp_Object prev_items, Lisp_Object new_items)
+static Lisp_Object
+crdt_publish_runs (Lisp_Object prev_items, Lisp_Object new_items)
 {
   ptrdiff_t np = ASIZE (prev_items), nm = ASIZE (new_items);
   Lisp_Object offsets = make_uninit_vector (np);
@@ -3365,6 +3375,19 @@ bench use.  */)
 #undef CRDT_DELETE_PREV
 #undef CRDT_INSERT_NEW
   return runs;
+}
+
+DEFUN ("crdt--publish-runs", Fcrdt__publish_runs, Scrdt__publish_runs,
+       2, 2, 0,
+       doc: /* Return publish runs from PREV-ITEMS to NEW-ITEMS.
+Arguments are vectors of item vectors [ID TEXT ...].  Each run is
+[BEG END REPLACEMENT] in PREV character offsets, ascending runs
+collected then consed front, so the list is descending by BEG and
+can be applied in order with `buffer-snapshot-replace'.  Internal
+bench use.  */)
+  (Lisp_Object prev_items, Lisp_Object new_items)
+{
+  return crdt_publish_runs (prev_items, new_items);
 }
 
 DEFUN ("buffer-snapshot-leaf-hashes", Fbuffer_snapshot_leaf_hashes,
@@ -3674,6 +3697,56 @@ scan.  Internal bench use (WORKER_VM.md section 59).  */)
   xfree (items);
   xfree (seg);
   return doc;
+}
+
+/* Section 60: whole batch publish in C (bench egwalk_cbatch.el).
+   Sorts OPS canonically, walks the merge over BASE-ITEMS, diffs
+   against PUBLISHED-ITEMS, and applies the runs to
+   PUBLISHED-SNAP.  Returns [SNAPSHOT NRUNS MERGED-ITEMS].  */
+
+DEFUN ("crdt--publish-batch", Fcrdt__publish_batch, Scrdt__publish_batch,
+       4, 4, 0,
+       doc: /* Publish OPS over BASE-ITEMS onto PUBLISHED-SNAP.
+PUBLISHED-ITEMS is the item sequence PUBLISHED-SNAP currently
+holds; BASE-ITEMS is the walk base list; OPS is an unsorted list
+of insert/delete item vectors.  Returns [NEW-SNAPSHOT NRUNS
+MERGED-ITEMS].  Internal bench use (WORKER_VM.md section 60).  */)
+  (Lisp_Object published_snap, Lisp_Object published_items,
+   Lisp_Object base_items, Lisp_Object ops)
+{
+  ptrdiff_t nops = 0;
+  for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
+    nops++;
+  Lisp_Object *arr = xnmalloc (nops + 1, sizeof *arr);
+  ptrdiff_t k = 0;
+  for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
+    arr[k++] = XCAR (tail);
+  qsort (arr, nops, sizeof *arr, crdt_item_cmp);
+  Lisp_Object sorted = Qnil;
+  for (ptrdiff_t t = nops - 1; t >= 0; t--)
+    sorted = Fcons (arr[t], sorted);
+  xfree (arr);
+  Lisp_Object merged = crdt_walk_merge (base_items, sorted);
+  Lisp_Object pv = VECTORP (published_items)
+    ? published_items : CALLN (Fvconcat, published_items);
+  Lisp_Object nv = VECTORP (merged)
+    ? merged : CALLN (Fvconcat, merged);
+  Lisp_Object runs = crdt_publish_runs (pv, nv);
+  Lisp_Object cur = published_snap;
+  ptrdiff_t nruns = 0;
+  for (Lisp_Object tail = runs; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object run = XCAR (tail);
+      cur = crdt_snapshot_replace (cur, XFIXNUM (AREF (run, 0)),
+				   XFIXNUM (AREF (run, 1)),
+				   AREF (run, 2));
+      nruns++;
+    }
+  Lisp_Object result = make_uninit_vector (3);
+  ASET (result, 0, cur);
+  ASET (result, 1, make_fixnum (nruns));
+  ASET (result, 2, merged);
+  return result;
 }
 
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
@@ -8245,6 +8318,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__walk_merge_sorted);
   defsubr (&Scrdt__publish_runs);
   defsubr (&Scrdt__repair_insert);
+  defsubr (&Scrdt__publish_batch);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
