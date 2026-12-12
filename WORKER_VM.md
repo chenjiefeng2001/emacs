@@ -5921,3 +5921,86 @@ numbers to beat.
 
 Files: `bench/worker_vm/egwalk_deliver.el`,
 `bench/worker_vm/egwalk_deliver_run.sh`.
+
+### 50. Indexed walk, and the convergence probe (2026-12-12)
+
+§49.4's remaining order was the event-graph incorporation rule,
+then the C/indexed version.  This section does the indexed walk
+first (it is mechanical) and probes the incorporation rule
+before building on it.  The probe is negative for every tie
+variant tried, which turns the next step into a branch decision
+recorded in 50.3.
+
+#### 50.1 The indexed walk
+
+Same canonical order and scan rule as §48, different mechanics:
+the document is a cons list with an id->cell hash.  Finding the
+left origin is O(1); comparing right origins walks ahead from
+the scan cell until one of the two origin items is met (equal
+origins stop at once, §48 V1).  No whole-list searches remain.
+
+Same-process timing over the §48.2 op set (600 lines, 2000 ops,
+1814 merged lines):
+
+| list walk (§48) | indexed walk | publish |
+| --- | --- | --- |
+| 2341.08 | 20.93 | 45.03 |
+
+(ms.)  The indexed result is byte-identical to the canonical
+list walk (`bad=0`), and 112x faster in the same process.  §49's
+batch feeding cost was dominated by re-running this walk;
+recompute-per-batch with the indexed walk is ~200 ms of walk
+time over ten batches, which changes §49.2's conclusion: batch
+feeding was never the wrong shape, the list scan was.
+
+#### 50.2 Convergence probe
+
+Section 49.3 showed delivery-order incremental insertion
+diverges from the canonical result.  The probe asks whether a
+tie-break fixes it.  On the S5 ops (x,y from R1; p,q from R2;
+6 causal linear extensions), each variant of the scan's
+equal-right-origin case was applied in every extension:
+
+| mode | extensions | distinct results |
+| --- | --- | --- |
+| v1 break at once | 6 | 4 |
+| v2 skip larger-id concurrent | 6 | 3 |
+| v3 skip smaller-id concurrent | 6 | 3 |
+
+No variant converges: the same op set yields 3-4 different
+documents depending on processing order, although every one of
+them keeps both blocks contiguous (compare §48.2's sibling-rule
+`AqypxB`, which does not).  Canonical-order recomputation
+(§49's batch feeding) is therefore load-bearing for this walk
+formulation, not an implementation convenience.  A genuinely
+incremental Eg-walker needs its event-graph incorporation rule
+— walking concurrent inserts against the graph rather than
+inserting on arrival — whose comparison discipline this probe
+shows cannot be guessed from right-origin positions alone:
+all three natural variants fail on a four-op example.
+
+#### 50.3 Decision needed
+
+Three coherent next slices, in the order §49.4 listed them:
+
+1. Reference Eg-walker incorporation: implement the event-graph
+   walk from the paper's semantics (right origins compared in
+   graph order, pending concurrent ops walked rather than
+   inserted).  This is a research-grade implementation against
+   a specification this branch does not yet hold verbatim; the
+   probe above bounds what will not work.
+2. Indexed batch feeding: §49's delivery and publish loop with
+   this section's indexed walk replacing recompute-per-batch's
+   list walk.  Bounded cost now ~200 ms of walk time per
+   2000-op delivery; no convergence risk; no new semantics.
+3. C walk over the rope: the indexed algorithm in C over an
+   order-statistic sequence, putting §48.2's 1.4 s and this
+   section's 21 ms (Elisp) on the same axis.
+
+Recommendation: (2) next, because it retires §49's 8-12 s with
+a measured 21 ms walk and no semantics risk; (1) after, with
+the probe as its regression suite; (3) when a C consumer needs
+it.  Execution stops here pending that choice.
+
+Files: `bench/worker_vm/egwalk_indexed.el`,
+`bench/worker_vm/egwalk_indexed_run.sh`.
