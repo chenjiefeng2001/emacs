@@ -6536,3 +6536,87 @@ Files: `src/buffer.c` (`crdt--deliver`,
 `bench/worker_vm/egwalk_cdeliver_run.sh`.  Buffer suite
 re-run green (444 tests, 1 skipped); sections 52 and 60
 benches re-run green at smoke scale.
+
+### 62. Batch-size sweep and the next decision point (2026-12-13)
+
+Sections 60-61 left one measured mechanism standing:
+canonical batch recompute (deliver causally, publish
+every B applied ops by re-sorting and re-walking the
+cumulative pool).  Before choosing between the remaining
+section 58.4 options, this section prices the batch
+knob itself.  Two probes, no code changes: `CRDT_BATCH`
+sweep on the section 61 bench at the usual scale
+(600-line base, 2000 ops, three seeds), and one larger
+point (10000 ops) at batch 200 vs 2000.  All runs
+converge (`bad=0`); buffered/maxdepth are independent
+of batch size, as expected.
+
+Batch sweep at 2000 ops (deliver ms ranges across
+seeds/runs; publish runs per seed):
+
+| batch | deliver ms | publish runs |
+| --- | --- | --- |
+| 100 | 46.6-126.9 | 1193-1209 |
+| 200 | 27.3-81.1 | 1101-1131 |
+| 500 | 13.4-33.4 | 904-920 |
+| 1000 | 12.1-28.8 | 643-664 |
+| 2000+ | 8.5-24.9 | 330 |
+
+The sweep ran under constant background load (5-min
+loadavg about 2.1 in WSL2), and adjacent ranges overlap;
+ordering claims rest on paired runs.  Batch 100 vs 200
+run interleaved twice: batch 100 was slower in 5 of 6
+seed-rep pairs (up to 3x).  At 10000 ops, batch 200 took
+682.8-989.5 ms against batch 2000's 97.7-269.8 ms —
+same direction on all three seeds.  Ranges are wide
+relative to medians at these millisecond scales; the
+structural ratios (publish work sums the pool sizes,
+about N^2/(2B) op-steps) predict a 25x rework increase
+from 2000 to 10000 ops at batch 200, against ~15x
+observed in medians — consistent within the noise.
+
+What the knob buys: throughput is a freshness dial.
+Smaller batches publish more often (less staleness in
+an online setting; unmeasured here, the bench is an
+offline shuffle) at higher total cost and more total
+runs.  A tuned larger batch recovers most of the
+throughput of the batch mechanism at every measured
+scale (batch 1000 at 2000 ops: 12-29 ms) without any
+new semantics; what it cannot give is per-op freshness
+at fixed batch size, and at fixed B the recompute cost
+grows quadratically in N (about N^2/(2B)).
+
+#### 62.1 Decision needed
+
+The remaining choices from section 58.4, now priced:
+
+1. Reference Eg-walker incorporation (section 58.4
+   option 1).  Prize over the current batch-200 point:
+   at most the gap to the delivery+single-publish floor
+   (about 40 ms median per 2000 ops here; 0.4-0.9 s per
+   10000 ops), shrinking further against a tuned batch.
+   Its real value is asymptotic (O(N) at fixed
+   freshness) and latency (publish per op), not the
+   headline millisecond figures.  Still needs the
+   event-graph specification; probes in sections 50/58
+   bound the space.
+2. Accept batch recompute and tune it (section 58.4
+   option 3, mechanism half).  Batch size as the
+   freshness/throughput dial measured above; possibly
+   a sorted-pool cache to skip re-sorting per publish
+   (sort share unmeasured; re-walk is the known term).
+   No new semantics needed; cost grows quadratically
+   if B is held fixed as N grows.
+3. Pivot remaining effort to transport/Wasm/stream
+   items (section 58.4 option 3, other half).  Those
+   still wait on their Stage N+2/N+3 bases, which this
+   branch does not have; the CRDT line would rest at
+   section 61's measured batch mechanism.
+
+Execution stops here pending that choice.  The 16 ms
+UI gate from section 8 remains blocked on real
+hardware either way; nothing above measures it.
+
+Files: none new.  Sweep via
+`bench/worker_vm/egwalk_cdeliver_run.sh` (`CRDT_BATCH`,
+`CRDT_OPS`); buffer suite not re-run (no code change).
