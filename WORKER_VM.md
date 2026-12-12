@@ -5155,3 +5155,101 @@ a process that is allowed to block.
 Files: `bench/worker_vm/evdist_run.sh`, `bench/worker_vm/shape_refs.el`,
 `igc--scan-totals` in `src/igc.c`, and the `EB_EVDIST` path in
 `bench/worker_vm/eglot_burst.el`.
+
+### 41. A UI that rebuilds the reply pays the collection again (2026-12-12)
+
+§39.3 reported zero collections in the client over 8192 replies and
+§39.5 read the boundary's benefit from that.  The client allocated
+nothing: it read an 8-byte ack and parsed no reply.  A handler that
+uses a reply builds the Lisp graph, and a collection scans that graph.
+This section puts the graph back into the client and measures when the
+collection returns.
+
+#### 41.1 An idle client cannot collect
+
+`PC_ALLOC` makes the client allocate and drop that many bytes per ack:
+16 bytes per cons, one `make-list` per reply, so the allocation runs in
+C as a parser's does.  Arms of 0, 4 KB, 64 KB and 800 KB per reply, two
+rounds, 8192 replies, worker on core 4 and client on core 5, the same
+document and harness as §39.  800 KB is the price of a 67 KB
+`documentSymbol` reply in this heap: §40.2 condemned 16.3 MB per
+collection at one collection per ~20 replies.
+
+The model is a lower bound.  The same bytes of a decoded reply are
+15-20k objects with more references each: §40.2 traced 1.2M references
+per 16 MB, this client 0.34M per 11 MB.  A real materialisation should
+cost more per collection than the client rows below.
+
+#### 41.2 Results
+
+Two rounds; `ev` is the client's collections over 8192 replies, `refs`
+and `scan` are per collection (medians of the per-reply samples), `span`
+is the per-collection duration.
+
+| alloc/reply | client ev | refs | scan | span | gap p50 | p95 | max | >16 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 0 | - | - | - | 0.04 | 0.09-0.13 | 7.4-11.4 | 0 |
+| 4 KB | 3 | 915-916k | 28.3 | 8.4-9.2 | 0.03 | 0.09-0.12 | 9.0-10.3 | 0 |
+| 64 KB | 49 | 111-288k | 16.7-20 | 1.7-4.1 | 0.07 | 0.10-0.13 | 8.4-9.1 | 0 |
+| 800 KB | 598-599 | 338-341k | 19.5 | 4.8-4.9 | 0.65 | 5.1 | 111 | 4-5 |
+
+(ms, MB.)  The spans at 598 collections are the last 64 events, the
+only ones the ring keeps.  Every arm's worker completed 9 collections
+of 899-903k references in 50-68 ms, as in §39, so the client's rows are
+the client's: the load does not reach the worker.  The 4 KB row
+collects only three times; it is there to show that a client
+allocating one two-hundredth of a reply still collects, not to give a
+per-collection cost.
+
+#### 41.3 The collection returns with the graph
+
+At 4 KB per reply the client collects three times in 8192 replies.  At
+64 KB it collects 49 times, and 104-230 ms of a 670-928 ms run is
+collections.  At 800 KB, one documentSymbol reply, it collects 598
+times, once per 13.7 replies, 4.8-4.9 ms each; four or five ack-to-ack
+gaps exceed 16 ms and the largest is 111 ms.  The collection is not the
+worker's: it is the client's own young generation, filled by the graph
+it just built.
+
+The cadence is what matters for a burst.  Every non-zero arm collects
+after about 11 MB of client allocation, and one collection costs
+1.7-9.2 ms in these rows.  The client here consumes each reply at once,
+so a collection catches one partial 800 KB list and 0.3-1.1M
+references.  The real burst collects once per ~20 replies of 0.8 MB
+each, and §40.2 measured 1.2M references and 10-13 ms for that
+collection, two to three times the spans above.  The count, one
+collection per 11-16 MB of UI allocation, is what transfers.
+
+So §39.3's `events=0` is a property of a client that allocates nothing,
+not of the boundary.  A UI that rebuilds the reply collects as often as
+one that parses it, and pays a collection of the same order.  The tail
+is not better: the median at 800 KB is 4.9 ms, but four or five gaps
+per 8192 replies exceed 16 ms and the largest is 111 ms, and the
+retained ring does not hold a span that long, so they are either
+whole-heap collections outside the ring or host scheduling on this VM;
+the sample cannot separate them.
+
+#### 41.4 What the boundary buys
+
+The parse: the worker decodes the 4.9 KB document in 0.02-0.03 ms per
+reply here, 33-44 us in §39, against ~1 ms for the real reply in
+§28.1.  The wait: the worker's 7 ms collection delays an ack, not the
+UI's main loop, and the client's p95 stays at 0.1 ms until it allocates
+800 KB per reply.
+
+Not the collection.  At 800 KB per reply the UI fills a 16 MB
+generation in 20 replies and collects in the same window it would have
+collected while parsing.  §39.5's "the boundary keeps the UI's own
+graph out of the trace" is true only for the idle client; §40.6's
+"decode in a process that is allowed to block" is right about the parse
+and the wait and says nothing about the graph.
+
+That leaves the graph.  A design that meets the 16 ms gate in a
+documentSymbol burst must keep the UI's allocation under a generation
+per slice, which means not materialising the whole reply: consume a
+compact or a filtered form and build only what the handler keeps.  That
+is a change to the consumer, not to the parser or the process
+boundary, and it is not implemented.
+
+Files: `bench/worker_vm/materialize_run.sh`, `PC_ALLOC` and
+`pc--churn` in `bench/worker_vm/worker_proc.el`, and the §39 harness.

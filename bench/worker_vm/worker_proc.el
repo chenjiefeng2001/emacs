@@ -14,9 +14,10 @@
 ;; pays a JSON encoder for the reply.  A request is 8 bytes and stands
 ;; for an eglot request such as hover: the worker decodes a fixed 4.9 KB
 ;; document per request, which models the reply being decoded.  A real
-;; protocol would also carry the decoded data back; that materialisation
-;; is measured elsewhere (sections 19, 20, 32) and is deliberately
-;; absent here, so this measures the worker side and the transport.
+;; protocol would also carry the decoded data back, and the UI would
+;; then rebuild the graph; `PC_ALLOC' makes the client allocate and drop
+;; that much Lisp per reply, so section 41 can measure whether the
+;; collection comes back to the UI.
 ;;
 ;; Frame:  u32 id, u32 length, payload.
 ;;   request   id >= 1, empty payload; decode one document
@@ -153,6 +154,12 @@ Return the bytes not yet forming a complete frame."
 
 (defvar pc--n (string-to-number (or (getenv "PW_N") "64")))
 (defvar pc--w (string-to-number (or (getenv "PW_W") "8")))
+(defvar pc--alloc (string-to-number (or (getenv "PC_ALLOC") "0"))
+  "Bytes of Lisp allocated and dropped per reply, modelling a handler.
+Section 39's client allocated nothing, so it could not collect.  With a
+non-zero value the client builds a graph of roughly this size for each
+ack and drops it, which is what `eglot--document-symbols' does with a
+reply.  The meter then says whether the collection comes back.")
 (defvar pc--frames nil)
 (defvar pc--sent 0)
 (defvar pc--acked 0)
@@ -162,6 +169,26 @@ Return the bytes not yet forming a complete frame."
 (defvar pc--worker-ms nil)
 (defvar pc--t0 nil)
 (defvar pc--ui0 nil)
+(defvar pc--evstate nil)
+(defvar pc--evsamples nil)
+
+(defun pc--churn (nbytes)
+  "Allocate and drop roughly NBYTES of conses.
+A cons is 16 bytes on this build, so NBYTES/16 conses model a decoded
+reply's tree: many small objects in one generation, dropped at once.
+`make-list' does the allocation in C, like the parser would, rather than
+charging a Lisp loop for it."
+  (make-list (/ nbytes 16) 'pad))
+
+(defun pc--evsample-poll ()
+  (let* ((s (igc--scan-totals))
+         (st pc--evstate)
+         (d (- (aref s 0) (aref st 0))))
+    (when (> d 0)
+      (push (vector d (- (aref s 1) (aref st 1))
+                    (- (aref s 2) (aref st 2)))
+            pc--evsamples)
+      (setq pc--evstate s))))
 
 (defun pc--pump (proc)
   (while (and (< pc--sent pc--n) (< (- pc--sent pc--acked) pc--w))
@@ -177,6 +204,9 @@ Return the bytes not yet forming a complete frame."
     (push (float-time) pc--ack-times)
     (unless (= (pw--get-u32 payload 4) 100)
       (setq pc--bad (1+ pc--bad)))
+    (when (> pc--alloc 0)
+      (pc--churn pc--alloc)
+      (pc--evsample-poll))
     (setq pc--acked (1+ pc--acked))
     (when (< pc--sent pc--n)
       (pc--pump proc)))))
@@ -205,14 +235,23 @@ Return the bytes not yet forming a complete frame."
          (sorted (sort (copy-sequence gaps) #'<))
          (wms (sort (copy-sequence pc--worker-ms) #'<))
          (slow 0)
-         (ui1 (list (car (igc--gc-events)) (igc--scan-counts))))
+         (ui1 (list (car (igc--gc-events)) (igc--scan-counts)))
+         (nev (- (car ui1) (car pc--ui0)))
+         (ring (cdr (igc--gc-events)))
+         (durs (mapcar (lambda (e) (* 1000.0 (- (nth 1 e) (nth 0 e))))
+                       (if (> nev 0)
+                           (last ring (min nev (length ring)))
+                         nil)))
+         (dsort (sort (copy-sequence durs) #'<))
+         (refs (sort (mapcar (lambda (v) (aref v 0)) pc--evsamples) #'<))
+         (bytes (sort (mapcar (lambda (v) (aref v 2)) pc--evsamples) #'<)))
     (dolist (g gaps)
       (when (> g 16.0)
         (setq slow (1+ slow))))
-    (princ (format (concat "PW|burst|n=%d|w=%d|wall=%.1f|first=%.1f|"
+    (princ (format (concat "PW|burst|n=%d|w=%d|alloc=%d|wall=%.1f|first=%.1f|"
                            "gap-min=%.2f|gap-p50=%.2f|gap-p95=%.2f|"
                            "gap-max=%.2f|slow=%d|bad=%d\n")
-                   pc--n pc--w wall
+                   pc--n pc--w pc--alloc wall
                    (if pc--ack-times
                        (* 1000.0 (- (car pc--ack-times) pc--t0))
                      0.0)
@@ -221,10 +260,22 @@ Return the bytes not yet forming a complete frame."
                    (if gaps (pc--pct sorted 0.95) 0.0)
                    (if gaps (apply #'max gaps) 0.0)
                    slow pc--bad))
-    (princ (format "PW|ui|events=%d|refs=%d|objs=%d\n"
-                   (- (car ui1) (car pc--ui0))
+    (princ (format (concat "PW|ui|events=%d|refs=%d|objs=%d|"
+                           "coll-ms=%.1f|coll-p50=%.2f|coll-max=%.2f\n")
+                   nev
                    (- (nth 0 (nth 1 ui1)) (nth 0 (nth 1 pc--ui0)))
-                   (- (nth 1 (nth 1 ui1)) (nth 1 (nth 1 pc--ui0)))))
+                   (- (nth 1 (nth 1 ui1)) (nth 1 (nth 1 pc--ui0)))
+                   (apply #'+ durs)
+                   (if durs (pc--pct dsort 0.5) 0.0)
+                   (if durs (apply #'max durs) 0.0)))
+    (when (> pc--alloc 0)
+      (princ (format (concat "PW|client-colls|samples=%d|refs-p50=%d|"
+                             "refs-min=%d|refs-max=%d|bytes-p50=%.1f\n")
+                     (length refs)
+                     (if refs (pc--pct refs 0.5) 0)
+                     (if refs (car refs) 0)
+                     (if refs (car (last refs)) 0)
+                     (if bytes (/ (pc--pct bytes 0.5) 1048576.0) 0.0))))
     (princ (format (concat "PW|worker-decode|n=%d|total=%.2f|"
                            "p50=%.2f|p95=%.2f|max=%.2f\n")
                    (length wms) (apply #'+ wms)
@@ -240,7 +291,9 @@ Return the bytes not yet forming a complete frame."
     (aset pc--frames i (concat (pw--u32 (1+ i)) (pw--u32 0))))
   (when (fboundp 'igc--collect)
     (igc--collect))
-  (setq pc--ui0 (list (car (igc--gc-events)) (igc--scan-counts)))
+  (setq pc--ui0 (list (car (igc--gc-events)) (igc--scan-counts))
+        pc--evstate (igc--scan-totals)
+        pc--evsamples nil)
   (setq pc--t0 (float-time))
   (let ((proc (make-network-process :name "pw-cli" :family 'local
                                     :service pw--sock :coding 'binary
