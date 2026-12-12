@@ -4815,3 +4815,160 @@ it that a worker can copy.
 
 The branch is `feature/worker-vm-hunks`; this section adds the
 `EB_CHURN_PRELOAD` arm to `eglot_burst.el` on top of `c7242e649b2`.
+
+### 39. A stripped process: same collection, other side (2026-12-12)
+
+§38.2 said a process that loads only the parser stays at the bare
+figure, 75k references and 1.6 ms, and can therefore absorb a
+collection inside a reply.  This section builds that process and
+measures it.  The boundary does what it promises: the UI side runs no
+collection at all.  But the bare figure is not 75k.  A process whose
+collections are triggered by decoding pays about 890k references and
+8 ms per collection, with or without eglot loaded.  §38's bare row is
+a different collection mode, and §39.5 separates the two.
+
+#### 39.1 The prototype
+
+`worker_proc.el` runs two ways.  `PW_MODE=serve` opens a Unix socket,
+reads fixed frames and answers each one.  `PW_MODE=client` stands in
+for the UI: it sends 8-byte requests `[id:u32][len:u32]` and never sees
+a decoded object.  Each request decodes the same 4.9 KB document as
+§37 and §38.  An ack is `[id:u32][cpu-us:u32][digest:u32]`; a digest
+other than 100 marks a wrong parse.  A stat request returns the
+worker's own collection and scan counters.  No encoder sits on the
+reply path: what a real protocol pays to return the decoded graph is
+measured in §19, §20 and §32, and is deliberately absent here, so the
+numbers below are a lower bound for the worker.
+
+The worker loads this file and json.c's Lisp interface, nothing else.
+The client loads nothing, or `(require 'eglot)`, to test whether the
+UI's graph matters.  `worker_proc_run.sh` sends 8192 requests per arm
+with window 8, one process per arm, `taskset -c 4` for the worker.
+The 2cpu arms put the client on core 5; the 1cpu arms put it on core 4
+as well.
+
+#### 39.2 What the worker pays
+
+| arm | refs/collection | coll ms | max | decode ms | ack p95 |
+| --- | --- | --- | --- | --- | --- |
+| 2cpu r1 | 895.8-908.9k | 78.1 | 9.9 | 360 | 0.17 |
+| 2cpu r2 | 895.1-910.5k | 76.5 | 10.5 | 302 | 0.14 |
+| eglot r1 | 893.1-909.9k | 68.2 | 8.9 | 293 | 0.14 |
+| eglot r2 | 896.1-908.1k | 67.6 | 8.8 | 270 | 0.13 |
+| 1cpu r1 | 895.8-907.6k | 69.5 | 9.5 | 314 | 0.15 |
+| 1cpu r2 | 895.3-909.4k | 77.2 | 10.5 | 341 | 0.20 |
+
+(refs per collection and their range, collection CPU summed over the
+arm, its longest collection, decode CPU for 8192 replies, ms.)  Every
+arm completes nine collections in 8192 replies: one per 910 replies,
+or one per 4.5 MB decoded.  They are 893-910k references each; none of
+the cheap 75k collections appears.  A collection costs 7.5-8.7 ms on
+average and at most 10.5 ms, against 33-44 us of decode per reply.
+One collection in 1cpu r1 straddles two replies, so its per-reply
+split prints a zero minimum; the range above excludes that artifact.
+
+The eglot-preloaded client is not slower than the bare client: the
+decode CPU and ack p95 rows agree within the run-to-run spread, and
+the worker's counters do not move at all, because the worker never
+loads eglot.  This is the experiment §38 wanted; it shows the load
+adds nothing to the worker and that the worker's floor is 890k, not
+75k.
+
+#### 39.3 What the UI sees
+
+| arm | client ev | refs | gap p50 | p95 | max | >16 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2cpu r1 | 0 | 0 | 0.04 | 0.17 | 14.4 | 0 |
+| 2cpu r2 | 0 | 0 | 0.05 | 0.14 | 11.0 | 0 |
+| eglot r1 | 0 | 0 | 0.05 | 0.14 | 9.4 | 0 |
+| eglot r2 | 0 | 0 | 0.04 | 0.13 | 9.3 | 0 |
+| 1cpu r1 | 0 | 0 | 0.08 | 0.15 | 10.1 | 0 |
+| 1cpu r2 | 0 | 0 | 0.08 | 0.20 | 11.0 | 0 |
+
+(ms; the client's own collection and reference deltas across the whole
+burst, then the distribution of gaps between consecutive acks.)  Over
+8192 replies the client runs no collection and scans no reference.
+Ack gaps are 0.04-0.08 ms at the median and 0.13-0.20 ms at p95.  The
+worst ack waited 9.3-14.4 ms, once per 910 replies, and no gap crossed
+16 ms.  Sharing one core doubles the median gap and leaves the tail
+where it was.
+
+§37.2 measured reply gaps of 9.9-56 ms in-process.  The boundary does
+not shorten the collection; it shortens the wait the UI can observe,
+and it keeps the UI's own graph out of the trace: a client that only
+moves 8-byte frames never fills a generation, so it never collects,
+so its loaded graph is never scanned.  That is why loading eglot in the
+client changes nothing.
+
+#### 39.4 The same collection on both sides
+
+A fresh `emacs -Q` decoding the same document in a tight loop, with no
+socket, completes 11 collections per 48 MB: 889k references at the
+median, 6.5-9.7 ms each.  The worker's nine are 893-910k and 7.5-8.7
+ms.  Within one session's noise these are the same collection.  What
+changes is who waits.
+
+So §38.2's "stays at the bare figure, 75k references and 1.6 ms, which
+leaves room for a collection inside a reply" does not hold for this
+process.  The room is arithmetic only: 8 ms fits in 16 ms with no
+margin, at a cadence of one collection per 910 replies.
+
+#### 39.5 Two collection modes, and the correction to §37/§38
+
+§37.2 and §38.1 put 74.7k references and 1.6-1.7 ms against
+0.94-1.18M and 5.8-13.4 ms and read the difference as the price of the
+loaded graph.  The two rows are not the same collection mode:
+
+| process and phase | refs/evt | objs/evt | bytes | dur |
+| --- | --- | --- | --- | --- |
+| `gc_cost` glob-base, bare | 74.7k | 17.2k | 16.4 | 1.7-2.4 |
+| `gc_cost` glob-base, eglot | 98.9k | 26.3k | 16.8 | 2.1-3.2 |
+| fresh decode 16 MB, bare | 836k | 264k | 27.2 | 8.6-16.6 |
+| fresh decode 16 MB, eglot | 1.04M | 347k | 30.1 | 11.4-17.6 |
+| worker, 8192 replies | 900k | 270k | 15.9 | 7.6-8.7 |
+
+(one process per row, `taskset -c 4`.)  The 74.7k and 98.9k rows scan
+17-26k objects; the decode rows scan 264-347k objects and 27-30 MB.
+The first kind is a collection that traces the root graph and reclaims
+whole dead regions; the second traces the young garbage a decode just
+made.  Which kind runs depends on the process's state and collection
+history, not on what it loaded; big-vector, list and full-collect
+phases did not switch a decode loop from one kind to the other, and
+§39.2's worker stayed in the decode kind for its whole run.  A window
+average mixes the two: one 900k collection among six cheap ones reads
+as 200k.
+
+Measured in the same mode, loading eglot costs 32% in the root-graph
+mode (74.7k to 98.9k, 1.7 to 2.4 ms) and 24% in the decode mode (836k
+to 1.04M, +3 MB, +1-4 ms).  It never costs 12x.  §37.3's intervention
+still stands and is the reason the root-graph mode exists at all:
+interning 20k decorated symbols moves 74.7k to 925k because those
+symbols are live and are walked on every collection.  §38.1's bare row
+is that warm process, not a process whose collections come from
+decoding, and §38.2 inherited the error.
+
+Two consequences.  §37.2's "bare Emacs walks 16.4 MB in 1.6 ms" is a
+root-graph collection; a bare Emacs decoding does not get it.  And
+§36's heap parameters (commit limit, generation capacity) were varied
+while the cheap mode was active, so whether they shorten this 8 ms
+mode is open rather than settled.
+
+#### 39.6 What this decides
+
+The process boundary is still right, for a different reason than §38
+gave.  It does not make a collection cheap: the collector runs the
+same 890k-reference, 8 ms collection wherever it lives.  It makes the
+collection not the UI's problem, and it keeps the UI's graph out of
+the trace, because a UI that only moves bytes never collects.
+
+What it does not buy is headroom.  One collection per 4.5 MB decoded
+means a reply either pays 8 ms or does not; 8 ms against a 16 ms frame
+is a pass, not a margin, and an element large enough to force a
+collection inside its own parse still pays the whole 8 ms while the
+parser cannot yield.  The remaining work is the collection itself:
+yield inside `json.c` for a single oversized element, and retest the
+heap parameters in this mode.  Moving the decode again, to a smaller
+process or another thread, will not change the 8 ms.
+
+Files are `bench/worker_vm/worker_proc.el` and
+`bench/worker_vm/worker_proc_run.sh`; branch `feature/worker-vm-hunks`.

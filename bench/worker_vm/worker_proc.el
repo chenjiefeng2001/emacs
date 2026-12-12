@@ -1,0 +1,270 @@
+;;; worker_proc.el --- minimal decode worker as a separate process  -*- lexical-binding: t; -*-
+;;
+;; WORKER_VM.md section 39.  Section 38 showed that a collection's price
+;; is the process's loaded Lisp graph, so the worker has to be a process
+;; that loads little rather than a second VM in the UI process.  This
+;; file builds the smallest such worker and measures two things:
+;;
+;;   * what the worker's own collections cost under a sustained decode
+;;     stream (it loads json.c's Lisp interface and nothing else);
+;;   * what the UI stand-in sees across the boundary: ack gaps and how
+;;     many collections it runs while the burst is in flight.
+;;
+;; Transport is a Unix socket and fixed frames, so that neither side
+;; pays a JSON encoder for the reply.  A request is 8 bytes and stands
+;; for an eglot request such as hover: the worker decodes a fixed 4.9 KB
+;; document per request, which models the reply being decoded.  A real
+;; protocol would also carry the decoded data back; that materialisation
+;; is measured elsewhere (sections 19, 20, 32) and is deliberately
+;; absent here, so this measures the worker side and the transport.
+;;
+;; Frame:  u32 id, u32 length, payload.
+;;   request   id >= 1, empty payload; decode one document
+;;   ack       id echoed, payload = u32 decode_cpu_us, u32 digest
+;;   stat      id 0, empty payload; reply is id 0 with a text payload
+;;   quit      id #xffffffff, empty payload
+;;
+;; Env: PW_MODE=serve|client, PW_SOCK, PW_N (default 64),
+;;      PW_W (window, default 8), PW_PRELOAD=eglot.
+;;
+;;   emacs -Q --batch -l bench/worker_vm/worker_proc.el
+
+;;; Code:
+
+(defconst pw--sock (getenv "PW_SOCK"))
+(defconst pw--doc
+  (let ((items nil))
+    (dotimes (i 40)
+      (push (format "{\"k%d\":{\"name\":\"symbol-%d\",\"kind\":%d,\"detail\":\"%s\"}}"
+                    i i (+ i 5) (make-string 60 ?d))
+            items))
+    (concat "[" (mapconcat #'identity (nreverse items) ",") "]")))
+;; 40 elements of 60-character detail: the digest is 100.
+(defconst pw--doc-bytes (string-to-unibyte pw--doc))
+
+(defun pw--u32 (n)
+  (unibyte-string (logand n #xff) (logand (ash n -8) #xff)
+                  (logand (ash n -16) #xff) (logand (ash n -24) #xff)))
+
+(defun pw--get-u32 (s pos)
+  (logior (aref s pos)
+          (ash (aref s (+ pos 1)) 8)
+          (ash (aref s (+ pos 2)) 16)
+          (ash (aref s (+ pos 3)) 24)))
+
+(defun pw--send (proc id payload)
+  (process-send-string
+   proc (concat (pw--u32 id) (pw--u32 (string-bytes payload)) payload)))
+
+(defun pw--dispatch (acc proc handle)
+  "Consume complete frames from ACC, calling HANDLE for each.
+Return the bytes not yet forming a complete frame."
+  (let ((len (length acc))
+        (pos 0)
+        (more t))
+    (while (and more (>= (- len pos) 8))
+      (let* ((id (pw--get-u32 acc pos))
+             (n (pw--get-u32 acc (+ pos 4))))
+        (if (< (- len pos) (+ 8 n))
+            (setq more nil)
+          (funcall handle proc id (substring acc (+ pos 8) (+ pos 8 n)))
+          (setq pos (+ pos 8 n)))))
+    (substring acc pos)))
+
+(defun pw--cpu-us ()
+  (round (* 1e6 (float-time (get-internal-run-time)))))
+
+;;;; Server
+
+(defvar pw--replies 0)
+(defvar pw--cpu-us 0)
+(defvar pw--max-cpu-us 0)
+(defvar pw--digest 0)
+(defvar pw--ev0 (car (igc--gc-events)))
+(defvar pw--sc0 (igc--scan-counts))
+(defvar pw--ev-refs nil
+  "References scanned by each collection completed inside a reply.")
+
+(defun pw--pct (xs q)
+  (let ((s (sort (copy-sequence xs) #'<)))
+    (nth (min (1- (length s)) (round (* q (1- (length s))))) s)))
+(defvar pw--t0 (pw--cpu-us))
+
+(defun pw--srv-handle (proc id payload)
+  (cond
+   ((= id #xffffffff)
+    (kill-emacs 0))
+   ((and (= id 0) (= (length payload) 0))
+    (let* ((st (igc--gc-events))
+           (sc (igc--scan-counts))
+           (ring (cdr st))
+           (start (max 0 (- pw--ev0 (- (car st) (length ring)))))
+           (evs (nthcdr start ring))
+           (durs (mapcar (lambda (e) (- (nth 1 e) (nth 0 e))) evs)))
+      (pw--send proc 0
+                (format (concat "S|replies=%d|cpu_us=%d|max_cpu_us=%d|"
+                                "digest=%d|events=%d|refs=%d|objs=%d|"
+                                "bytes=%d|coll_ms=%.3f|coll_max_ms=%.3f|"
+                                "refs-p50=%d|refs-min=%d|refs-max=%d|"
+                                "up_us=%d")
+                        pw--replies pw--cpu-us pw--max-cpu-us pw--digest
+                        (length evs) (nth 0 sc) (nth 1 sc) (nth 2 sc)
+                        (* 1000.0 (apply #'+ durs))
+                        (* 1000.0 (if durs (apply #'max durs) 0.0))
+                        (if pw--ev-refs (pw--pct pw--ev-refs 0.5) 0)
+                        (if pw--ev-refs (apply #'min pw--ev-refs) 0)
+                        (if pw--ev-refs (apply #'max pw--ev-refs) 0)
+                        (- (pw--cpu-us) pw--t0)))))
+   (t
+    (let* ((e0 (car (igc--gc-events)))
+           (s0 (igc--scan-counts))
+           (t0 (pw--cpu-us))
+           (res (json-parse-string pw--doc-bytes :object-type 'plist
+                                   :null-object nil :false-object :json-false))
+           (cpu (- (pw--cpu-us) t0))
+           (e1 (car (igc--gc-events)))
+           (s1 (igc--scan-counts))
+           (k (- e1 e0))
+           (dig (+ (length res)
+                   (length (plist-get (plist-get (aref res 0) :k0)
+                                      :detail)))))
+      (when (> k 0)
+        (push (/ (- (nth 0 s1) (nth 0 s0)) k) pw--ev-refs))
+      (setq pw--replies (1+ pw--replies)
+            pw--cpu-us (+ pw--cpu-us cpu)
+            pw--max-cpu-us (max pw--max-cpu-us cpu)
+            pw--digest dig)
+      (pw--send proc id (concat (pw--u32 cpu) (pw--u32 dig)))))))
+
+(defun pw--srv-filter (proc chunk)
+  (process-put proc 'acc (concat (or (process-get proc 'acc) "") chunk))
+  (process-put proc 'acc (pw--dispatch (process-get proc 'acc) proc
+                                       #'pw--srv-handle)))
+
+(defun pw--serve ()
+  (ignore-errors (delete-file pw--sock))
+  (make-network-process :name "pw-srv" :server t :family 'local
+                        :service pw--sock :coding 'binary
+                        :filter #'pw--srv-filter :noquery t)
+  (while t
+    (accept-process-output nil 0.05)))
+
+;;;; Client
+
+(defvar pc--n (string-to-number (or (getenv "PW_N") "64")))
+(defvar pc--w (string-to-number (or (getenv "PW_W") "8")))
+(defvar pc--frames nil)
+(defvar pc--sent 0)
+(defvar pc--acked 0)
+(defvar pc--bad 0)
+(defvar pc--stat nil)
+(defvar pc--ack-times nil)
+(defvar pc--worker-ms nil)
+(defvar pc--t0 nil)
+(defvar pc--ui0 nil)
+
+(defun pc--pump (proc)
+  (while (and (< pc--sent pc--n) (< (- pc--sent pc--acked) pc--w))
+    (process-send-string proc (aref pc--frames pc--sent))
+    (setq pc--sent (1+ pc--sent))))
+
+(defun pc--handle (proc id payload)
+  (cond
+   ((= id 0)
+    (setq pc--stat payload))
+   (t
+    (push (/ (pw--get-u32 payload 0) 1000.0) pc--worker-ms)
+    (push (float-time) pc--ack-times)
+    (unless (= (pw--get-u32 payload 4) 100)
+      (setq pc--bad (1+ pc--bad)))
+    (setq pc--acked (1+ pc--acked))
+    (when (< pc--sent pc--n)
+      (pc--pump proc)))))
+
+(defun pc--filter (proc chunk)
+  (process-put proc 'acc (concat (or (process-get proc 'acc) "") chunk))
+  (process-put proc 'acc (pw--dispatch (process-get proc 'acc) proc
+                                       #'pc--handle)))
+
+(defun pc--pct (sorted q)
+  (nth (min (1- (length sorted))
+            (round (* q (1- (length sorted)))))
+       sorted))
+
+(defun pc--gaps ()
+  (let ((prev nil)
+        (gaps nil))
+    (dolist (now (reverse pc--ack-times))
+      (when prev
+        (push (* 1000.0 (- now prev)) gaps))
+      (setq prev now))
+    (nreverse gaps)))
+
+(defun pc--report (wall)
+  (let* ((gaps (pc--gaps))
+         (sorted (sort (copy-sequence gaps) #'<))
+         (wms (sort (copy-sequence pc--worker-ms) #'<))
+         (slow 0)
+         (ui1 (list (car (igc--gc-events)) (igc--scan-counts))))
+    (dolist (g gaps)
+      (when (> g 16.0)
+        (setq slow (1+ slow))))
+    (princ (format (concat "PW|burst|n=%d|w=%d|wall=%.1f|first=%.1f|"
+                           "gap-min=%.2f|gap-p50=%.2f|gap-p95=%.2f|"
+                           "gap-max=%.2f|slow=%d|bad=%d\n")
+                   pc--n pc--w wall
+                   (if pc--ack-times
+                       (* 1000.0 (- (car pc--ack-times) pc--t0))
+                     0.0)
+                   (if gaps (apply #'min gaps) 0.0)
+                   (if gaps (pc--pct sorted 0.5) 0.0)
+                   (if gaps (pc--pct sorted 0.95) 0.0)
+                   (if gaps (apply #'max gaps) 0.0)
+                   slow pc--bad))
+    (princ (format "PW|ui|events=%d|refs=%d|objs=%d\n"
+                   (- (car ui1) (car pc--ui0))
+                   (- (nth 0 (nth 1 ui1)) (nth 0 (nth 1 pc--ui0)))
+                   (- (nth 1 (nth 1 ui1)) (nth 1 (nth 1 pc--ui0)))))
+    (princ (format (concat "PW|worker-decode|n=%d|total=%.2f|"
+                           "p50=%.2f|p95=%.2f|max=%.2f\n")
+                   (length wms) (apply #'+ wms)
+                   (if wms (pc--pct wms 0.5) 0.0)
+                   (if wms (pc--pct wms 0.95) 0.0)
+                   (if wms (apply #'max wms) 0.0)))))
+
+(defun pw--client ()
+  (when (equal (getenv "PW_PRELOAD") "eglot")
+    (require 'eglot))
+  (setq pc--frames (make-vector pc--n nil))
+  (dotimes (i pc--n)
+    (aset pc--frames i (concat (pw--u32 (1+ i)) (pw--u32 0))))
+  (when (fboundp 'igc--collect)
+    (igc--collect))
+  (setq pc--ui0 (list (car (igc--gc-events)) (igc--scan-counts)))
+  (setq pc--t0 (float-time))
+  (let ((proc (make-network-process :name "pw-cli" :family 'local
+                                    :service pw--sock :coding 'binary
+                                    :filter #'pc--filter :noquery t)))
+    (pc--pump proc)
+    (let ((deadline (+ (float-time) 120.0)))
+      (while (and (< pc--acked pc--n) (< (float-time) deadline))
+        (accept-process-output proc 0.05)))
+    (let ((wall (* 1000.0 (- (float-time) pc--t0))))
+      (pc--report wall)
+      (process-send-string proc (concat (pw--u32 0) (pw--u32 0)))
+      (let ((deadline (+ (float-time) 10.0)))
+        (while (and (null pc--stat) (< (float-time) deadline))
+          (accept-process-output proc 0.05)))
+      (princ (format "PW|worker|%s\n" (or pc--stat "stat-timeout")))
+      (process-send-string proc (concat (pw--u32 #xffffffff) (pw--u32 0)))
+      (accept-process-output proc 0.2))
+    (kill-emacs (if (and (zerop pc--bad) pc--stat) 0 1))))
+
+;;;; Entry
+
+(pcase (getenv "PW_MODE")
+  ("serve" (pw--serve))
+  ("client" (pw--client))
+  (_ (error "Set PW_MODE to serve or client")))
+
+;;; worker_proc.el ends here
