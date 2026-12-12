@@ -3253,6 +3253,120 @@ visible items in walk order.  Internal bench use.  */)
   return Fnreverse (out);
 }
 
+/* Section 54: item-sequence publish runs in C (bench egwalk_cpub.el).
+   PREV and NEW are item vectors [ID TEXT ...].  Returns runs
+   [BEG END REPLACEMENT] in descending BEG order, deletions and
+   insertions relative to PREV, robust to reordering: items are
+   consumed from a prev-remaining set, and a common item whose
+   relative order changed is force-deleted at its old position and
+   re-inserted at its new one.  Every loop iteration advances.  */
+
+DEFUN ("crdt--publish-runs", Fcrdt__publish_runs, Scrdt__publish_runs,
+       2, 2, 0,
+       doc: /* Return publish runs from PREV-ITEMS to NEW-ITEMS.
+Arguments are vectors of item vectors [ID TEXT ...].  Each run is
+[BEG END REPLACEMENT] in PREV character offsets, ascending runs
+collected then consed front, so the list is descending by BEG and
+can be applied in order with `buffer-snapshot-replace'.  Internal
+bench use.  */)
+  (Lisp_Object prev_items, Lisp_Object new_items)
+{
+  ptrdiff_t np = ASIZE (prev_items), nm = ASIZE (new_items);
+  Lisp_Object offsets = make_uninit_vector (np);
+  Lisp_Object prev_rem = CALLN (Fmake_hash_table, QCtest, Qequal);
+  Lisp_Object new_ids = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ptrdiff_t off = 0;
+  for (ptrdiff_t k = 0; k < np; k++)
+    {
+      ASET (offsets, k, make_fixnum (off));
+      off += SCHARS (AREF (AREF (prev_items, k), 1));
+      Fputhash (AREF (AREF (prev_items, k), 0), Qt, prev_rem);
+    }
+  for (ptrdiff_t k = 0; k < nm; k++)
+    Fputhash (AREF (AREF (new_items, k), 0), Qt, new_ids);
+  Lisp_Object runs = Qnil;
+  Lisp_Object parts = Qnil;
+  bool have_run = false;
+  ptrdiff_t run_beg = 0, run_end = 0;
+  ptrdiff_t i = 0, j = 0;
+#define CRDT_FLUSH_RUN()						      \
+  do {									      \
+    if (have_run)							      \
+      {									      \
+	Lisp_Object plist = Fnreverse (parts);			      \
+	ptrdiff_t tchars = 0, tbytes = 0;				      \
+	bool mb = false;						      \
+	for (Lisp_Object pp = plist; CONSP (pp); pp = XCDR (pp))	      \
+	  {								      \
+	    tchars += SCHARS (XCAR (pp));				      \
+	    tbytes += SBYTES (XCAR (pp));				      \
+	    if (STRING_MULTIBYTE (XCAR (pp))) mb = true;		      \
+	  }								      \
+	Lisp_Object rep = mb ? make_uninit_multibyte_string (tchars, tbytes) \
+	  : make_uninit_string (tbytes);				      \
+	unsigned char *dst = SDATA (rep);				      \
+	for (Lisp_Object pp = plist; CONSP (pp); pp = XCDR (pp))	      \
+	  {								      \
+	    memcpy (dst, SDATA (XCAR (pp)), SBYTES (XCAR (pp)));	      \
+	    dst += SBYTES (XCAR (pp));					      \
+	  }								      \
+	Lisp_Object run = make_uninit_vector (3);			      \
+	ASET (run, 0, make_fixnum (run_beg));				      \
+	ASET (run, 1, make_fixnum (run_end));				      \
+	ASET (run, 2, rep);						      \
+	runs = Fcons (run, runs);					      \
+	have_run = false;						      \
+	run_end = run_beg;						      \
+	parts = Qnil;							      \
+      }									      \
+  } while (0)
+#define CRDT_DELETE_PREV()						      \
+  do {									      \
+    if (!have_run) { have_run = true; run_beg = XFIXNUM (AREF (offsets, i)); \
+		     run_end = run_beg; }				      \
+    run_end = XFIXNUM (AREF (offsets, i))				      \
+      + SCHARS (AREF (AREF (prev_items, i), 1));			      \
+    Fremhash (AREF (AREF (prev_items, i), 0), prev_rem);		      \
+    i++;								      \
+  } while (0)
+#define CRDT_INSERT_NEW()						      \
+  do {									      \
+    if (!have_run) { have_run = true;					      \
+		     run_beg = i < np ? XFIXNUM (AREF (offsets, i)) : off;    \
+		     run_end = run_beg; }				      \
+    parts = Fcons (AREF (AREF (new_items, j), 1), parts);		      \
+    j++;								      \
+  } while (0)
+  while (i < np || j < nm)
+    {
+      if (i < np && j < nm
+	  && crdt_equal (AREF (AREF (prev_items, i), 0),
+			 AREF (AREF (new_items, j), 0)))
+	{
+	  CRDT_FLUSH_RUN ();
+	  Fremhash (AREF (AREF (prev_items, i), 0), prev_rem);
+	  i++; j++;
+	}
+      else if (i < np
+	       && NILP (Fgethash (AREF (AREF (prev_items, i), 0),
+				  new_ids, Qnil)))
+	CRDT_DELETE_PREV ();
+      else if (j < nm
+	       && NILP (Fgethash (AREF (AREF (new_items, j), 0),
+				  prev_rem, Qnil)))
+	CRDT_INSERT_NEW ();
+      else if (i < np)
+	CRDT_DELETE_PREV ();
+      else
+	CRDT_INSERT_NEW ();
+    }
+  CRDT_FLUSH_RUN ();
+#undef CRDT_FLUSH_RUN
+#undef CRDT_DELETE_PREV
+#undef CRDT_INSERT_NEW
+  return runs;
+}
+
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
@@ -7820,6 +7934,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_fork);
   defsubr (&Sbuffer_snapshot_replace);
   defsubr (&Scrdt__walk_merge_sorted);
+  defsubr (&Scrdt__publish_runs);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);

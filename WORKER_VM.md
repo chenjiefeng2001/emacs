@@ -6139,3 +6139,47 @@ removals of the same bottleneck, and §53 is where the next one
 
 Files: `bench/worker_vm/egwalk_cfeed.el`,
 `bench/worker_vm/egwalk_cfeed_run.sh`.
+
+### 54. Publish runs in C: alignment was not the bottleneck (2026-12-12)
+
+§53 left 700-872 ms per seed and attributed the remainder
+largely to publish-diff's nth-offset alignment.  This section
+moves the alignment itself into C — `crdt--publish-runs` in
+`buffer.c`, the §49 reorder-robust algorithm over item vectors
+(prev-remaining hash set, force-delete/re-insert on reorder,
+runs consed front for descending application) — and measures
+the delivery loop again.  The attribution does not survive.
+
+Same workload and checks as §53.1 (600-line base, 2x1000 seeded
+ops, three shuffles; batch merges already C since §53):
+
+| seed | deliver+publish ms | publish runs |
+| --- | --- | --- |
+| 111 | 733.79 | 1036 |
+| 222222 | 733.91 | 1044 |
+| 3333333 | 742.23 | 1010 |
+
+All seeds converge (`bad=0`); run counts are identical to §53's
+(1036/1044/1010), cross-checking the C alignment against the
+Elisp one run for run.  End-to-end is unchanged within noise
+(§53: 700.71-871.51 ms).  The alignment was never the dominant
+cost: what remains is the Elisp around the two C primitives —
+per-batch pool appends and canonical sorts, wake processing
+in the delivery loop, and ~1000 `buffer-snapshot-replace`
+applications whose split/join work is O(log n) each but not
+free.  §53's guess about where the time went was wrong in the
+specifics and right in the shape: after three successive
+removals (list scan, indexed scan, C scan), each stage's
+measured cost fell by an order of magnitude and the next
+stage's share was revealed to be the delivery/publish loop
+itself.  A further C step would have to take the whole batch
+publish (sort, merge, runs, applies) or the loop; the
+alignment alone buys nothing measurable.
+
+Buffer suite re-run green (444 tests, 1 skipped).  Bench crash
+note: the first build segfaulted on `Fapply` in the flush
+macro (MANY signature called as a fixed-arity function);
+replacement strings are now assembled by direct byte copies.
+
+Files: `src/buffer.c` (`crdt--publish-runs`),
+`bench/worker_vm/egwalk_cpub.el`, `bench/worker_vm/egwalk_cpub_run.sh`.
