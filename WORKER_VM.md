@@ -5453,3 +5453,95 @@ defaults, is done.
 Files: `src/lisp.h`, `src/data.c`, `src/buffer.c`, `src/eval.c`,
 `src/alloc.c`, `src/igc.c`, `src/pdumper.c`, `src/thread.c`,
 `test/src/thread-tests.el`.
+
+### 44. Speculative multi-buffer transactions (2026-12-12)
+
+The Stage N+5 sketch this branch was asked to advance next puts
+speculative branching first: fork a set of buffers at O(1), let
+workers edit the branch, then commit atomically or discard for
+free.  Two of its premises are not landed here — the rope is a
+snapshot sidecar next to the gap buffer (section 9), not the main
+storage of Stage N+2, and there is no branchable rope root — so this
+section builds the transaction protocol on what exists (opaque
+snapshots, multi-hunk diffs, isolated VMs, section 43's per-VM
+buffer-local caches) and measures where it stops.
+
+#### 44.1 The protocol
+
+`workspace_fork.el`: K=30 buffers of 600 lines (~28 KB each).  Fork
+is one `buffer-snapshot` per buffer.  Each isolated worker seeds a
+temp buffer from its snapshot's text, applies the edit (a header
+insert plus five renames), snapshots, and returns
+`buffer-snapshot-diff-hunks` against the fork base.  Commit first
+re-validates every snapshot (`buffer-snapshot-valid-p`); any failure
+aborts before any buffer is touched.  Applying is all-or-nothing
+by construction: validation completes for all K before the first
+hunk lands.  Discard drops the hunks.  A twin set receives the same
+edits directly in the main thread as the correctness baseline.
+
+#### 44.2 Results
+
+| r | fork | workers | commit | direct |
+| --- | --- | --- | --- | --- |
+| 1 | 6.18 | 82.35 | 2.10 | 24.99 |
+| 2 | 4.02 | 123.80 | 1.29 | 56.42 |
+
+(ms for 30 buffers.)  Every arm verifies: commit result equals the
+direct twin on all 30 buffers (`mismatch=0`), discard leaves all 30
+modiffs valid, and the conflict arm — buffer 1 edited underneath
+the fork — aborts at index 1 with buffer 0 byte-identical
+(`aborted=t`, `first-unchanged=t`).  `bad=0` both rounds.
+
+Forking is the cheap part the sketch promised: 4.0-6.2 ms for 30
+snapshots, zero-copy through the shared rope.  The workers dominate
+the speculative path's wall time — 82-124 ms for 30 isolated VM
+creations (section 43's cache-clone scan included) plus edits
+serialized on the global lock — so speculation here buys isolation
+and atomicity, not speed: fork+workers+commit is slower than the
+24.99-56.42 ms direct arm.  Commit itself, validation included, is
+1.3-2.1 ms.
+
+#### 44.3 The granularity limit, measured
+
+Both the worker hunks and the same-lineage hunks come out at
+30 total: one merged hunk per buffer.  Two independent causes, both
+probed on a single 600-line buffer:
+
+- Copy-seeding destroys leaf identity.  The worker's temp-buffer
+  rope shares no leaf objects with the base snapshot, so the diff
+  has no anchors and returns one hunk however local the edits are.
+- Same-lineage edits hit the rope-drop budget (section 23.3).  One
+  rename leaves the rope intact and diffs to one 8-character hunk
+  at the edit site.  The protocol's six edits (header insert plus
+  five renames) trigger one rebuild (`rebuilds+1`, leaves 6->6
+  with new identities), and the diff collapses to a single merged
+  hunk over the edited prefix.
+
+So the commit path is correct and cheap, but it is not yet the
+O(changed leaves) surgical apply the sketch assumes: with edits
+spread over a file the single hunk spans the file (21-29 ms to
+apply across 30 buffers in an earlier probe configuration), and
+only the prefix/suffix trimming of the fallback diff keeps
+localized edits cheap.  The missing primitive is a branchable
+persistent root: edit the fork base's rope directly so unchanged
+subtrees stay shared by identity between base and branch.  That is
+Stage N+2's main-storage rope arriving as an API, and it is the
+prerequisite for the rest of the N+5 list as well: Eg-walker
+replay needs the same branchable roots to publish into, the
+scene/JIT items need bases this branch has not built at all, and
+the semantic graph needs the diff stream this protocol already
+produces but at leaf granularity.
+
+#### 44.4 What follows
+
+Landed from the sketch, measured: zero-copy multi-buffer fork
+(4-6 ms per 30), isolated speculative edits, all-or-nothing commit
+with conflict abort (1.3-2.1 ms), O(1) discard.  Not landed, with
+the blocker named: branchable rope roots (copy-seeding and the
+drop budget both collapse hunks to one per buffer), and everything
+downstream of them.  The next slice on this roadmap is that root
+API — a `buffer-snapshot-fork` whose edits share leaves with the
+base — after which 44.2's commit row should be re-measured.
+
+Files: `bench/worker_vm/workspace_fork.el`,
+`bench/worker_vm/workspace_fork_run.sh`.
