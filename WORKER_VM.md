@@ -6062,3 +6062,40 @@ not against §48's list walk.
 
 Files: `bench/worker_vm/egwalk_feed.el`,
 `bench/worker_vm/egwalk_feed_run.sh`.
+
+### 52. The walk in C (2026-12-12)
+
+§50.3's option (3): the indexed walk as a C primitive,
+`crdt--walk-merge-sorted` in `buffer.c`.  Items are vectors
+`[ID TEXT LEFT RIGHT LAMPORT REPLICA SEQ SEEN]`; ops arrive
+already sorted in canonical causal order (the bench sorts in
+Elisp), deletes are `[:del ID ...]` with aligned trailing
+fields.  The C side builds the id->cell hash, splices the doc
+list in place, and returns visible items in walk order — the
+section 50 algorithm verbatim, equal-origin stop included.
+
+Same-process timing over the §48.2 op set (600 lines, 2000 ops,
+1814 merged lines), all three merges byte-compared:
+
+| list walk (§48) | indexed Elisp (§50) | C walk | publish |
+| --- | --- | --- | --- |
+| 810.24 | 9.19 | 2.78 | 24.11 |
+
+(ms; `bad=0`, C output identical to the indexed Elisp walk.)
+The C walk is ~3.3x the Elisp indexed walk and ~290x the list
+walk in this run; publish (Elisp item-diff plus §45 replaces)
+now dominates the merge stage it feeds.  Absolute walk times
+move run to run (the list walk measured 1436-2341 ms in
+§48/§50); same-process ratios are the comparison.
+
+What this buys §51: batch feeding's walk portion drops from
+~200 ms of Elisp indexed walks to ~28 ms of C walks per
+2000-op delivery (ten batches), leaving publish-diff and the
+delivery drain as the costs that remain.  The primitive takes
+sorted ops because canonical order is a sorting decision the
+caller owns; a C-side sort would need the comparator's
+causal-past data anyway, which lives in the items.
+
+Files: `src/buffer.c` (`crdt--walk-merge-sorted`),
+`bench/worker_vm/egwalk_c.el`, `bench/worker_vm/egwalk_c_run.sh`.
+Buffer suite re-run green (444 tests, 1 skipped).

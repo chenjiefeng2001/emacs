@@ -3151,6 +3151,108 @@ must be a string with the snapshot's multibyteness.  */)
   return make_snapshot_from (snapshot, root);
 }
 
+/* Section 52: C version of the indexed walk (bench/worker_vm/egwalk_c.el).
+   ITEMS are vectors [ID TEXT LEFT RIGHT LAMPORT REPLICA SEQ SEEN];
+   OPS must already be in canonical causal order.  Returns the
+   visible (non-deleted) items in walk order.  Bench use only.  */
+
+static bool
+crdt_equal (Lisp_Object a, Lisp_Object b)
+{
+  return !NILP (Fequal (a, b));
+}
+
+static bool
+crdt_str_eq (Lisp_Object s, const char *lit)
+{
+  return STRINGP (s) && SBYTES (s) == (ptrdiff_t) strlen (lit)
+    && !memcmp (SDATA (s), lit, SBYTES (s));
+}
+
+static bool
+crdt_precedes_p (Lisp_Object y, Lisp_Object x)
+{
+  if (crdt_equal (AREF (y, 5), AREF (x, 5))
+      && XFIXNUM (AREF (y, 6)) < XFIXNUM (AREF (x, 6)))
+    return true;
+  if (crdt_str_eq (AREF (y, 5), "base"))
+    return true;
+  for (Lisp_Object seen = AREF (x, 7); CONSP (seen); seen = XCDR (seen))
+    if (crdt_equal (AREF (y, 0), XCAR (seen)))
+      return true;
+  return false;
+}
+
+DEFUN ("crdt--walk-merge-sorted", Fcrdt__walk_merge_sorted,
+       Scrdt__walk_merge_sorted, 2, 2, 0,
+       doc: /* Merge sorted OPS over BASE-ITEMS by the section 48 walk.
+BASE-ITEMS and the result are lists of item vectors
+[ID TEXT LEFT RIGHT LAMPORT REPLICA SEQ SEEN].  OPS must be in
+canonical causal order (lamport, replica, seq); delete ops are
+vectors [:del ID ...] with the same trailing fields.  Returns the
+visible items in walk order.  Internal bench use.  */)
+  (Lisp_Object base_items, Lisp_Object ops)
+{
+  Lisp_Object cellmap = CALLN (Fmake_hash_table, QCtest, Qequal);
+  Lisp_Object deleted = CALLN (Fmake_hash_table, QCtest, Qequal);
+  Lisp_Object doc = base_items;
+  for (Lisp_Object cell = doc; CONSP (cell); cell = XCDR (cell))
+    Fputhash (AREF (XCAR (cell), 0), cell, cellmap);
+  for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object op = XCAR (tail);
+      if (crdt_str_eq (AREF (op, 0), ":del"))
+	{
+	  Fputhash (AREF (op, 1), Qt, deleted);
+	  continue;
+	}
+      Lisp_Object lcell = Fgethash (AREF (op, 2), cellmap, Qnil);
+      if (NILP (lcell))
+	error ("crdt: left origin missing");
+      Lisp_Object rid = AREF (op, 3);
+      Lisp_Object cell = lcell;
+      bool done = false;
+      while (!done && CONSP (XCDR (cell)))
+	{
+	  Lisp_Object y = XCAR (XCDR (cell));
+	  Lisp_Object next = XCDR (cell);
+	  if (crdt_equal (AREF (y, 0), rid))
+	    done = true;
+	  else if (crdt_precedes_p (y, op))
+	    cell = next;
+	  else
+	    {
+	      Lisp_Object yr_id = AREF (y, 3);
+	      int verdict = 0;	/* 0 none, 1 skip, 2 stop */
+	      if (crdt_equal (yr_id, rid))
+		verdict = 2;
+	      else
+		for (Lisp_Object walk = next;
+		     CONSP (walk) && !verdict; walk = XCDR (walk))
+		  {
+		    Lisp_Object wid = AREF (XCAR (walk), 0);
+		    if (crdt_equal (wid, rid))
+		      verdict = 1;
+		    else if (crdt_equal (wid, yr_id))
+		      verdict = 2;
+		  }
+	      if (verdict == 1)
+		cell = next;
+	      else
+		done = true;
+	    }
+	}
+      Lisp_Object newcell = Fcons (op, XCDR (cell));
+      XSETCDR (cell, newcell);
+      Fputhash (AREF (op, 0), newcell, cellmap);
+    }
+  Lisp_Object out = Qnil;
+  for (Lisp_Object cell = doc; CONSP (cell); cell = XCDR (cell))
+    if (NILP (Fgethash (AREF (XCAR (cell), 0), deleted, Qnil)))
+      out = Fcons (XCAR (cell), out);
+  return Fnreverse (out);
+}
+
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
@@ -7717,6 +7819,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_diff_hunks);
   defsubr (&Sbuffer_snapshot_fork);
   defsubr (&Sbuffer_snapshot_replace);
+  defsubr (&Scrdt__walk_merge_sorted);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
