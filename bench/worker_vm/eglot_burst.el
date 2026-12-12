@@ -109,6 +109,61 @@ TICKS is newest first, as built by pushes."
       (setq times (cdr times)))
     (nreverse gaps)))
 
+;; Section 40: per-collection scan counts instead of window averages.
+;; Section 39.5 showed that one window can mix the collector's two
+;; modes, so an average over a burst is not a collection's cost.
+;; `igc--scan-totals' reads the monotonic scan counters without
+;; draining the MPS queue, so reading it after each JSON message does
+;; not run finalizers or change what the burst allocates.  A collection
+;; triggered by allocation finishes before control returns, so each
+;; positive difference is the work of the collections completed in
+;; that interval.
+
+(defvar egb--evdist (equal (getenv "EB_EVDIST") "1")
+  "Non-nil when per-collection samples are collected.")
+
+(defvar egb--evsamples nil
+  "One [REFS OBJS BYTES] per reply interval that completed a collection.")
+
+(defvar egb--evstate nil
+  "Vector [REFS OBJS BYTES] at the last `egb--evsample-poll'.")
+
+(defun egb--evsample-reset ()
+  (setq egb--evstate (igc--scan-totals)
+        egb--evsamples nil))
+
+(defun egb--evsample-poll ()
+  (let* ((s (igc--scan-totals))
+         (st egb--evstate)
+         (d (- (aref s 0) (aref st 0))))
+    (when (> d 0)
+      (push (vector d (- (aref s 1) (aref st 1))
+                    (- (aref s 2) (aref st 2)))
+            egb--evsamples)
+      (setq egb--evstate s))))
+
+(defun egb--evsample-report (tag)
+  "Print the per-collection reference distribution collected under TAG.
+A sample is one reply interval, so a collection that costs two
+intervals' worth of allocations is still reported as one number; the
+mode classes make that visible instead of averaging it away."
+  (let* ((all egb--evsamples)
+         (refs (sort (mapcar (lambda (v) (aref v 0)) all) #'<))
+         (cheap 0) (mid 0) (big 0))
+    (dolist (r refs)
+      (cond ((< r 150000) (cl-incf cheap))
+            ((< r 400000) (cl-incf mid))
+            (t (cl-incf big))))
+    (princ (format (concat "EGB|%s|evdist|colls=%d|"
+                           "refs-min=%d|refs-p50=%d|refs-p95=%d|refs-max=%d|"
+                           "cheap=%d|mid=%d|big=%d\n")
+                   tag (length all)
+                   (if refs (car refs) 0)
+                   (if refs (egb--percentile refs 0.5) 0)
+                   (if refs (egb--percentile refs 0.95) 0)
+                   (if refs (car (last refs)) 0)
+                   cheap mid big))))
+
 (defun egb--advice-filter (orig proc string)
   (let ((t0 (float-time))
         (reads egb--json-reads))
@@ -120,7 +175,13 @@ TICKS is newest first, as built by pushes."
   (let ((t0 (float-time)))
     (prog1 (apply orig args)
       (cl-incf egb--json-reads)
-      (push (* 1000.0 (- (float-time) t0)) egb--read-times))))
+      (push (* 1000.0 (- (float-time) t0)) egb--read-times)
+      ;; Section 40: one sample per decoded message.  The success
+      ;; callbacks run when jsonrpc dispatches the parsed queue, which
+      ;; may be a whole process-filter chunk later, so polling there is
+      ;; coarser than polling the decode itself.
+      (when (and egb--evdist egb--evstate)
+        (egb--evsample-poll)))))
 
 (advice-add 'jsonrpc--process-filter :around #'egb--advice-filter)
 (advice-add 'jsonrpc--json-read :around #'egb--advice-read)
@@ -675,6 +736,9 @@ LOGGING selects the JSONRPC events log."
         egf--forwarded 0
         egf--forward-times nil
         egf--drain-times nil)
+  ;; Section 40: per-collection samples, before the requests go out.
+  (when egb--evdist
+    (egb--evsample-reset))
   ;; Section 36: emulate a per-arena heap budget.  Set before the
   ;; requests so the burst allocates and collects under this limit.
   (when (and (getenv "EB_COMMIT") (fboundp 'igc--set-commit-limit))
@@ -730,10 +794,16 @@ LOGGING selects the JSONRPC events log."
              (burst-lo (if ws (apply #'min (mapcar #'cadr ws)) 0.0))
              (burst-hi (if ws (apply #'max (mapcar (lambda (r) (nth 2 r)) ws))
                           0.0))
-             (win (cl-remove-if-not
-                   (lambda (e) (and (>= (nth 1 e) burst-lo)
-                                    (<= (nth 0 e) burst-hi)))
-                   events))
+             ;; Section 40: in a plain JSON burst nothing fills
+             ;; `egf--start-times', so WS is nil and there is no
+             ;; per-reply window to intersect.  Use the whole ring
+             ;; then; the evdist sample is the per-collection account.
+             (win (if ws
+                      (cl-remove-if-not
+                       (lambda (e) (and (>= (nth 1 e) burst-lo)
+                                        (<= (nth 0 e) burst-hi)))
+                       events)
+                    events))
              (cdurs (sort (mapcar (lambda (e)
                                     (* 1000.0 (- (nth 1 e) (nth 0 e))))
                                   win)
@@ -776,7 +846,7 @@ LOGGING selects the JSONRPC events log."
             (when (and sl (> ocpu 0.0) (> c1 c0))
               (push (/ ocpu (* 1000.0 (- c1 c0))) fracs))))
         (princ (format (concat "EGB|%s|gc|k=%d|total=%d..%d|"
-                               "events=%d|cpu=%.1f|dur=%.1f..%.1f|"
+                               "events=%d|cpu=%.1f|dur=%.1f..%.1f|dur-p50=%.2f|"
                                "con=%.1f|live=%.1f|nnc=%.1f|"
                                "slow=%d|ov=%d|so=%d|sn=%d|fo=%d|"
                                "slow-overlap=%.2f|slow-cpu=%.2f|"
@@ -787,7 +857,10 @@ LOGGING selects the JSONRPC events log."
                        tag k gc0 total (length win) cpu-total
                        (if cdurs (car cdurs) 0.0)
                        (if cdurs (car (last cdurs)) 0.0)
-                       (/ con 1048576.0) (/ live 1048576.0) (/ nnc 1048576.0)
+                       (if cdurs (egb--percentile cdurs 0.5) 0.0)
+                       (/ con 1048576.0)
+                       (/ (or live 0) 1048576.0)
+                       (/ (or nnc 0) 1048576.0)
                        slow ov so sn fo overlap maxcpu
                        (length fracs)
                        (if fracs (* 100.0 (apply #'min fracs)) 0.0)
@@ -801,6 +874,8 @@ LOGGING selects the JSONRPC events log."
                              (format "|wrk=%.1f..%.1f|wrk-at-max=%.1f"
                                      (car ts) (car (last ts)) maxtcpu))
                          "")))))
+    (when egb--evdist
+      (egb--evsample-report tag))
     (when igc0
       (princ (format "EGB|%s|igc|k=%d|committed=%s..%s|minflt=%s..%s\n"
                      tag k igc0 (egb--igc "committed") mf0 (egb--minflt))))

@@ -4949,9 +4949,10 @@ decoding, and §38.2 inherited the error.
 
 Two consequences.  §37.2's "bare Emacs walks 16.4 MB in 1.6 ms" is a
 root-graph collection; a bare Emacs decoding does not get it.  And
-§36's heap parameters (commit limit, generation capacity) were varied
-while the cheap mode was active, so whether they shorten this 8 ms
-mode is open rather than settled.
+§36.1-36.2 varied the commit limit and the generation capacity in the
+burst, which is this mode, so their answer stands: those parameters
+decide how often the collector runs, not how long one collection
+takes.
 
 #### 39.6 What this decides
 
@@ -4972,3 +4973,134 @@ process or another thread, will not change the 8 ms.
 
 Files are `bench/worker_vm/worker_proc.el` and
 `bench/worker_vm/worker_proc_run.sh`; branch `feature/worker-vm-hunks`.
+
+### 40. Per-collection cost in the real burst (2026-12-12)
+
+`igc--gc-events` reports each collection's span, but §37 and §38 read
+the *scan* side from a window average, and §39.5 showed that a window
+can add a 1.2M collection to five 75k ones and print something in
+between.  This section reads the counters once per decoded message, so
+every collection is charged to the reply that caused it, and then
+repeats §36's heap-parameter sweep with that per-collection account.
+With one exception noted in 40.2, the real burst is the expensive mode
+every time, and the parameters of §36 decide how often it runs, not
+what it costs.
+
+#### 40.1 One sample per collection
+
+`igc--scan-totals` returns `[REFS OBJS BYTES]` from the monotonic scan
+counters and does not drain the MPS message queue.  Draining is what
+`igc--gc-events` does, and draining runs finalizers; a sampler that
+drained once per reply would change the allocation pattern it is
+measuring.  Reading the counters alone does not.
+
+Attribution is exact because a collection runs inside the allocation
+that triggers it and finishes before control returns to Lisp; between
+two reads there is no half-collected state.  `jsonrpc--process-filter`
+decodes one message per `jsonrpc--json-read` call (`jsonrpc.el:852`)
+and queues the message for a later timer, so `egb--advice-read` reads
+the counters once per reply.  An earlier draft drained the MPS queue
+before reading and polled from the accept loop; it reported 13-16
+cheap samples per burst instead of 2-7.  Draining runs finalizers, so
+such a sampler can provoke the small collections it then counts.
+`igc--scan-totals` reads the counters without draining, so the burst
+is measured as it runs.
+
+The control is the same burst with `EB_EVDIST=0`.  Two rounds of 1024
+replies: the sampler arm runs 51-56 collections with a span median of
+12.3-13.9 ms; the control runs 51-57 with 12.2-13.5 ms.  The sampler
+allocates one three-element vector per reply and runs no finalizer.
+
+`colls` below counts intervals in which at least one collection
+completed, not events: when two collections fall in one reply their
+references are summed.  With ~50 collections in 1024 replies that
+happens to four to seven of the 50-58 events per arm.
+
+#### 40.2 The burst is the expensive mode, every time
+
+Eight arms, two rounds, no-log and log, 1024 replies, core 4.  `colls`
+is the number of positive samples; `cheap` counts samples under 150k,
+`mid` 150-400k, `big` over 400k; spans are the MPS per-event spans.
+
+| arm | colls | refs p50 | refs min | refs max | cheap/mid/big | span p50 |
+| --- | --- | --- | --- | --- | --- | --- |
+| r1 no-log | 45 | 1.18M | 959 | 14.5M | 4/0/41 | 12.5 |
+| r1 log | 52 | 1.27M | 959 | 15.7M | 7/0/45 | 11.7 |
+| r2 no-log | 45 | 1.20M | 959 | 14.6M | 5/0/40 | 12.3 |
+| r2 log | 48 | 1.26M | 959 | 15.9M | 2/0/46 | 13.2 |
+
+(ms, references.)  Nothing lands in the 75-100k band.  The median is
+1.18-1.27M references and the 95th percentile 1.23-1.31M, so 85-96%
+of the samples are the decode mode of §39.5.  The burst pays that
+collection once per ~20 replies, or 16.3 MB condemned, the same
+per-event size as §36.4.
+
+The references are higher than the 890k of §39's 4.9 KB loop because
+the documentSymbol reply is larger, not because eglot is loaded in
+another way.
+
+The 14-16M maximum is not a sampling artifact: the same arms contain
+single events of 60-75 ms, four to six times the median span, so the
+tail is a whole-heap collection.  A 959-reference sample appears once
+per burst in almost every arm; it is small and deterministic, and the
+class counts above include it.
+
+#### 40.3 Section 36's parameters, in the decode mode
+
+Same burst, one heap parameter changed per arm, two rounds: four
+generation chains and two commit limits.  `colls` and `refs p50` as
+above, `span p50` is the event median.
+
+| arm | colls r1/r2 | refs r1/r2 | span r1/r2 |
+| --- | --- | --- | --- |
+| default | 45/45 | 1.18/1.20M | 12.5/12.3 |
+| commit 512 MB | 43/47 | 1.19/1.16M | 11.7/12.4 |
+| commit 256 MB | 46/43 | 1.31/1.75M | 12.2/16.8 |
+| gens 8000 | 84/87 | 1.16/1.15M | 10.8/10.5 |
+| gens 4000 | 142/156 | 1.12/1.18M | 28.3/10.8 |
+| gens 2000+8000+32000 | 309/291 | 1.18/1.16M | 11.0/9.2 |
+
+(ms.)  Halving the generation doubles the number of collections; the
+three-generation chain multiplies it by seven.  The references traced
+per collection stay at 1.1-1.2M, and the span median stays near 9-13
+ms.  The commit limit at 512 and 256 MB does not change the count or
+the median, because the collection is triggered by the generation,
+not by the arena's commit ceiling; §36.1's 64 MB thrash does not set
+in this high.
+
+The 4000 chain's first round is an outlier at 28.3 ms with 174
+collections; its second round is 10.8 ms.  The second commit-256 round
+is the other one, 1.75M references no-log and 2.54M log, with 16-27
+ms; its first round is 12.2.  Both are reported rather than dropped,
+and neither repeats in the other round.
+
+This re-confirms §36.1-36.2 with a per-collection account.  Their span
+already said that a generation is a frequency knob; the reference
+counter now says why the cost is flat.  A smaller generation means
+more collections of the same graph, not cheaper ones: the traced
+reference count stays at 1.1-1.2M while the condemned bytes fall
+fourfold, so the scan work is not proportional to the generation
+size.
+
+#### 40.4 What follows
+
+The real eglot burst is the decode mode and nothing else: 1.18-1.27M
+references and 10-13 ms per collection, once per 16 MB decoded.  There
+is no cheap collection this workload could be steered into; the 75k
+mode is what §37 saw when the roots were a loaded symbol table, not
+what decoding produces.
+
+The frequency is cheap to change and the cost is not.  Shrinking the
+generation from 16 MB to 4 MB multiplies the collections by three and
+leaves one collection at the same 1.1M references and 10-13 ms.  So a
+per-VM arena (§35.4) would still pay this bill, only more often.
+
+That leaves the parser.  The only lever that shortens a collection
+paid inside one reply is not to run one: yield inside `json.c` when a
+single element is large enough to exhaust the generation, and let the
+collector run between elements instead of inside the parse.  §39's
+8 ms is the collection this section measured; the boundary moves it
+but cannot shrink it.
+
+Files: `bench/worker_vm/evdist_run.sh`, `igc--scan-totals` in
+`src/igc.c`, and the `EB_EVDIST` path in `bench/worker_vm/eglot_burst.el`.

@@ -5144,6 +5144,27 @@ late does not shift the window.  For internal use only. */)
   return Fcons (make_int (gc_event_count), Fnreverse (events));
 }
 
+DEFUN ("igc--scan-totals", Figc__scan_totals, Sigc__scan_totals, 0, 0, 0,
+       doc: /* Return the monotonic scan counters as [REFS OBJS BYTES].
+
+The counters only move while a collection is scanning, and a collection
+triggered by allocation runs to completion before control returns to
+Lisp.  A driver that reads this between replies therefore sees only
+finished collections, and the difference between two reads is the work
+of the collections completed in between.
+
+Unlike `igc--scan-counts' and `igc--gc-events' this does not drain the
+MPS message queue and does not run finalizers, so polling it does not
+change what the burst allocates.  For internal use only. */)
+  (void)
+{
+  Lisp_Object v = make_vector (3, Qnil);
+  ASET (v, 0, make_uint (igc_scan_refs));
+  ASET (v, 1, make_uint (igc_scan_objs));
+  ASET (v, 2, make_uint (igc_scan_bytes));
+  return v;
+}
+
 DEFUN ("igc--clock", Figc__clock, Sigc__clock, 0, 0, 0,
        doc: /* Return the current MPS clock in seconds.
 
@@ -6851,6 +6872,7 @@ syms_of_igc (void)
   defsubr (&Sigc__collect);
   defsubr (&Sigc__process_messages);
   defsubr (&Sigc__gc_events);
+  defsubr (&Sigc__scan_totals);
   defsubr (&Sigc__clock);
   defsubr (&Sigc__scan_counts);
   defsubr (&Sigc__set_commit_limit);
