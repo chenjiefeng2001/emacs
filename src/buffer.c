@@ -3367,6 +3367,31 @@ bench use.  */)
   return runs;
 }
 
+DEFUN ("buffer-snapshot-leaf-hashes", Fbuffer_snapshot_leaf_hashes,
+       Sbuffer_snapshot_leaf_hashes, 1, 1, 0,
+       doc: /* Return (HASH . CHARS) for each rope leaf of SNAPSHOT.
+HASH is the hex sha256 of the leaf's text and CHARS its character
+count, in leaf order.  Leaves shared by identity between two
+snapshots have equal hashes, which is what content-addressed
+sync handshakes compare (WORKER_VM.md section 55).  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  struct Lisp_Buffer_Snapshot *snap = XBUFFER_SNAPSHOT (snapshot);
+  ptrdiff_t n = rope_leaf_count (snap->rope);
+  Lisp_Object *leaves = xnmalloc (n + 1, sizeof *leaves);
+  ptrdiff_t nla = 0;
+  rope_collect_leaves (snap->rope, leaves, &nla);
+  Lisp_Object result = Qnil;
+  for (ptrdiff_t i = nla - 1; i >= 0; i--)
+    {
+      Lisp_Object h = Fsecure_hash (Qsha256, leaves[i], Qnil, Qnil, Qnil);
+      result = Fcons (Fcons (h, make_fixnum (SCHARS (leaves[i]))), result);
+    }
+  xfree (leaves);
+  return result;
+}
+
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
@@ -7935,6 +7960,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_replace);
   defsubr (&Scrdt__walk_merge_sorted);
   defsubr (&Scrdt__publish_runs);
+  defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);

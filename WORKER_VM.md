@@ -6183,3 +6183,46 @@ replacement strings are now assembled by direct byte copies.
 
 Files: `src/buffer.c` (`crdt--publish-runs`),
 `bench/worker_vm/egwalk_cpub.el`, `bench/worker_vm/egwalk_cpub_run.sh`.
+
+### 55. Merkle leaf handshake over snapshot ropes (2026-12-12)
+
+Stage N+6's first slice, scoped to what the landed rope
+supports: content-addressed leaves.  `buffer-snapshot-leaf-hashes`
+returns `(SHA256 . CHARS)` per rope leaf in order (C side,
+`Fsecure_hash` per leaf).  A handshake exchanges hash sets and
+transfers only leaves whose hash the peer lacks; a pairwise
+sha256 fold in the bench gives a Merkle root for the snapshot.
+
+Base: 600-line buffer snapshot, 11 leaves, 45982 chars, root
+hash computed in 1.19 ms.  Two edit arms against the same base
+(header insert + renames at lines 0 and 450):
+
+| arm | leaves | changed leaves | sync chars | total chars |
+| --- | --- | --- | --- | --- |
+| fork root (§45) | 10 | 4 | 20496 | 45998 |
+| copy-seed (§44) | 11 | 11 | 45998 | 45998 |
+
+The fork arm moves 44.6% of the text for three small edits;
+the copy-seed arm moves all of it.  Both roots differ from the
+base root (`bad=0`).  The fork saving is real but bounded by
+§50's seam policy: each edit destroys leaf identity for about
+one leaf on each side (`rope_join` merging), so three edits
+touch four of ten leaves here.  On a larger tree the edited
+neighborhood is a smaller fraction; on this 11-leaf rope it is
+nearly half.  Copy-seeding has no such effect at any size:
+every leaf is a new object with new boundaries, so every hash
+differs and the handshake degenerates to whole-text transfer —
+the same identity loss §44 measured as one merged hunk, now
+priced in bytes.
+
+Hashing itself is not the cost: 11 leaf hashes over 46 KB in
+1.19 ms from C.  What a federated sync would still need beyond
+this leaf level — internal-node hashes so unchanged subtrees
+skip whole ranges without enumeration, and a transport — is
+the next slice; the leaf set handshake is the floor it
+compares against.
+
+Files: `src/buffer.c` (`buffer-snapshot-leaf-hashes`),
+`bench/worker_vm/merkle_sync.el`,
+`bench/worker_vm/merkle_sync_run.sh`.  Buffer suite re-run
+green (444 tests, 1 skipped).
