@@ -6226,3 +6226,38 @@ Files: `src/buffer.c` (`buffer-snapshot-leaf-hashes`),
 `bench/worker_vm/merkle_sync.el`,
 `bench/worker_vm/merkle_sync_run.sh`.  Buffer suite re-run
 green (444 tests, 1 skipped).
+
+### 56. Subtree Merkle sync: 5.5% for three edits (2026-12-12)
+
+§55's leaf handshake enumerated every leaf.  This section hashes
+internal nodes too — `buffer-snapshot-merkle-sync` (OLD NEW)
+returns [TRANSFER TOTAL SAME-ROOT]: node hashes are sha256 of
+leaf text or of concatenated child hashes, computed bottom-up in
+C; transfer counts characters under new-tree nodes whose hash is
+absent from the old tree, skipping shared subtrees wholesale.
+
+Base: 6000-line snapshot, 476783 chars (~120 leaves).  Same three
+edits as §55 (header + renames at lines 0/3000/5999):
+
+| arm | transfer | total | same root | sync ms |
+| --- | --- | --- | --- | --- |
+| self | 0 | 476783 | t | 18.04 |
+| fork root | 26238 | 476798 | nil | 25.47 |
+| copy-seed | 476798 | 476798 | nil | 27.84 |
+
+The fork arm moves 5.5% of the text — the seam neighborhoods of
+three edits (§50) at subtree granularity — against the copy
+arm's 100%.  Hashing both trees (~240 nodes each) costs
+18-28 ms in C.  §55's leaf-level handshake on its 11-leaf rope
+moved 44.6% for the same edit shape; the subtree skip is what
+changes with tree size, and here it is worth 18x over
+copy-seeding.  What remains for a real federated sync is
+transport and the §55 caveat unchanged: hash equality is
+content equality, so copy-seeded leaves with identical text but
+different boundaries still count as changed — the boundary
+problem is the rope's, not the handshake's.
+
+Files: `src/buffer.c` (`buffer-snapshot-merkle-sync`),
+`bench/worker_vm/merkle_tree.el`,
+`bench/worker_vm/merkle_tree_run.sh`.  Buffer suite re-run
+green (444 tests, 1 skipped).

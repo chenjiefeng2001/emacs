@@ -3392,6 +3392,119 @@ sync handshakes compare (WORKER_VM.md section 55).  */)
   return result;
 }
 
+/* Section 56: subtree Merkle sync sizing.  Node hashes are sha256
+   over leaf text (leaves) or concatenated child hashes (internal
+   nodes).  Transfer counts characters under new-tree nodes whose
+   hash the old tree lacks, skipping shared subtrees wholesale.  */
+
+static void
+crdt_collect_nodes (Lisp_Object root, Lisp_Object *array, ptrdiff_t *n)
+{
+  if (NILP (root))
+    return;
+  if (STRINGP (root))
+    {
+      array[(*n)++] = root;
+      return;
+    }
+  eassert (rope_node_p (root));
+  crdt_collect_nodes (AREF (root, ROPE_LEFT), array, n);
+  crdt_collect_nodes (AREF (root, ROPE_RIGHT), array, n);
+  array[(*n)++] = root;
+}
+
+static Lisp_Object
+crdt_node_hashes (Lisp_Object root, Lisp_Object *root_hash_out)
+{
+  Lisp_Object map = CALLN (Fmake_hash_table, QCtest, Qeq);
+  if (NILP (root))
+    {
+      *root_hash_out = Fsecure_hash (Qsha256, make_string ("", 0), Qnil, Qnil, Qnil);
+      return map;
+    }
+  ptrdiff_t cap = 2 * rope_leaf_count (root) + 1;
+  Lisp_Object *nodes = xnmalloc (cap, sizeof *nodes);
+  ptrdiff_t nn = 0;
+  crdt_collect_nodes (root, nodes, &nn);
+  for (ptrdiff_t k = 0; k < nn; k++)
+    {
+      Lisp_Object node = nodes[k];
+      Lisp_Object h;
+      if (STRINGP (node))
+	h = Fsecure_hash (Qsha256, node, Qnil, Qnil, Qnil);
+      else
+	{
+	  Lisp_Object hl = Fgethash (AREF (node, ROPE_LEFT), map, Qnil);
+	  Lisp_Object hr = Fgethash (AREF (node, ROPE_RIGHT), map, Qnil);
+	  Lisp_Object both = CALLN (Fconcat, hl, hr);
+	  h = Fsecure_hash (Qsha256, both, Qnil, Qnil, Qnil);
+	}
+      Fputhash (node, h, map);
+      if (k == nn - 1)
+	*root_hash_out = h;
+    }
+  xfree (nodes);
+  return map;
+}
+
+struct crdt_sync_ctx
+{
+  Lisp_Object oldset;		/* hash -> t for all old node hashes */
+  Lisp_Object newmap;		/* node -> hash for the new tree */
+  ptrdiff_t transfer;
+};
+
+static void
+crdt_sync_walk (Lisp_Object node, struct crdt_sync_ctx *ctx)
+{
+  Lisp_Object h = Fgethash (node, ctx->newmap, Qnil);
+  if (!NILP (Fgethash (h, ctx->oldset, Qnil)))
+    return;			/* shared subtree: skip wholesale */
+  if (STRINGP (node))
+    {
+      ctx->transfer += SCHARS (node);
+      return;
+    }
+  crdt_sync_walk (AREF (node, ROPE_LEFT), ctx);
+  crdt_sync_walk (AREF (node, ROPE_RIGHT), ctx);
+}
+
+DEFUN ("buffer-snapshot-merkle-sync", Fbuffer_snapshot_merkle_sync,
+       Sbuffer_snapshot_merkle_sync, 2, 2, 0,
+       doc: /* Return sync sizing between snapshot OLD and NEW.
+Result is [TRANSFER TOTAL SAME-ROOT]: TOTAL is NEW's character
+count and TRANSFER the characters under NEW nodes whose Merkle
+hash (sha256 over leaf text or concatenated child hashes) does
+not occur in OLD, skipping shared subtrees wholesale.  Internal
+bench use (WORKER_VM.md section 56).  */)
+  (Lisp_Object old, Lisp_Object new)
+{
+  CHECK_BUFFER_SNAPSHOT (old);
+  CHECK_BUFFER_SNAPSHOT (new);
+  Lisp_Object oldroot = XBUFFER_SNAPSHOT (old)->rope;
+  Lisp_Object newroot = XBUFFER_SNAPSHOT (new)->rope;
+  Lisp_Object oldhash_root, newhash_root;
+  Lisp_Object oldmap = crdt_node_hashes (oldroot, &oldhash_root);
+  Lisp_Object newmap = crdt_node_hashes (newroot, &newhash_root);
+  Lisp_Object oldset = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ptrdiff_t cap = 2 * rope_leaf_count (oldroot) + 1;
+  Lisp_Object *nodes = xnmalloc (cap, sizeof *nodes);
+  ptrdiff_t nn = 0;
+  crdt_collect_nodes (oldroot, nodes, &nn);
+  for (ptrdiff_t k = 0; k < nn; k++)
+    Fputhash (Fgethash (nodes[k], oldmap, Qnil), Qt, oldset);
+  xfree (nodes);
+  struct crdt_sync_ctx ctx = { .oldset = oldset, .newmap = newmap,
+			       .transfer = 0 };
+  if (!NILP (newroot))
+    crdt_sync_walk (newroot, &ctx);
+  Lisp_Object result = make_uninit_vector (3);
+  ASET (result, 0, make_fixnum (ctx.transfer));
+  ASET (result, 1, make_fixnum (rope_chars (newroot)));
+  ASET (result, 2, crdt_equal (oldhash_root, newhash_root) ? Qt : Qnil);
+  return result;
+}
+
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
@@ -7961,6 +8074,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__walk_merge_sorted);
   defsubr (&Scrdt__publish_runs);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
+  defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
