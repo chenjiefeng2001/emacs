@@ -6305,3 +6305,92 @@ batch state reproduces bit-for-bit, at 340-463 ms per
 
 Files: `bench/worker_vm/egwalk_replay.el`,
 `bench/worker_vm/egwalk_replay_run.sh`.
+
+### 58. Fugue tree variants fail S5; repair does not scale (2026-12-12)
+
+Two attempts at a convergent incremental order, both measured
+negative in instructive ways.
+
+#### 58.1 Tree traversals from memory do not reproduce the walk
+
+Parent rule (Fugue-style): an insert becomes a LEFT child of its
+right origin when that origin is itself a right child of the
+insert's left origin; otherwise a RIGHT child of the left origin.
+Two natural traversals were tried on the S5 ops (base `AB`; R1
+inserts x then y leftward, R2 inserts p then q likewise):
+
+| traversal | S5 result |
+| --- | --- |
+| inorder (left, node, right) | `AqypxB` |
+| preorder (node, right, left) | `AqyBpx` |
+| §48 canonical walk | `AqpyxB` |
+
+Inorder interleaves exactly like sibling order (`AqypxB`); preorder
+misplaces B (`AqyBpx`).  Neither reproduces the walk's
+block-contiguous result, and no grouping of this tree's children
+does: in the desired order, y sits between p and x although p and
+x share a parent (B) that y does not — the order is not a tree
+traversal of this parent assignment at all.  Whatever the
+reference Fugue/Eg-walker parent assignment and traversal are,
+they are not recoverable from the shapes tried here, and §50's
+probe already showed the scan-rule family fails too.  The tree
+is therefore not used as an order definition below; §48's
+canonical walk remains the semantics this branch converged on,
+with §51's segment repair as its incremental form.
+
+#### 58.2 Fugue-order batch feeding still converges and is fast
+
+As a batch order (tree built by attach on delivery, inorder
+per batch), the tree order is a pure function of the op set, so
+delivery converges by construction — measured end-to-end over
+the §53 workload (600-line base, 2x1000 seeded ops):
+
+| seed | deliver+publish ms | publish runs |
+| --- | --- | --- |
+| 111 | 577.74 | 1048 |
+| 222222 | 462.74 | 1055 |
+| 3333333 | 365.92 | 1026 |
+
+(ms; `bad=0`.)  Comparable to §53's 701-872 ms with C walks;
+the publish runs dominate again.  But the converged text is
+the tree order, not §48's walk text — the two differ on this
+op set (`same-as-rga=nil` class of divergence, §48.2), so this
+is a different semantics chosen by traversal accident, not a
+drop-in replacement.  Not adopted as the merge order.
+
+#### 58.3 Segment repair does not scale in Elisp
+
+The §51 repair arm (closure expansion per insert) at 600 ops
+(300 per replica, gate raised for this measurement) took
+350601 ms for seed 111 alone — over five minutes, against
+366-578 ms for the whole batch-fed run at 2000 ops.  Closure
+expansion rescans and re-walks are O(doc) hash builds per
+insert; at smoke scale (100 ops) the arm converged (§51.2) at
+344-414 ms, and the scaling exponent is the finding: repair
+in Elisp is quadratic-plus per insert and stays gated off.
+A C segment repair over the indexed sequence is the remaining
+form of (1) that is mechanical rather than semantic.
+
+#### 58.4 Decision needed
+
+The incremental-convergence question now has three measured
+dead ends (scan tie-breaks §50, tree traversals §58.1, Elisp
+repair cost §58.3) and two working convergence mechanisms
+(canonical batch recompute §49/§53, segment repair at smoke
+scale §51).  Choosing the next step needs a decision this
+branch cannot make from its own measurements:
+
+1. Reference Eg-walker incorporation from the paper's event-
+   graph semantics (needs the specification, not reconstruction;
+   probes §50/§58.1 bound the space it must land in).
+2. C segment repair over the §52 indexed sequence: mechanical,
+   removes the Elisp quadratic, keeps §48 semantics.
+3. Accept batch recompute as the mechanism (366-872 ms per
+   2000-op delivery measured across §53/§58.2) and spend
+   remaining effort on transport/Wasm/stream items, which
+   have their own Stage N+2/N+3 prerequisites.
+
+Execution stops here pending that choice.
+
+Files: `bench/worker_vm/egwalk_fugue.el`,
+`bench/worker_vm/egwalk_fugue_run.sh`.
