@@ -1199,7 +1199,7 @@ reset_buffer_local_variables (struct buffer *b, int permanent_too)
           eassert (XSYMBOL (sym)->u.s.redirect == SYMBOL_LOCALIZED);
           /* Need not do anything if some other buffer's binding is
 	     now cached.  */
-          if (BASE_EQ (SYMBOL_BLV (XSYMBOL (sym))->where, buffer))
+          if (BASE_EQ (blv_where (SYMBOL_BLV (XSYMBOL (sym))), buffer))
 	    {
 	      /* Symbol is set up for this buffer's old local value:
 	         swap it out!  */
@@ -1400,7 +1400,7 @@ buffer_local_value (Lisp_Object variable, Lisp_Object buffer)
 	  {
 	    if (blv->fwd)
 	      { /* What binding is loaded right now?  */
-		Lisp_Object current_alist_element = blv->valcell;
+		Lisp_Object current_alist_element = blv_valcell (blv);
 
 		/* The value of the currently loaded binding is not
 		   stored in it, but rather in the realvalue slot.

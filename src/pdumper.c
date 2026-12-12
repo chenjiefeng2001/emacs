@@ -2491,15 +2491,20 @@ dump_blv (struct dump_context *ctx,
   struct Lisp_Buffer_Local_Value out;
   dump_object_start (ctx, blv, IGC_OBJ_BLV, &out, sizeof (out));
   DUMP_FIELD_COPY (&out, blv, local_if_set);
-  DUMP_FIELD_COPY (&out, blv, found);
+  DUMP_FIELD_COPY (&out, blv, main_cache.found);
   if (blv->fwd)
     {
       eassert (XFWDTYPE (blv->fwd) != Lisp_Fwd_Buffer_Obj);
       dump_field_fwd (ctx, &out, blv, &blv->fwd);
     }
-  dump_field_lv (ctx, &out, blv, &blv->where, WEIGHT_NORMAL);
+  dump_field_lv (ctx, &out, blv, &blv->main_cache.where, WEIGHT_NORMAL);
   dump_field_lv (ctx, &out, blv, &blv->defcell, WEIGHT_STRONG);
-  dump_field_lv (ctx, &out, blv, &blv->valcell, WEIGHT_STRONG);
+  dump_field_lv (ctx, &out, blv, &blv->main_cache.valcell, WEIGHT_STRONG);
+  /* Isolated VMs do not survive a dump; their cache entries are
+     recreated lazily in the loaded process.  */
+  out.vmcaches = NULL;
+  out.vmcaches_size = 0;
+  out.main_cache.serial = 0;
   dump_off offset = dump_object_finish (ctx, &out, sizeof (out));
   return offset;
 }

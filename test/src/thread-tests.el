@@ -556,6 +556,49 @@
             undo-limit saved-int
             print-quoted saved-bool))))
 
+;; Worker-VM stage 5 (WORKER_VM.md section 43): buffer-local values
+;; have a per-VM loaded-binding cache.  An isolated worker parked
+;; inside its own temp buffer must not let a main-thread buffer
+;; switch unload the main VM's forwarding slot into the worker's
+;; binding cell (which used to corrupt the default value).
+(ert-deftest threads-test-isolated-vm-buffer-local-cache ()
+  (skip-unless (fboundp 'make-thread))
+  (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (fboundp 'make-channel))
+  (let ((inside (make-channel))
+        (resume (make-channel))
+        (a (get-buffer-create "threads-blv-A"))
+        (c (get-buffer-create "threads-blv-C"))
+        (saved-default (default-value 'before-change-functions)))
+    (unwind-protect
+        (progn
+          (with-current-buffer a
+            (fundamental-mode)
+            (set (make-local-variable 'before-change-functions)
+                 '(blv-local-marker)))
+          (let ((th (make-thread
+                     (lambda ()
+                       (with-temp-buffer
+                         (insert "x")
+                         (channel-send inside t)
+                         (channel-receive resume)
+                         (insert "y")))
+                     "threads-blv" nil t)))
+            (channel-receive inside)
+            (should (equal (default-value 'before-change-functions)
+                           saved-default))
+            (with-current-buffer c
+              (should (equal (default-value 'before-change-functions)
+                             saved-default))
+              (insert "z"))
+            (channel-send resume t)
+            (thread-join th)
+            (should (equal (default-value 'before-change-functions)
+                           saved-default))))
+      (set-default 'before-change-functions saved-default)
+      (when (buffer-live-p a) (kill-buffer a))
+      (when (buffer-live-p c) (kill-buffer c)))))
+
 ;; Channel primitive (worker-VM stage 4).
 
 (ert-deftest threads-test-channel ()

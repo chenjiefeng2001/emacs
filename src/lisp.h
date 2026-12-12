@@ -968,6 +968,13 @@ struct emacs_vm_ctx
      symbol cells themselves (worker-VM stage 2).  Scanned as part of
      the VM's ambiguous GC root.  */
   Lisp_Object symbol_overrides;
+
+  /* Identity of this VM for per-VM buffer-local-value caches
+     (WORKER_VM.md section 43).  0 for the main VM, which is static;
+     assigned from a monotonic counter at creation under the global
+     lock, so a freed context's address being reused cannot alias a
+     stale cache entry.  */
+  unsigned int blv_serial;
 };
 
 extern struct emacs_vm_ctx main_vm_ctx;
@@ -980,6 +987,15 @@ extern _Thread_local struct emacs_vm_ctx *current_vm;
 /* Create or update this VM's plain-variable override for SYMBOL.  Only
    call at a safe allocation point (data.c).  */
 extern void vm_symbol_set_override (Lisp_Object symbol, Lisp_Object value);
+
+/* Return this VM's loaded-binding cache entry for BLV, creating it
+   (plain malloc, no Lisp allocation) on first use.  `..._peek' returns
+   NULL instead when this VM has no entry yet; GC paths use peek so
+   they never allocate.  Defined in data.c.  */
+extern struct blv_vm_cache *blv_vm_cache_for (struct Lisp_Buffer_Local_Value *blv);
+extern struct blv_vm_cache *blv_vm_cache_peek (struct Lisp_Buffer_Local_Value *blv);
+/* Clone the creating VM's cache entries for a new VM (data.c).  */
+extern void blv_vm_cache_inherit (unsigned int new_serial);
 
 /* Note that a thread switch skipped the specpdl swap for a binding
    that lives in this VM's own override table (debug counter, exposed
@@ -3504,19 +3520,51 @@ make_uint (uintmax_t n)
    in the buffer structure itself.  They are handled differently,
    using struct Lisp_Buffer_Objfwd.)
 
-   The `valcell' slot holds the variable's current value (unless `fwd'
-   is set).  This value is the one that corresponds to the loaded binding.
-   To read or set the variable, you must first make sure the right binding
-   is loaded; then you can access the value in (or through) `valcell'.
+   The current VM's cache entry (struct blv_vm_cache) holds the
+   variable's loaded binding: its `valcell' slot holds the current
+   value (unless `fwd' is set).  This value is the one that
+   corresponds to the loaded binding.  To read or set the variable,
+   you must first make sure the right binding is loaded; then you can
+   access the value in (or through) `valcell'.
 
-   `where' is the buffer for which the loaded binding was found.
-   If it has changed, to make sure the right binding is loaded it is
-   necessary to find which binding goes with the current buffer, then
-   load it.  To load it, first unload the previous binding.
+   The cache entry's `where' is the buffer for which the loaded
+   binding was found.  If it has changed, to make sure the right
+   binding is loaded it is necessary to find which binding goes with
+   the current buffer, then load it.  To load it, first unload the
+   previous binding.
 
    `local_if_set' indicates that merely setting the variable creates a
    local binding for the current buffer.  Otherwise the latter, setting
    the variable does not do that; only make-local-variable does that.  */
+
+/* Per-VM loaded-binding cache for a buffer-local value.  The loaded
+   binding state (`where', `valcell', `found') used to be a single
+   process-global triple in struct Lisp_Buffer_Local_Value, which
+   assumed the forwarding slot always held the value of the binding
+   named by `valcell'.  With two VMs suspended in different buffers
+   that invariant breaks: one VM's buffer switch then writes its slot
+   into the other VM's binding cell, corrupting the default value
+   (WORKER_VM.md section 43).  Each VM therefore caches its own
+   loaded binding here; `defcell' stays shared.  At VM creation the
+   creator's entries are cloned for the new VM (its forwarding slots
+   were copied too), so each VM's slot keeps matching its own
+   valcell; an entry created later starts unloaded (where=nil,
+   valcell=defcell).  */
+struct blv_vm_cache
+{
+  unsigned int serial;		/* emacs_vm_ctx.blv_serial */
+  /* The buffer for which the loaded binding was found.  */
+  Lisp_Object where;
+  /* The cons cell from `where's parameter alist.
+     It always has the form (SYMBOL . VALUE)
+     Note that if `fwd' is non-NULL, VALUE may be out of date.
+     Also if the currently loaded binding is the default binding, then
+     this is `eq'ual to defcell.  */
+  Lisp_Object valcell;
+  /* True means that the binding now loaded was found.
+     Presumably equivalent to (defcell!=valcell).  */
+  bool found;
+};
 
 struct Lisp_Buffer_Local_Value
   {
@@ -3524,22 +3572,21 @@ struct Lisp_Buffer_Local_Value
     /* True means that merely setting the variable creates a local
        binding for the current buffer.  */
     bool_bf local_if_set : 1;
-    /* True means that the binding now loaded was found.
-       Presumably equivalent to (defcell!=valcell).  */
-    bool_bf found : 1;
     /* If non-NULL, a forwarding to the C var where it should also be set.  */
     lispfwd fwd;	/* Should never be (Buffer|Kboard)_Objfwd.  */
-    /* The buffer for which the loaded binding was found.  */
-    Lisp_Object where;
     /* A cons cell that holds the default value.  It has the form
        (SYMBOL . DEFAULT-VALUE).  */
     Lisp_Object defcell;
-    /* The cons cell from `where's parameter alist.
-       It always has the form (SYMBOL . VALUE)
-       Note that if `fwd' is non-NULL, VALUE may be out of date.
-       Also if the currently loaded binding is the default binding, then
-       this is `eq'ual to defcell.  */
-    Lisp_Object valcell;
+    /* The main VM's loaded-binding cache (serial 0), kept inline so
+       the portable dumper can preserve it exactly as it preserved
+       the old singleton fields; isolated VMs never survive a dump,
+       so their entries need no dump form.  */
+    struct blv_vm_cache main_cache;
+    /* Other VMs' loaded-binding caches, lazily grown on first use
+       per VM (plain malloc'd array; entries are marked with the
+       BLV).  Not dumped: NULL/0 in a dumped image.  */
+    struct blv_vm_cache *vmcaches;
+    ptrdiff_t vmcaches_size;
   };
 
 enum Lisp_Fwd_Predicate
@@ -4518,8 +4565,21 @@ make_symbol_constant (Lisp_Object sym)
 INLINE bool
 blv_found (struct Lisp_Buffer_Local_Value *blv)
 {
-  eassert (blv->found == !BASE_EQ (blv->defcell, blv->valcell));
-  return blv->found;
+  struct blv_vm_cache *cache = blv_vm_cache_for (blv);
+  eassert (cache->found == !BASE_EQ (blv->defcell, cache->valcell));
+  return cache->found;
+}
+
+INLINE Lisp_Object
+blv_where (struct Lisp_Buffer_Local_Value *blv)
+{
+  return blv_vm_cache_for (blv)->where;
+}
+
+INLINE Lisp_Object
+blv_valcell (struct Lisp_Buffer_Local_Value *blv)
+{
+  return blv_vm_cache_for (blv)->valcell;
 }
 
 /* Set overlay's property list.  */

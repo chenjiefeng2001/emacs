@@ -2197,9 +2197,14 @@ fix_blv (mps_ss_t ss, struct Lisp_Buffer_Local_Value *blv)
 {
   MPS_SCAN_BEGIN (ss)
   {
-    IGC_FIX12_OBJ (ss, &blv->where);
     IGC_FIX12_OBJ (ss, &blv->defcell);
-    IGC_FIX12_OBJ (ss, &blv->valcell);
+    IGC_FIX12_OBJ (ss, &blv->main_cache.where);
+    IGC_FIX12_OBJ (ss, &blv->main_cache.valcell);
+    for (ptrdiff_t i = 0; i < blv->vmcaches_size; i++)
+      {
+	IGC_FIX12_OBJ (ss, &blv->vmcaches[i].where);
+	IGC_FIX12_OBJ (ss, &blv->vmcaches[i].valcell);
+      }
   }
   MPS_SCAN_END (ss);
   return MPS_RES_OK;

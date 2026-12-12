@@ -243,6 +243,12 @@ vm_create_isolated (void)
      the globals slots, not of the symbol table (WORKER_VM.md).  */
   vm->globals = current_vm->globals;
   vm->symbol_overrides = Qnil;
+  /* Monotonic per-VM identity for buffer-local-value caches; this
+     runs with the global lock held (it allocates below).  The main
+     VM is static and keeps serial 0.  */
+  static unsigned int next_blv_serial = 1;
+  vm->blv_serial = next_blv_serial++;
+  blv_vm_cache_inherit (vm->blv_serial);
 #ifdef HAVE_MPS
   igc_register_vm_root (vm, sizeof *vm, "worker-vm");
 #endif

@@ -7003,14 +7003,23 @@ process_mark_stack (ptrdiff_t base_sp)
 	      case SYMBOL_LOCALIZED:
 		{
 		  struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (ptr);
-		  Lisp_Object where = blv->where;
-		  /* If the value is set up for a killed buffer,
-		     restore its global binding.  */
-		  if (BUFFERP (where) && !BUFFER_LIVE_P (XBUFFER (where)))
+		  struct blv_vm_cache *cache = blv_vm_cache_peek (blv);
+		  /* If this VM's value is set up for a killed buffer,
+		     restore its global binding.  Other VMs' entries are
+		     left alone: their slots still hold their binding's
+		     value, and they will unload it into its own cell
+		     when they next swap (WORKER_VM.md section 43).  */
+		  if (cache && BUFFERP (cache->where)
+		      && !BUFFER_LIVE_P (XBUFFER (cache->where)))
 		    swap_in_global_binding (ptr);
-		  mark_stack_push_value (blv->where);
-		  mark_stack_push_value (blv->valcell);
 		  mark_stack_push_value (blv->defcell);
+		  mark_stack_push_value (blv->main_cache.where);
+		  mark_stack_push_value (blv->main_cache.valcell);
+		  for (ptrdiff_t i = 0; i < blv->vmcaches_size; i++)
+		    {
+		      mark_stack_push_value (blv->vmcaches[i].where);
+		      mark_stack_push_value (blv->vmcaches[i].valcell);
+		    }
 		}
 		break;
 	      case SYMBOL_FORWARDED:
@@ -7375,7 +7384,9 @@ sweep_symbols (void)
             {
               if (sym->u.s.redirect == SYMBOL_LOCALIZED)
 		{
-                  xfree (SYMBOL_BLV (sym));
+		  struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (sym);
+		  xfree (blv->vmcaches);
+                  xfree (blv);
                   /* At every GC we sweep all symbol_blocks and rebuild the
                      symbol_free_list, so those symbols which stayed unused
                      between the two will be re-swept.

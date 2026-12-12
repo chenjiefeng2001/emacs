@@ -113,29 +113,98 @@ XVM_BOOLVAR (lispfwd a)
   return (bool *) ((char *) &current_vm->globals + a->u.vmoffset);
 }
 
+/* Per-VM loaded-binding caches (WORKER_VM.md section 43).  Entries
+   are keyed by the VM's serial and created lazily; creation is plain
+   malloc growth only, never a Lisp allocation, so it is safe at any
+   point where running Lisp in this VM is safe.  GC paths use
+   `blv_vm_cache_peek' and never create entries while marking.  A
+   fresh entry is unloaded: where=nil, valcell=defcell, found=false,
+   matching a new VM whose globals (and hence forwarding slots) were
+   copied from its creator.  */
+
+struct blv_vm_cache *
+blv_vm_cache_peek (struct Lisp_Buffer_Local_Value *blv)
+{
+  unsigned int serial = current_vm->blv_serial;
+  if (serial == 0)
+    return &blv->main_cache;
+  for (ptrdiff_t i = 0; i < blv->vmcaches_size; i++)
+    if (blv->vmcaches[i].serial == serial)
+      return &blv->vmcaches[i];
+  return NULL;
+}
+
+struct blv_vm_cache *
+blv_vm_cache_for (struct Lisp_Buffer_Local_Value *blv)
+{
+  struct blv_vm_cache *cache = blv_vm_cache_peek (blv);
+  if (cache)
+    return cache;
+  blv->vmcaches = xrealloc (blv->vmcaches,
+                            (blv->vmcaches_size + 1) * sizeof *blv->vmcaches);
+  cache = &blv->vmcaches[blv->vmcaches_size++];
+  cache->serial = current_vm->blv_serial;
+  cache->where = Qnil;
+  cache->valcell = blv->defcell;
+  cache->found = false;
+  return cache;
+}
+
+/* At VM creation the new VM's globals (hence its forwarding slots)
+   are copied from the creator, so a forwarding slot holds the
+   creator's currently loaded binding value.  Clone the creator's
+   cache entry for every localized symbol it has loaded, so the new
+   VM starts with the same invariant: slot value == its valcell's
+   value.  Without this a fresh entry's unload would write the
+   creator's local value into the shared default cell.  Called from
+   vm_create_isolated with the creator still current.  */
+static void
+blv_cache_inherit_one (Lisp_Object symbol, Lisp_Object arg)
+{
+  struct Lisp_Symbol *sym = XSYMBOL (symbol);
+  if (sym->u.s.redirect != SYMBOL_LOCALIZED)
+    return;
+  struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (sym);
+  struct blv_vm_cache *src = blv_vm_cache_peek (blv);
+  if (!src)
+    return;
+  blv->vmcaches = xrealloc (blv->vmcaches,
+                            (blv->vmcaches_size + 1) * sizeof *blv->vmcaches);
+  struct blv_vm_cache *dst = &blv->vmcaches[blv->vmcaches_size++];
+  *dst = *src;
+  dst->serial = XFIXNUM (arg);
+}
+
+void
+blv_vm_cache_inherit (unsigned int new_serial)
+{
+  map_obarray (Vobarray, blv_cache_inherit_one, make_fixnum (new_serial));
+}
+
 static void
 set_blv_found (struct Lisp_Buffer_Local_Value *blv, int found)
 {
-  eassert (found == !BASE_EQ (blv->defcell, blv->valcell));
-  blv->found = found;
+  struct blv_vm_cache *cache = blv_vm_cache_for (blv);
+  eassert (found == !BASE_EQ (blv->defcell, cache->valcell));
+  cache->found = found;
 }
 
 static Lisp_Object
 blv_value (struct Lisp_Buffer_Local_Value *blv)
 {
-  return XCDR (blv->valcell);
+  return XCDR (blv_vm_cache_for (blv)->valcell);
 }
 
 static void
 set_blv_value (struct Lisp_Buffer_Local_Value *blv, Lisp_Object val)
 {
-  XSETCDR (blv->valcell, val);
+  XSETCDR (blv_vm_cache_for (blv)->valcell, val);
 }
 
 static void
 set_blv_where (struct Lisp_Buffer_Local_Value *blv, Lisp_Object val)
 {
-  blv->where = val;
+  blv_vm_cache_for (blv)->where = val;
 }
 
 static void
@@ -147,7 +216,7 @@ set_blv_defcell (struct Lisp_Buffer_Local_Value *blv, Lisp_Object val)
 static void
 set_blv_valcell (struct Lisp_Buffer_Local_Value *blv, Lisp_Object val)
 {
-  blv->valcell = val;
+  blv_vm_cache_for (blv)->valcell = val;
 }
 
 static AVOID
@@ -1620,6 +1689,13 @@ swap_in_global_binding (struct Lisp_Symbol *symbol)
 {
   struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (symbol);
 
+  /* This VM has never loaded a binding for this symbol: its
+     forwarding slot still holds its copy of the default value from
+     VM creation, so there is nothing to unload.  Peek, never create,
+     because this runs during GC marking.  */
+  if (!blv_vm_cache_peek (blv))
+    return;
+
   /* Unload the previously loaded binding.  */
   if (blv->fwd)
     set_blv_value (blv, do_symval_forwarding (blv->fwd));
@@ -1648,14 +1724,15 @@ swap_in_symval_forwarding (struct Lisp_Symbol *symbol, struct Lisp_Buffer_Local_
 
   eassert (blv == SYMBOL_BLV (symbol));
 
-  tem1 = blv->where;
+  struct blv_vm_cache *cache = blv_vm_cache_for (blv);
+  tem1 = cache->where;
 
   if (NILP (tem1)
       || current_buffer != XBUFFER (tem1))
     {
 
       /* Unload the previously loaded binding.  */
-      tem1 = blv->valcell;
+      tem1 = cache->valcell;
       if (blv->fwd)
 	set_blv_value (blv, do_symval_forwarding (blv->fwd));
       /* Choose the new binding.  */
@@ -1665,7 +1742,7 @@ swap_in_symval_forwarding (struct Lisp_Symbol *symbol, struct Lisp_Buffer_Local_
 	tem1 = assq_no_quit (var, BVAR (current_buffer, local_var_alist));
 	set_blv_where (blv, Fcurrent_buffer ());
       }
-      if (!(blv->found = !NILP (tem1)))
+      if (!(cache->found = !NILP (tem1)))
 	tem1 = blv->defcell;
 
       /* Load the new binding.  */
@@ -1819,6 +1896,7 @@ set_internal (Lisp_Object symbol, Lisp_Object newval, Lisp_Object where,
     case SYMBOL_LOCALIZED:
       {
 	struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (sym);
+	struct blv_vm_cache *cache = blv_vm_cache_for (blv);
 
 	if (unbinding_p && blv->fwd)
 	  /* Forbid unbinding built-in variables.  */
@@ -1832,9 +1910,9 @@ set_internal (Lisp_Object symbol, Lisp_Object newval, Lisp_Object where,
 	   loaded, or if it's a Lisp_Buffer_Local_Value and
 	   the default binding is loaded, the loaded binding may be the
 	   wrong one.  */
-	if (!BASE_EQ (blv->where, where)
+	if (!BASE_EQ (cache->where, where)
 	    /* Also unload a global binding (if the var is local_if_set).  */
-	    || (BASE_EQ (blv->valcell, blv->defcell)))
+	    || (BASE_EQ (cache->valcell, blv->defcell)))
 	  {
 	    /* The currently loaded binding is not necessarily valid.
 	       We need to unload it, and choose a new binding.  */
@@ -1849,7 +1927,7 @@ set_internal (Lisp_Object symbol, Lisp_Object newval, Lisp_Object where,
 	      = assq_no_quit (symbol,
 			      BVAR (XBUFFER (where), local_var_alist));
 	    set_blv_where (blv, where);
-	    blv->found = true;
+	    cache->found = true;
 
 	    if (NILP (tem1))
 	      {
@@ -1864,7 +1942,7 @@ set_internal (Lisp_Object symbol, Lisp_Object newval, Lisp_Object where,
 		if (bindflag || !blv->local_if_set
 		    || let_shadows_buffer_binding_p (sym))
 		  {
-		    blv->found = false;
+		    cache->found = false;
 		    tem1 = blv->defcell;
 		  }
 		/* If it's a local_if_set, being set not bound,
@@ -2076,7 +2154,7 @@ default_value (Lisp_Object symbol)
 	   But the `realvalue' slot may be more up to date, since
 	   ordinary setq stores just that slot.  So use that.  */
 	struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (sym);
-	if (blv->fwd && BASE_EQ (blv->valcell, blv->defcell))
+	if (blv->fwd && BASE_EQ (blv_valcell (blv), blv->defcell))
 	  return do_symval_forwarding (blv->fwd);
 	else
 	  return XCDR (blv->defcell);
@@ -2171,7 +2249,7 @@ set_default_internal (Lisp_Object symbol, Lisp_Object value,
 	XSETCDR (blv->defcell, value);
 
 	/* If the default binding is now loaded, set the REALVALUE slot too.  */
-	if (blv->fwd && BASE_EQ (blv->defcell, blv->valcell))
+	if (blv->fwd && BASE_EQ (blv->defcell, blv_valcell (blv)))
 	  store_symval_forwarding (blv->fwd, value, NULL);
         return;
       }
@@ -2269,9 +2347,14 @@ make_blv (struct Lisp_Symbol *sym, bool forwarded,
     blv->fwd = valcontents.fwd;
   else
     blv->fwd = NULL;
-  set_blv_where (blv, Qnil);
   blv->local_if_set = 0;
+  blv->vmcaches = NULL;
+  blv->vmcaches_size = 0;
   set_blv_defcell (blv, tem);
+  blv->main_cache.serial = 0;
+  blv->main_cache.where = Qnil;
+  blv->main_cache.valcell = tem;
+  blv->main_cache.found = false;
   set_blv_valcell (blv, tem);
   set_blv_found (blv, false);
   __lsan_ignore_object (blv);
@@ -2426,7 +2509,7 @@ Instead, use `add-hook' and specify t for the LOCAL argument.  */)
 	  CALLN (Fmessage, format, SYMBOL_NAME (variable));
 	}
 
-      if (BUFFERP (blv->where) && current_buffer == XBUFFER (blv->where))
+      if (BUFFERP (blv_where (blv)) && current_buffer == XBUFFER (blv_where (blv)))
         /* Make sure the current value is permanently recorded, if it's the
            default value.  */
         swap_in_global_binding (sym);
@@ -2507,7 +2590,7 @@ From now on the default value will apply in this buffer.  Return VARIABLE.  */)
      forwarded objects won't work right.  */
   {
     Lisp_Object buf; XSETBUFFER (buf, current_buffer);
-    if (BASE_EQ (buf, blv->where))
+    if (BASE_EQ (buf, blv_where (blv)))
       swap_in_global_binding (sym);
   }
 
@@ -2542,7 +2625,7 @@ Also see `buffer-local-boundp'.*/)
 	XSETBUFFER (tmp, buf);
 	XSETSYMBOL (variable, sym); /* Update in case of aliasing.  */
 
-	if (BASE_EQ (blv->where, tmp)) /* The binding is already loaded.  */
+	if (BASE_EQ (blv_where (blv), tmp)) /* The binding is already loaded.  */
 	  return blv_found (blv) ? Qt : Qnil;
 	else
 	  return NILP (assq_no_quit (variable, BVAR (buf, local_var_alist)))
@@ -2636,7 +2719,7 @@ If the current binding is global (the default), the value is nil.  */)
 	return Fcurrent_buffer ();
       else if (sym->u.s.redirect == SYMBOL_LOCALIZED
 	       && blv_found (SYMBOL_BLV (sym)))
-	return SYMBOL_BLV (sym)->where;
+	return blv_where (SYMBOL_BLV (sym));
       else
 	return Qnil;
     default: emacs_abort ();

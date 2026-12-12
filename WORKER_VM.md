@@ -5375,3 +5375,81 @@ Files: `bench/worker_vm/consumer_filter_run.sh`,
 `bench/worker_vm/gc_cost_run.sh`, `bench/worker_vm/shape_refs_run.sh`,
 `PW_RETURN`/`PC_CONSUME`/`pw--feed` in
 `bench/worker_vm/worker_proc.el`.
+
+### 43. Per-VM buffer-local caches: the stage-5 remainder (2026-12-12)
+
+§6 recorded the stage-5 remainder: buffer-local values still live in
+shared state and still take the thread-switch swap.  `blv_corrupt.el`
+(section 32's crash) is the concrete defect.  This section fixes it
+with a per-VM loaded-binding cache inside the BLV itself.
+
+#### 43.1 The defect
+
+A buffer-local variable's `struct Lisp_Buffer_Local_Value` cached one
+process-global `(where, valcell, found)` triple, while its forwarding
+slot is per-VM (`Lisp_Fwd_VM_Obj` into that VM's globals).  The
+machinery assumes the slot always holds the value of the binding
+named by `valcell`.  Park an isolated worker inside its temp buffer
+(`where` = temp, `valcell` = defcell) and switch buffers in the main
+thread: the unload half of `swap_in_symval_forwarding` reads the main
+VM's slot — buffer A's local value — and writes it into the shared
+`valcell`, which is the default cell.  From then on every buffer
+without a local binding sees A's hook list.  Reproduced by
+`blv_corrupt.el` before this fix (`def=(a-local)`, insert signalling
+in the worker).
+
+#### 43.2 The fix
+
+The loaded-binding state is now per VM.  `struct blv_vm_cache`
+holds `(serial, where, valcell, found)`; the BLV keeps the main VM's
+entry inline as `main_cache` (serial 0, dumped exactly as the old
+singleton fields were) and a lazily grown array for isolated VMs.
+`defcell` stays shared.  All field accesses go through
+`blv_vm_cache_for`/`blv_where`/`blv_valcell`/`blv_found`;
+`swap_in_global_binding` uses `blv_vm_cache_peek` and creates
+nothing, because it runs during GC marking.  Marking walks every
+entry (`alloc.c`, igc's `fix_blv`), the sweep frees the array, and
+the dumper writes the main cache and zeroes the array: isolated VMs
+do not survive a dump, in either direction.
+
+One subtlety decides correctness at VM creation.  A new VM's globals
+are copied from its creator, forwarding slots included, so a slot
+may hold the creator's *local* value for the creator's current
+buffer.  A fresh entry's unload would write that into the shared
+default cell — observed directly: the worker died calling the main
+buffer's local hook on its first insert.  `vm_create_isolated`
+therefore clones the creator's cache entry for every localized
+symbol the creator has loaded (`blv_vm_cache_inherit`, keyed by a
+monotonic per-VM serial), restoring the invariant "slot value ==
+valcell value" in the new VM.  Entries for symbols the creator never
+loaded need no clone: their slots still hold the default.
+
+#### 43.3 Verification
+
+`blv_corrupt.el` now prints identical, clean output in both modes:
+`def=nil` before and after the switch, insert ok, final default nil.
+The scenario is also an ERT test,
+`threads-test-isolated-vm-buffer-local-cache`.  Suites on this build
+(WSL2, `make -C test`): thread 58/58, igc 3/3, buffer 442 + 1 skip,
+syntax 100 + 27, textprop 3/3, editfns 33/33, json 59/59, jsonrpc
+12/12, lisp/thread 2 + 1 skip.
+
+One loose end, recorded rather than hidden: this build has
+`CHECK_STRUCTS` undefined, so no `dmpstruct.h` was generated and the
+`HASH_Lisp_Buffer_Local_Value_*` names in `igc.c`/`pdumper.c` still
+describe the old layout.  A CHECK_STRUCTS build will stop at those
+guards and ask for the regenerated hash, as designed.
+
+#### 43.4 What remains of stage 5
+
+Keyboard-local values (`KBOARD_OBJFWD`) are still shared state and
+still take the swap, and per-buffer object-forwarded variables live
+in the shared buffer object itself.  Neither is reachable from the
+BLV cache: buffers and keyboards are shared objects by design, and
+isolating them is a different slice from isolating the VM's view of
+their bindings.  The BLV triple, the part that corrupted other VMs'
+defaults, is done.
+
+Files: `src/lisp.h`, `src/data.c`, `src/buffer.c`, `src/eval.c`,
+`src/alloc.c`, `src/igc.c`, `src/pdumper.c`, `src/thread.c`,
+`test/src/thread-tests.el`.
