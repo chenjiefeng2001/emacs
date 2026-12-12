@@ -6394,3 +6394,48 @@ Execution stops here pending that choice.
 
 Files: `bench/worker_vm/egwalk_fugue.el`,
 `bench/worker_vm/egwalk_fugue_run.sh`.
+
+### 59. C segment repair: correct, still not competitive (2026-12-12)
+
+§58.4 option (2): segment repair in C over the indexed
+sequence.  `crdt--repair-insert` (buffer.c) mirrors §51's
+Elisp repair exactly — position-hash closure over the origin
+segment, canonical-order re-insertion by indexed scan — with
+two implementation details that mattered and were found by
+differential testing against the Elisp version: the segment
+cellmap must use equal-test hashing (origin strings in the
+bench are distinct objects with equal contents), and closure
+must scan from the segment's left boundary item, not past it.
+With those, the C repair converges to the canonical walk at
+every scale tested.
+
+Smoke (60-line base, 100 ops): `inc-equal=t` on all three
+seeds at 22-36 ms per seed, against the Elisp repair's
+344-414 ms.  Full scale (600-line base, 2000 ops, repair arm
+ungated):
+
+| seed | deliver+publish ms | repair converges |
+| --- | --- | --- |
+| 111 | 27956.75 | t |
+| 222222 | 29317.58 | t |
+| 3333333 | 30528.88 | t |
+
+28-31 s per seed against §53's 701-872 ms for batch feeding
+of the identical workload — 35-40x.  The C speedups are real
+(Elisp repair extrapolated from §58.3's 350 s at 600 ops is
+far worse), but the algorithm's segment sizes are the cost:
+closure under item origins in a chain-linked document
+expands most segments toward the whole document, so repair
+per insert is O(doc) hash builds plus O(segment) re-walks
+regardless of language.  Segment repair is therefore not a
+practical incremental mechanism at this scale in either
+implementation; batch recompute over the indexed/C walk
+(§53/§54) remains the measured mechanism, and the remaining
+incremental question is the reference Eg-walker incorporation
+rule itself (§50/§58 probes), not its substrate.
+
+Buffer suite re-run green (444 tests, 1 skipped).
+
+Files: `src/buffer.c` (`crdt--repair-insert`),
+`bench/worker_vm/egwalk_crepair.el`,
+`bench/worker_vm/egwalk_crepair_run.sh`.

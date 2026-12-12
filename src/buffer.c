@@ -3505,6 +3505,177 @@ bench use (WORKER_VM.md section 56).  */)
   return result;
 }
 
+/* Section 59: segment repair in C (bench egwalk_crepair.el).
+   Insert OP into DOC (list of item vectors, tombstones kept) by
+   re-walking OP's origin segment in canonical order, section 51's
+   repair with position-hash closure and indexed scans.  Returns
+   the new doc list.  Items are [ID TEXT LEFT RIGHT LAMPORT
+   REPLICA SEQ SEEN] as for `crdt--walk-merge-sorted'.  */
+
+static int
+crdt_item_cmp (const void *pa, const void *pb)
+{
+  Lisp_Object a = *(Lisp_Object const *) pa;
+  Lisp_Object b = *(Lisp_Object const *) pb;
+  EMACS_INT la = XFIXNUM (AREF (a, 4)), lb = XFIXNUM (AREF (b, 4));
+  if (la != lb)
+    return la < lb ? -1 : 1;
+  Lisp_Object ra = AREF (a, 5), rb = AREF (b, 5);
+  ptrdiff_t na = SBYTES (ra), nb = SBYTES (rb);
+  int c = memcmp (SDATA (ra), SDATA (rb), min (na, nb));
+  if (c != 0)
+    return c;
+  if (na != nb)
+    return na < nb ? -1 : 1;
+  EMACS_INT sa = XFIXNUM (AREF (a, 6)), sb = XFIXNUM (AREF (b, 6));
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+DEFUN ("crdt--repair-insert", Fcrdt__repair_insert, Scrdt__repair_insert,
+       2, 2, 0,
+       doc: /* Insert OP into DOC by segment repair, returning the new list.
+DOC is a list of item vectors; OP is one item vector whose origins
+are in DOC or \"START\"/\"END\".  The segment between OP's origins
+is expanded until closed under item origins, removed, and its
+items plus OP are re-inserted in canonical order by the indexed
+scan.  Internal bench use (WORKER_VM.md section 59).  */)
+  (Lisp_Object doc, Lisp_Object op)
+{
+  /* Flatten DOC into an array and build id -> index / id -> cell.  */
+  ptrdiff_t n = 0;
+  for (Lisp_Object cell = doc; CONSP (cell); cell = XCDR (cell))
+    n++;
+  Lisp_Object *items = xnmalloc (n + 1, sizeof *items);
+  Lisp_Object pos = CALLN (Fmake_hash_table, QCtest, Qequal);
+  Lisp_Object cellmap = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ptrdiff_t k = 0;
+  for (Lisp_Object cell = doc; CONSP (cell); cell = XCDR (cell), k++)
+    {
+      items[k] = XCAR (cell);
+      Fputhash (AREF (XCAR (cell), 0), make_fixnum (k), pos);
+      Fputhash (AREF (XCAR (cell), 0), cell, cellmap);
+    }
+  Lisp_Object lop = AREF (op, 2), rop = AREF (op, 3);
+  ptrdiff_t li = crdt_str_eq (lop, "START")
+    ? -1 : XFIXNUM (Fgethash (lop, pos, Qnil));
+  ptrdiff_t ri = crdt_str_eq (rop, "END")
+    ? n : XFIXNUM (Fgethash (rop, pos, Qnil));
+  if (!crdt_str_eq (lop, "START") && NILP (Fgethash (lop, pos, Qnil)))
+    error ("crdt: repair left origin missing");
+  ptrdiff_t lo = li, hi = ri;
+  bool changed = true;
+  while (changed)
+    {
+      changed = false;
+      for (ptrdiff_t t = lo < 0 ? 0 : lo; t < hi; t++)
+	{
+	  Lisp_Object it = items[t];
+	  ptrdiff_t o1, o2;
+	  if (crdt_str_eq (AREF (it, 2), "START"))
+	    o1 = -1;
+	  else
+	    {
+	      Lisp_Object v = Fgethash (AREF (it, 2), pos, Qnil);
+	      o1 = NILP (v) ? -1 : XFIXNUM (v);
+	    }
+	  if (crdt_str_eq (AREF (it, 3), "END"))
+	    o2 = n;
+	  else
+	    {
+	      Lisp_Object v = Fgethash (AREF (it, 3), pos, Qnil);
+	      o2 = NILP (v) ? n : XFIXNUM (v);
+	    }
+	  if (o1 < lo) { lo = o1; changed = true; }
+	  if (o2 > hi) { hi = o2; changed = true; }
+	}
+    }
+  /* Detach segment cells (lo, hi): link cell at lo to cell at hi.  */
+  Lisp_Object locell = lo < 0 ? Qnil : Fgethash (AREF (items[lo], 0), cellmap, Qnil);
+  Lisp_Object hicell = hi < n ? Fgethash (AREF (items[hi], 0), cellmap, Qnil) : Qnil;
+  ptrdiff_t nseg = hi - lo - 1;
+  Lisp_Object *seg = xnmalloc (nseg + 1, sizeof *seg);
+  for (ptrdiff_t t = 0; t < nseg; t++)
+    seg[t] = items[lo + 1 + t];
+  seg[nseg] = op;
+  qsort (seg, nseg + 1, sizeof *seg, crdt_item_cmp);
+  if (lo >= 0)
+    XSETCDR (locell, Qnil);
+  else
+    doc = Qnil;
+  /* Re-insert segment items in canonical order by indexed scan.  */
+  for (ptrdiff_t s = 0; s <= nseg; s++)
+    {
+      Lisp_Object o = seg[s];
+      Lisp_Object lcell = Fgethash (AREF (o, 2), cellmap, Qnil);
+      Lisp_Object rid = AREF (o, 3);
+      Lisp_Object cell;
+      if (crdt_str_eq (AREF (o, 2), "START"))
+	{
+	  /* Scan from a virtual head: use doc head handling below.  */
+	  cell = Qnil;
+	}
+      else
+	cell = lcell;
+      bool done = false;
+      bool used_dummy = false;
+      if (NILP (cell))
+	{
+	  /* Left origin is START: scan from a dummy head cell.  */
+	  cell = Fcons (Qnil, doc);
+	  doc = cell;
+	  used_dummy = true;
+	}
+      while (!done && CONSP (XCDR (cell)))
+	{
+	  Lisp_Object y = XCAR (XCDR (cell));
+	  Lisp_Object next = XCDR (cell);
+	  if (crdt_equal (AREF (y, 0), rid))
+	    done = true;
+	  else if (crdt_precedes_p (y, o))
+	    cell = next;
+	  else
+	    {
+	      Lisp_Object yr_id = AREF (y, 3);
+	      int verdict = 0;
+	      if (crdt_equal (yr_id, rid))
+		verdict = 2;
+	      else
+		for (Lisp_Object walk = next;
+		     CONSP (walk) && !verdict; walk = XCDR (walk))
+		  {
+		    Lisp_Object wid = AREF (XCAR (walk), 0);
+		    if (crdt_equal (wid, rid))
+		      verdict = 1;
+		    else if (crdt_equal (wid, yr_id))
+		      verdict = 2;
+		  }
+	      if (verdict == 1)
+		cell = next;
+	      else
+		done = true;
+	    }
+	}
+      Lisp_Object newcell = Fcons (o, XCDR (cell));
+      XSETCDR (cell, newcell);
+      Fputhash (AREF (o, 0), newcell, cellmap);
+      if (used_dummy)
+	doc = XCDR (doc);
+    }
+  /* Link the suffix back on after the segment.  */
+  if (CONSP (doc))
+    {
+      Lisp_Object tail = doc;
+      while (CONSP (XCDR (tail)))
+	tail = XCDR (tail);
+      XSETCDR (tail, hicell);
+    }
+  else
+    doc = hicell;
+  xfree (items);
+  xfree (seg);
+  return doc;
+}
+
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
@@ -8073,6 +8244,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_replace);
   defsubr (&Scrdt__walk_merge_sorted);
   defsubr (&Scrdt__publish_runs);
+  defsubr (&Scrdt__repair_insert);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
