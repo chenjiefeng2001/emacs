@@ -5627,3 +5627,90 @@ Stage N+2/N+3 bases, which this branch does not have.
 Files: `src/buffer.c` (`buffer-snapshot-fork`,
 `buffer-snapshot-replace`), `test/src/buffer-tests.el`,
 `bench/worker_vm/workspace_fork.el`.
+
+### 46. Causal op-log merge published into fork roots (2026-12-12)
+
+§45.4's next slice: publish a merged op-log into a fork root under
+the section 44 validation.  This section prototypes it in Elisp
+(`crdt_publish.el`) with the merge rule stated precisely, because
+the interesting question is convergence and cost, not which
+text-editing CRDT variant one prefers.
+
+#### 46.1 Model and merge rule
+
+Items are lines (characters in the semantic scenarios) with ids
+`(replica, seq)`, a left-origin item id, and a Lamport stamp.
+Inserts reference the item to their left at insertion time;
+deletes reference the item id.  Replicas edit concurrently from
+the same published base; only the op-logs travel.  Merge is a pure
+function of the op set: items form a tree by left-origin, children
+of one origin are visited in descending (lamport, replica, seq)
+order depth-first, deleted items are skipped but their subtrees
+are still traversed.  That is the RGA sibling rule.  Eg-walker's
+refinement — left *and* right origins with an event-graph walk
+that avoids the interleaving anomalies sibling order permits — is
+not implemented here; section 46.2's S1 shows the anomaly class
+left open.
+
+The published snapshot contains no tombstones: deletes exist only
+in the log.  Publishing diffs the merged item sequence against
+the base item sequence into maximal insert/delete runs and applies
+them to a §45 fork root with `buffer-snapshot-replace`, descending
+by base offset.
+
+#### 46.2 Semantics, checked against hand outcomes
+
+On base `abcd` (origin chain a-b-c-d):
+
+| scenario | outcome |
+| --- | --- |
+| S1 concurrent X,Y after `a` | `aYXbcd` (descending sibling order) |
+| S2 B inserts after A's X (causal) | `aXYbcd` |
+| S3 delete `b`, concurrent insert after `b` | `aYcd` |
+| S4 delete `b`,`c`, concurrent insert after `c` | `aXd` |
+
+All four match.  S3/S4 are the cases a naive replay gets wrong:
+inserts whose origin was concurrently deleted still appear, in
+the deleted item's subtree position.
+
+#### 46.3 Timing arm
+
+Base 600 lines (~50 KB) as a snapshot; two replicas generate 1000
+seeded ops each (80% insert line, 20% delete) concurrently.
+2190 items total, 1814 merged lines.  One timing run, plus the
+log-swapped determinism re-merge:
+
+| merge | swapped merge | publish | hunks base->published |
+| --- | --- | --- | --- |
+| 179.91 | 183.63 | 119.22 | 1 |
+
+(ms.)  Convergence holds by construction and verifies empirically:
+the swapped-log merge is byte-identical, and the published fork's
+text equals the merged text (`bad=0`).  The costs are this Elisp
+prototype's, not a C implementation's: hash construction, sibling
+sorts with an interpreted comparator, and ~1600 descending
+`buffer-snapshot-replace` calls across the runs.
+
+The single hunk is the §45 granularity limit at dense edits:
+random ops touch every rope leaf, seam merging destroys the rest,
+and no anchor survives between base and published roots.  Sparse
+concurrent edits keep the §45 locality; dense ones pay one
+whole-file-range replacement at commit-validation time, exactly
+as §44 measured for copy-seeding.  Publish cost, not diff size,
+is what the fork root wins here: 119 ms of split/join replaces
+with no full-text materialisation per replica.
+
+#### 46.4 What follows
+
+Landed from the sketch: causal op-logs with concurrent edits,
+deterministic order-independent merge verified against hand
+outcomes, tombstone-free published roots via §45 forks, and a
+measured Elisp cost baseline (merge ~180 ms, publish ~119 ms for
+~2200 items).  Not landed: Eg-walker's event-graph traversal
+(interleaving remains possible under the sibling rule), causal
+delivery/buffering between replicas (logs here are exchanged
+whole), and the C/In-core version of either.  The scene, JIT and
+semantic-graph items still wait on their Stage N+2/N+3 bases.
+
+Files: `bench/worker_vm/crdt_publish.el`,
+`bench/worker_vm/crdt_publish_run.sh`.
