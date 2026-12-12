@@ -6099,3 +6099,43 @@ causal-past data anyway, which lives in the items.
 Files: `src/buffer.c` (`crdt--walk-merge-sorted`),
 `bench/worker_vm/egwalk_c.el`, `bench/worker_vm/egwalk_c_run.sh`.
 Buffer suite re-run green (444 tests, 1 skipped).
+
+### 53. The C walk in the delivery loop (2026-12-12)
+
+§52's primitive wired into §51's waiter-indexed delivery:
+batch publishes re-merge with `crdt--walk-merge-sorted`
+(ops sorted in Elisp by the §51 canon comparator) instead of
+the Elisp indexed walk.  The per-seed canonical verification
+recompute is also dropped — it recomputed byte-identically the
+one-shot text the caller already had — so the printed deliver
+time is now delivery, batch merges, publish-diffs and the
+final publish only.  Segment repair arm unchanged (smoke-gated,
+convergent there as in §51.2).
+
+Same workload and checks as §51.1 (600-line base, 2x1000 seeded
+ops, three shuffles; final and merged texts checked against the
+one-shot walk):
+
+| seed | buffered | max depth | deliver+publish ms | publish runs |
+| --- | --- | --- | --- | --- |
+| 111 | 650 | 376 | 700.71 | 1036 |
+| 222222 | 671 | 382 | 767.53 | 1044 |
+| 3333333 | 659 | 369 | 871.51 | 1010 |
+
+All seeds converge (`bad=0`).  Per-seed end-to-end drops from
+§51's printed 2564-2710 ms to 701-872 ms.  Two components of
+that drop must not be conflated: removing the redundant
+verification recompute accounts for the §50-measured ~2.3 s
+list walk, and the C batch walks themselves are ~28 ms of the
+remainder (ten batches at §52's 2.78 ms).  What dominates the
+remaining 700-872 ms is the Elisp around the walk: per-batch
+pool sorts and appends, publish-diff alignment (nth-offset
+lookups over ~1800 items per batch), and ~1000
+`buffer-snapshot-replace` calls.  The walk is no longer the
+cost center at any level of the stack measured here — list
+(§48), indexed Elisp (§50) and C (§52) were successive
+removals of the same bottleneck, and §53 is where the next one
+(publish-diff's quadratic alignment) becomes the whole story.
+
+Files: `bench/worker_vm/egwalk_cfeed.el`,
+`bench/worker_vm/egwalk_cfeed_run.sh`.
