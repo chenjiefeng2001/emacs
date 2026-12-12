@@ -3199,8 +3199,16 @@ crdt_walk_merge (Lisp_Object base_items, Lisp_Object ops)
 {
   Lisp_Object cellmap = CALLN (Fmake_hash_table, QCtest, Qequal);
   Lisp_Object deleted = CALLN (Fmake_hash_table, QCtest, Qequal);
-  Lisp_Object doc = base_items;
-  for (Lisp_Object cell = doc; CONSP (cell); cell = XCDR (cell))
+  /* The walk splices new cells into DOC, so work on a copy of the
+     caller's spine: callers may reuse BASE-ITEMS across publishes
+     (section 61) or alias it as the published sequence.  A dummy
+     head cell stands for the START origin (its CAR is nil and is
+     skipped in the output); without it, inserts at position 0
+     errored as "left origin missing".  */
+  Lisp_Object doc = Fcons (Qnil, CONSP (base_items)
+			   ? Fcopy_sequence (base_items) : Qnil);
+  Fputhash (make_string ("START", 5), doc, cellmap);
+  for (Lisp_Object cell = XCDR (doc); CONSP (cell); cell = XCDR (cell))
     Fputhash (AREF (XCAR (cell), 0), cell, cellmap);
   for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
     {
@@ -3251,7 +3259,7 @@ crdt_walk_merge (Lisp_Object base_items, Lisp_Object ops)
       Fputhash (AREF (op, 0), newcell, cellmap);
     }
   Lisp_Object out = Qnil;
-  for (Lisp_Object cell = doc; CONSP (cell); cell = XCDR (cell))
+  for (Lisp_Object cell = XCDR (doc); CONSP (cell); cell = XCDR (cell))
     if (NILP (Fgethash (AREF (XCAR (cell), 0), deleted, Qnil)))
       out = Fcons (XCAR (cell), out);
   return Fnreverse (out);
@@ -3702,17 +3710,14 @@ scan.  Internal bench use (WORKER_VM.md section 59).  */)
 /* Section 60: whole batch publish in C (bench egwalk_cbatch.el).
    Sorts OPS canonically, walks the merge over BASE-ITEMS, diffs
    against PUBLISHED-ITEMS, and applies the runs to
-   PUBLISHED-SNAP.  Returns [SNAPSHOT NRUNS MERGED-ITEMS].  */
+   PUBLISHED-SNAP.  Returns [SNAPSHOT NRUNS MERGED-ITEMS].
+   Section 61 factors this into a static impl shared with the
+   DEFUN wrapper below and with `crdt--deliver'.  */
 
-DEFUN ("crdt--publish-batch", Fcrdt__publish_batch, Scrdt__publish_batch,
-       4, 4, 0,
-       doc: /* Publish OPS over BASE-ITEMS onto PUBLISHED-SNAP.
-PUBLISHED-ITEMS is the item sequence PUBLISHED-SNAP currently
-holds; BASE-ITEMS is the walk base list; OPS is an unsorted list
-of insert/delete item vectors.  Returns [NEW-SNAPSHOT NRUNS
-MERGED-ITEMS].  Internal bench use (WORKER_VM.md section 60).  */)
-  (Lisp_Object published_snap, Lisp_Object published_items,
-   Lisp_Object base_items, Lisp_Object ops)
+static Lisp_Object
+crdt_publish_batch_impl (Lisp_Object published_snap,
+			 Lisp_Object published_items,
+			 Lisp_Object base_items, Lisp_Object ops)
 {
   ptrdiff_t nops = 0;
   for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
@@ -3746,6 +3751,177 @@ MERGED-ITEMS].  Internal bench use (WORKER_VM.md section 60).  */)
   ASET (result, 0, cur);
   ASET (result, 1, make_fixnum (nruns));
   ASET (result, 2, merged);
+  return result;
+}
+
+DEFUN ("crdt--publish-batch", Fcrdt__publish_batch, Scrdt__publish_batch,
+       4, 4, 0,
+       doc: /* Publish OPS over BASE-ITEMS onto PUBLISHED-SNAP.
+PUBLISHED-ITEMS is the item sequence PUBLISHED-SNAP currently
+holds; BASE-ITEMS is the walk base list; OPS is an unsorted list
+of insert/delete item vectors.  Returns [NEW-SNAPSHOT NRUNS
+MERGED-ITEMS].  Internal bench use (WORKER_VM.md section 60).  */)
+  (Lisp_Object published_snap, Lisp_Object published_items,
+   Lisp_Object base_items, Lisp_Object ops)
+{
+  return crdt_publish_batch_impl (published_snap, published_items,
+				   base_items, ops);
+}
+
+/* Section 61: waiter-indexed delivery in C (bench egwalk_cdeliver.el).
+   Ops arrive in caller-given order; an op waits until its
+   dependencies (insert: both origin items; delete: target) are
+   delivered, registered in a hash keyed by missing dependency id.
+   Every BATCH applied ops, the delivered pool is published via
+   crdt_publish_batch_impl.  Returns [APPLIED BUFFERED MAXDEPTH
+   PENDING FINAL-TEXT RUNS].  */
+
+struct crdt_deliver_ctx
+{
+  Lisp_Object delivered;	/* id -> t */
+  Lisp_Object waiters;		/* missing id -> op list */
+  Lisp_Object applied_ids;	/* op vector -> t (eq) */
+  Lisp_Object poolall;		/* applied ops, newest first */
+  Lisp_Object base_items;
+  Lisp_Object published_snap;
+  Lisp_Object published_items;
+  ptrdiff_t applied, buffered_once, pending, max_depth;
+  ptrdiff_t last_pub, runs_total, batch;
+};
+
+static bool
+crdt_deps_met (struct crdt_deliver_ctx *ctx, Lisp_Object op)
+{
+  if (crdt_str_eq (AREF (op, 0), ":del"))
+    return !NILP (Fgethash (AREF (op, 1), ctx->delivered, Qnil));
+  Lisp_Object l = AREF (op, 2), r = AREF (op, 3);
+  return (crdt_str_eq (l, "START")
+	  || !NILP (Fgethash (l, ctx->delivered, Qnil)))
+    && (crdt_str_eq (r, "END")
+	|| !NILP (Fgethash (r, ctx->delivered, Qnil)));
+}
+
+static void crdt_deliver_apply (struct crdt_deliver_ctx *, Lisp_Object);
+
+static void
+crdt_deliver_wake (struct crdt_deliver_ctx *ctx, Lisp_Object oid)
+{
+  Lisp_Object ws = Fgethash (oid, ctx->waiters, Qnil);
+  if (NILP (ws))
+    return;
+  Fremhash (oid, ctx->waiters);
+  for (Lisp_Object tail = ws; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object w = XCAR (tail);
+      if (NILP (Fgethash (w, ctx->applied_ids, Qnil))
+	  && crdt_deps_met (ctx, w))
+	{
+	  ctx->pending--;
+	  crdt_deliver_apply (ctx, w);
+	}
+    }
+}
+
+static void
+crdt_deliver_apply (struct crdt_deliver_ctx *ctx, Lisp_Object op)
+{
+  if (!NILP (Fgethash (op, ctx->applied_ids, Qnil)))
+    return;
+  Fputhash (op, Qt, ctx->applied_ids);
+  ctx->applied++;
+  ctx->poolall = Fcons (op, ctx->poolall);
+  if (!crdt_str_eq (AREF (op, 0), ":del"))
+    {
+      Fputhash (AREF (op, 0), Qt, ctx->delivered);
+      crdt_deliver_wake (ctx, AREF (op, 0));
+    }
+}
+
+static void
+crdt_deliver_arrive (struct crdt_deliver_ctx *ctx, Lisp_Object op)
+{
+  if (crdt_deps_met (ctx, op))
+    {
+      crdt_deliver_apply (ctx, op);
+      return;
+    }
+  ctx->buffered_once++;
+  ctx->pending++;
+  if (ctx->pending > ctx->max_depth)
+    ctx->max_depth = ctx->pending;
+  if (crdt_str_eq (AREF (op, 0), ":del"))
+    {
+      Lisp_Object dep = AREF (op, 1);
+      Fputhash (dep, Fcons (op, Fgethash (dep, ctx->waiters, Qnil)),
+		ctx->waiters);
+    }
+  else
+    {
+      Lisp_Object deps[2] = { AREF (op, 2), AREF (op, 3) };
+      for (int t = 0; t < 2; t++)
+	{
+	  Lisp_Object dep = deps[t];
+	  if ((t == 0 && crdt_str_eq (dep, "START"))
+	      || (t == 1 && crdt_str_eq (dep, "END")))
+	    continue;
+	  if (NILP (Fgethash (dep, ctx->delivered, Qnil)))
+	    Fputhash (dep, Fcons (op, Fgethash (dep, ctx->waiters, Qnil)),
+		      ctx->waiters);
+	}
+    }
+}
+
+static void
+crdt_deliver_publish (struct crdt_deliver_ctx *ctx)
+{
+  Lisp_Object res = crdt_publish_batch_impl (ctx->published_snap,
+					     ctx->published_items,
+					     ctx->base_items,
+					     ctx->poolall);
+  ctx->published_snap = AREF (res, 0);
+  ctx->runs_total += XFIXNUM (AREF (res, 1));
+  ctx->published_items = AREF (res, 2);
+  ctx->last_pub = ctx->applied;
+}
+
+DEFUN ("crdt--deliver", Fcrdt__deliver, Scrdt__deliver, 4, 4, 0,
+       doc: /* Deliver OPS in order with waiter-indexed causal buffering.
+BASE-SNAP is the published snapshot BASE-ITEMS were taken from;
+batch-publish every BATCH applied ops via `crdt--publish-batch'.
+Returns [APPLIED BUFFERED-ONCE MAX-DEPTH PENDING FINAL-TEXT RUNS].
+Internal bench use (WORKER_VM.md section 61).  */)
+  (Lisp_Object base_snap, Lisp_Object base_items,
+   Lisp_Object ops, Lisp_Object batch)
+{
+  struct crdt_deliver_ctx ctx;
+  ctx.delivered = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ctx.waiters = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ctx.applied_ids = CALLN (Fmake_hash_table, QCtest, Qeq);
+  ctx.poolall = Qnil;
+  ctx.base_items = base_items;
+  ctx.published_snap = Fbuffer_snapshot_fork (base_snap);
+  ctx.published_items = base_items;
+  ctx.applied = ctx.buffered_once = ctx.pending = ctx.max_depth = 0;
+  ctx.last_pub = ctx.runs_total = 0;
+  ctx.batch = XFIXNUM (batch);
+  Fputhash (make_string ("START", 5), Qt, ctx.delivered);
+  Fputhash (make_string ("END", 3), Qt, ctx.delivered);
+  for (Lisp_Object cell = base_items; CONSP (cell); cell = XCDR (cell))
+    Fputhash (AREF (XCAR (cell), 0), Qt, ctx.delivered);
+  for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
+    {
+      crdt_deliver_arrive (&ctx, XCAR (tail));
+      if (ctx.batch > 0 && ctx.applied - ctx.last_pub >= ctx.batch)
+	crdt_deliver_publish (&ctx);
+    }
+  crdt_deliver_publish (&ctx);
+  Lisp_Object result = make_uninit_vector (6);
+  ASET (result, 0, make_fixnum (ctx.applied));
+  ASET (result, 1, make_fixnum (ctx.buffered_once));
+  ASET (result, 2, make_fixnum (ctx.max_depth));
+  ASET (result, 3, make_fixnum (ctx.pending));
+  ASET (result, 4, Fbuffer_snapshot_text (ctx.published_snap));
+  ASET (result, 5, make_fixnum (ctx.runs_total));
   return result;
 }
 
@@ -8319,6 +8495,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__publish_runs);
   defsubr (&Scrdt__repair_insert);
   defsubr (&Scrdt__publish_batch);
+  defsubr (&Scrdt__deliver);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);

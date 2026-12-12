@@ -6478,3 +6478,61 @@ Files: `src/buffer.c` (`crdt--publish-batch`),
 `bench/worker_vm/egwalk_cbatch.el`,
 `bench/worker_vm/egwalk_cbatch_run.sh`.  Buffer suite re-run
 green (444 tests, 1 skipped).
+
+### 61. Whole delivery loop in C (2026-12-13)
+
+Section 60 left the Elisp arrive/apply/wake loop as the
+remaining cost.  This section moves it: `crdt--deliver`
+(buffer.c) takes the shuffled ops, the base snapshot/items
+and the batch size, and runs the waiter-indexed causal
+delivery plus the batch publishes of section 60's impl
+(factored to `crdt_publish_batch_impl`, shared with the
+`crdt--publish-batch` DEFUN wrapper) in one C call,
+returning [applied buffered maxdepth pending final-text
+runs].
+
+Same workload and checks as section 60 (600-line base,
+2x1000 seeded ops, three shuffles; timed region is the
+C call).  Two consecutive full runs:
+
+| seed | deliver ms (run1/run2) | buffered/maxdepth |
+| --- | --- | --- |
+| 111 | 73.10 / 73.48 | 650 / 376 |
+| 222222 | 46.57 / 47.32 | 671 / 382 |
+| 3333333 | 81.08 / 61.06 | 659 / 369 |
+
+All seeds converge to the one-shot walk (`bad=0`,
+pending=0, applied=2000).  Buffered and maxdepth are
+identical to section 60 seed for seed, so the delivery
+sequence and publish boundaries are the same; end-to-end
+per-seed time drops from 230-254 ms to 47-81 ms (about
+3-5x).  Reported publish runs (1130/1131/1101) include
+the final publish; section 60's bench total excluded its
+final batch, which accounts for the ~90 difference from
+its 1036/1044/1010 — the loop-batch publishes agree.
+
+Two latent walk bugs surfaced and were fixed in
+`crdt_walk_merge` while moving the loop (both probe-
+verified, section 52/60 regressions stay green): the
+walk spliced inserts into the caller's base list spine,
+which is harmless when callers pass a fresh append per
+publish (sections 52/60) but corrupts reuse across
+publishes and aliases the published sequence — the walk
+now copies the spine first; and inserts whose left
+origin is START errored with "left origin missing" —
+a dummy head cell now stands for START (sections 52/60
+seed sets happened to contain no position-0 insert).
+
+What remains is no longer the delivery loop: each batch
+publish re-sorts and re-walks the cumulative delivered
+pool (11 publishes over a growing pool), so cost is
+dominated by repeated batch recompute, inherent to the
+batch mechanism.  Removing that needs the incremental
+incorporation rule itself — the reference Eg-walker
+question of sections 50/58 — not more substrate.
+
+Files: `src/buffer.c` (`crdt--deliver`,
+`crdt_publish_batch_impl`), `bench/worker_vm/egwalk_cdeliver.el`,
+`bench/worker_vm/egwalk_cdeliver_run.sh`.  Buffer suite
+re-run green (444 tests, 1 skipped); sections 52 and 60
+benches re-run green at smoke scale.
