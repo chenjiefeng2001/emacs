@@ -6004,3 +6004,61 @@ it.  Execution stops here pending that choice.
 
 Files: `bench/worker_vm/egwalk_indexed.el`,
 `bench/worker_vm/egwalk_indexed_run.sh`.
+
+### 51. Indexed batch feeding and segment repair (2026-12-12)
+
+§50.3's options (2) and the incremental half of (1), in that
+order.  Batch feeding now re-merges with the indexed walk;
+the incremental arm maintains the document by segment repair
+instead of §49's plain delivery-order insertion.
+
+#### 51.1 Indexed batch feeding
+
+§49's waiter-indexed delivery is unchanged (buffered 650-671 of
+2000 ops, peak depth 369-382, two-origin deps).  Each batch
+publish now merges the delivered pool with §50's indexed walk
+instead of §48's list walk.  Same workload and checks as §49.2:
+
+| seed | deliver+publish ms | publish runs |
+| --- | --- | --- |
+| 111 | 2688.91 | 1036 |
+| 222222 | 2710.05 | 1044 |
+| 3333333 | 2564.45 | 1010 |
+
+The printed total includes the run's final canonical
+verification merge (the §48 list walk over the full op set,
+2341 ms when measured in §50), so feeding plus publishing is
+the remaining ~200-370 ms per seed, against §49's ~6-9 s for
+the same portion.  All seeds converge to the one-shot walk
+(`bad=0`).  Batch recomputation was never the problem; the
+list scan inside it was, exactly as §50.1 concluded.
+
+#### 51.2 Segment repair converges at smoke scale
+
+The incremental arm now repairs instead of inserting blindly:
+each delivered insert removes the items strictly between its
+origins, expands that segment until it is closed under item
+origins (checked against a position hash built per repair),
+and re-inserts segment plus new op in canonical order into the
+prefix, keeping the suffix.  At smoke scale (60-line base,
+100 ops, three shuffles) the repaired document equals the
+canonical walk text on every seed (`inc-equal=t`, `bad=0`),
+where §49's plain insertion diverged on all three.  The repair
+is not free: 344-414 ms per seed at 100 ops, dominated by
+closure expansion and segment re-walks, so the arm remains
+gated to smoke scale in the full run.  Closure matters:
+without it the same arm diverges (the re-walk cannot see
+segment items whose right origins lie in the suffix).
+
+#### 51.3 What follows
+
+Landed: indexed batch feeding at full scale with convergence
+verified, segment repair converging where plain incremental
+insertion did not.  The remaining §50.3 item is (3), the C walk
+over an indexed sequence, which §52 takes up: the Elisp indexed
+walk is 21 ms over the §48 op set, and §51's feeding portion is
+comparable, so a C version is measured against those numbers,
+not against §48's list walk.
+
+Files: `bench/worker_vm/egwalk_feed.el`,
+`bench/worker_vm/egwalk_feed_run.sh`.
