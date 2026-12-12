@@ -5199,12 +5199,14 @@ of 899-903k references in 50-68 ms, as in §39, so the client's rows are
 the client's: the load does not reach the worker.  The 4 KB row
 collects only three times; it is there to show that a client
 allocating one two-hundredth of a reply still collects, not to give a
-per-collection cost.
+per-collection cost.  The 0 row reproduces §39.3: no collection,
+0.04 ms at the median, 0.09-0.13 at p95 and a 7.4-11.4 ms maximum,
+against 0.13-0.20 and 9.3-14.4 there.
 
 #### 41.3 The collection returns with the graph
 
 At 4 KB per reply the client collects three times in 8192 replies.  At
-64 KB it collects 49 times, and 104-230 ms of a 670-928 ms run is
+64 KB it collects 49 times, and 104-230 ms of a 723-928 ms run is
 collections.  At 800 KB, one documentSymbol reply, it collects 598
 times, once per 13.7 replies, 4.8-4.9 ms each; four or five ack-to-ack
 gaps exceed 16 ms and the largest is 111 ms.  The collection is not the
