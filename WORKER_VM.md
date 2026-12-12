@@ -6261,3 +6261,47 @@ Files: `src/buffer.c` (`buffer-snapshot-merkle-sync`),
 `bench/worker_vm/merkle_tree.el`,
 `bench/worker_vm/merkle_tree_run.sh`.  Buffer suite re-run
 green (444 tests, 1 skipped).
+
+### 57. Deterministic replay of a recorded delivery (2026-12-12)
+
+§53's loop with recording added: at each batch publish (every
+200 applied ops) and at the end, the receiver logs
+`(applied-count . sha256-of-published-text)`.  A replay re-runs
+the identical seeded delivery from the same base snapshot and
+must reproduce the recorded batch sequence exactly — the
+deterministic-replay property time-travel debugging needs,
+over the event log this bench already produces (shuffle seed,
+op set, batch points).
+
+Same workload as §53 (600-line base, 2x1000 seeded ops, three
+shuffles), each seed run twice with recording:
+
+| seed | batches | replay match | deliver ms (run1/run2) |
+| --- | --- | --- | --- |
+| 111 | 10 | t | 452.59 / 463.35 |
+| 222222 | 10 | t | 340.24 / 373.21 |
+| 3333333 | 10 | t | 369.26 / 401.82 |
+
+Both runs converge to the one-shot walk as in §53 (`bad=0`),
+and their recorded batch sequences are identical: ten batch
+points (nine publishes at 200-op intervals plus the final),
+each hash reproducing exactly on replay.  Determinism here is
+not assumed from the algorithm's purity — §50 showed the walk
+is sensitive to processing order, so the batch sequence is a
+real fingerprint of the whole pipeline (shuffle, waiter wakes,
+canonical sorts, publish-diffs) — and it is byte-stable across
+replays.  Recording cost is one sha256 per batch over the
+published text (included in the times above).
+
+Scope boundary, stated plainly: this is replay of a *recorded
+seed*, i.e. the delivery permutation is regenerated, not read
+from an independent log.  A time-travel recorder in the large
+would persist the arrival order itself (channel events with
+timestamps from every VM), which this bench's single-process
+simulation does not need.  What is established is the property
+the recorder would rely on: given the same event order, every
+batch state reproduces bit-for-bit, at 340-463 ms per
+2000-op delivery in this environment.
+
+Files: `bench/worker_vm/egwalk_replay.el`,
+`bench/worker_vm/egwalk_replay_run.sh`.
