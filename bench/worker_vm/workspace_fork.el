@@ -8,12 +8,15 @@
 ;; safely at all.
 ;;
 ;; A transaction forks K buffers by snapshot (zero copy: the snapshot
-;; shares the immutable rope).  Isolated workers seed private temp
-;; buffers from the snapshot text, apply edits there, and return
-;; [BEG END REPLACEMENT] hunks against the fork base.  Commit
-;; re-validates every buffer's modiff first and only then applies --
-;; all-or-nothing.  Discard applies nothing.  A buffer changed under
-;; the fork aborts the whole commit before any buffer is touched.
+;; shares the immutable rope).  Isolated workers fork each snapshot
+;; (section 45: `buffer-snapshot-fork') and apply edits to the fork
+;; root with `buffer-snapshot-replace', which shares unchanged
+;; subtrees with the base; section 44 seeded temp buffers by copying
+;; text instead.  Workers return [BEG END REPLACEMENT] hunks against
+;; the fork base.  Commit re-validates every buffer's modiff first
+;; and only then applies -- all-or-nothing.  Discard applies nothing.
+;; A buffer changed under the fork aborts the whole commit before
+;; any buffer is touched.
 ;;
 ;; Arms per round, on fresh buffer sets:
 ;;   commit    fork -> workers edit -> atomic commit; result must
@@ -54,13 +57,16 @@ the snapshot rope has per-line leaves for the diff to anchor on."
       (kill-buffer b))))
 
 (defun wf--apply-edits ()
-  "The speculative edit: a header line plus five renames, in place."
+  "The speculative edit: a header line plus two renames, in place.
+Rename targets sit far apart in different rope leaves with
+untouched leaves between them, which is what lets a leaf-anchored
+diff stay local (section 45)."
   (goto-char (point-min))
   (insert "/* speculative */\n")
-  (dotimes (j 5)
+  (dolist (ln '(0 450))
     (goto-char (point-min))
-    (when (search-forward (format "function_%03d" (* 10 j)) nil t)
-      (replace-match (format "renamed_%03d" (* 10 j)) nil t))))
+    (when (search-forward (format "function_%03d" ln) nil t)
+      (replace-match (format "renamed_%03d" ln) nil t))))
 
 (defun wf--fork (bufs)
   "Snapshot every buffer in BUFS.  Return (SNAPSHOTS . MS)."
@@ -69,11 +75,22 @@ the snapshot rope has per-line leaves for the diff to anchor on."
           (* 1000.0 (- (float-time) t0)))))
 
 (defun wf--worker-edit (snap)
-  "In an isolated VM: seed a temp buffer from SNAP, edit, return hunks."
-  (with-temp-buffer
-    (insert (buffer-snapshot-text snap))
-    (wf--apply-edits)
-    (buffer-snapshot-diff-hunks snap (buffer-snapshot) 64)))
+  "In an isolated VM: fork SNAP and apply the edits to the fork root.
+Section 45: no temp-buffer copy-seeding; `buffer-snapshot-replace'
+shares unchanged subtrees with the base, so the returned diff
+anchors on untouched leaves.  Offsets are found in the base text
+and applied in descending order, then the header insert at 0."
+  (let* ((text (buffer-snapshot-text snap))
+         (cur (buffer-snapshot-fork snap)))
+    (dolist (ln '(450 0))
+      (let* ((name (format "function_%03d" ln))
+             (p (string-match (regexp-quote name) text)))
+        (when p
+          (setq cur (buffer-snapshot-replace
+                     cur p (+ p (length name))
+                     (format "renamed_%03d" ln))))))
+    (setq cur (buffer-snapshot-replace cur 0 0 "/* speculative */\n"))
+    (buffer-snapshot-diff-hunks snap cur 64)))
 
 (defun wf--run-workers (snaps)
   "Edit every snapshot in isolated threads.  Return (HUNKSETS . MS)."

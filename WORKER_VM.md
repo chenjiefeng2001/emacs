@@ -5545,3 +5545,85 @@ base — after which 44.2's commit row should be re-measured.
 
 Files: `bench/worker_vm/workspace_fork.el`,
 `bench/worker_vm/workspace_fork_run.sh`.
+
+### 45. Branchable rope roots: fork edits stay local (2026-12-12)
+
+§44.4 named the missing primitive: a fork whose edits share leaves
+with the base.  This section adds it as two C APIs and re-measures
+the §44 protocol on top of them.
+
+#### 45.1 The API
+
+`buffer-snapshot-fork` returns a new snapshot over the same rope
+root, buffer and modiff: O(1), no text copied.
+`buffer-snapshot-replace` (SNAPSHOT BEG END REPLACEMENT) deletes the
+0-based range and inserts the replacement by `rope_split` +
+`rope_join`, returning a new snapshot that shares every untouched
+subtree with the base by identity; the base is unchanged.
+Replacement must fit the snapshot's multibyteness (pure ASCII
+converts either way).  ERT:
+`buffer-snapshot-fork-and-replace` in `test/src/buffer-tests.el`.
+
+#### 45.2 Re-measured protocol
+
+The §44 workers now fork roots instead of seeding temp buffers by
+copying text: locate the two rename targets in the base text, apply
+them to the fork in descending offset order, insert the header at
+0 last.  Targets sit at lines 0 and 450 of each 600-line buffer.
+
+| r | fork | workers | commit | direct | worker hunks | lineage hunks |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 18.16 | 158.86 | 21.58 | 26.78 | 60 | 60 |
+| 2 | 9.42 | 232.29 | 3.15 | 23.59 | 60 | 60 |
+
+(ms for 30 buffers; hunks totals over the set.)  Correctness arms
+unchanged: commit equals the direct twin on all 30 buffers
+(`mismatch=0`), discard leaves all 30 modiffs valid, and the
+conflict arm aborts at index 1 with buffer 0 byte-identical.
+
+The hunks are now local where §44's were whole-file: 2 per buffer,
+one at the header/first-leaf edit and one at the line-450 edit,
+with untouched leaves anchoring between them.  The direct arm also
+diffs locally (60) this time — three edits stay under the
+section 23.3 drop budget, so its rope keeps identity.  What the
+fork API buys over §44 is not a lineage contrast but the removal
+of the copy-seed: the worker no longer materialises the text into
+a temp buffer (it still reads the base text once to locate
+offsets), and its diff anchors survive at leaf granularity.
+
+#### 45.3 The granularity that remains
+
+Probes on one 600-line buffer (12 leaves, ~50 KB) explain the
+limits precisely.  A single replace diffs to one 8-character hunk.
+Two replaces ~25 KB apart diff to 2 hunks.  Replaces ~12 KB apart
+merge into one: `rope_join`'s seam merging (section 24) replaces
+the leaves around a split point with merged strings, destroying
+identity for roughly one leaf on each side of every edit, so
+anchors survive only between edits farther apart than that
+neighborhood.  Within one leaf, many edits also merge to one hunk
+spanning the first-to-last change.
+
+So the root API delivers leaf-locality, not character-locality,
+and the merged-seam cost is the standing rope policy, not fork
+oversight: unmerging joins would let leaf counts grow by one per
+edit, the section 23 defect.  Commit applying 2 hunks per buffer
+costs 3.15 ms in the quiet round (21.58 in the noisy one; §44's
+merged-hunk commit was 1.3-2.1 ms because one prefix-trimmed
+replacement is one buffer edit).  Workers remain the wall-time
+dominant term (159-232 ms: 30 isolated VM creations with
+section 43's inherit scan, then edits under the global lock).
+
+#### 45.4 What follows
+
+The N+5 sketch's speculative branch now has its root primitive:
+fork in O(1), edit with shared subtrees, diff at leaf locality,
+commit atomically (section 44), discard free.  Next on the same
+roadmap is publishing into such a root from a causal op-log
+(Eg-walker): the merge worker would produce fork roots against a
+published base and commit them under the section 44 validation.
+The scene, JIT and semantic-graph items still need their
+Stage N+2/N+3 bases, which this branch does not have.
+
+Files: `src/buffer.c` (`buffer-snapshot-fork`,
+`buffer-snapshot-replace`), `test/src/buffer-tests.el`,
+`bench/worker_vm/workspace_fork.el`.

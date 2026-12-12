@@ -3063,6 +3063,94 @@ changes do not change the text and yield nil.  */)
 			  !NILP (n->multibyte), lim);
 }
 
+/* Build a snapshot object over an existing rope root, inheriting the
+   provenance fields of BASE.  Used by the fork APIs below.  */
+static Lisp_Object
+make_snapshot_from (Lisp_Object base, Lisp_Object rope)
+{
+  struct Lisp_Buffer_Snapshot *bsnap = XBUFFER_SNAPSHOT (base);
+  struct Lisp_Buffer_Snapshot *snap
+    = ALLOCATE_PSEUDOVECTOR (struct Lisp_Buffer_Snapshot, newlines,
+			     PVEC_BUFFER_SNAPSHOT);
+  snap->buffer = bsnap->buffer;
+  snap->rope = rope;
+  snap->modiff = bsnap->modiff;
+  snap->multibyte = bsnap->multibyte;
+  snap->newlines = make_fixnum (rope_lines (rope));
+  Lisp_Object result;
+  XSETBUFFER_SNAPSHOT (result, snap);
+  return result;
+}
+
+DEFUN ("buffer-snapshot-fork", Fbuffer_snapshot_fork,
+       Sbuffer_snapshot_fork, 1, 1, 0,
+       doc: /* Return a branch of SNAPSHOT sharing its rope root.
+The fork is a new snapshot object with the same text, buffer and
+modiff; edits to the fork are made with `buffer-snapshot-replace'
+and leave SNAPSHOT (and the live buffer) untouched.  Forking is
+O(1).  This is the branch primitive for speculative multi-buffer
+transactions (WORKER_VM.md sections 44-45).  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  return make_snapshot_from (snapshot, XBUFFER_SNAPSHOT (snapshot)->rope);
+}
+
+DEFUN ("buffer-snapshot-replace", Fbuffer_snapshot_replace,
+       Sbuffer_snapshot_replace, 4, 4, 0,
+       doc: /* Return a branch of SNAPSHOT with one range replaced.
+Delete characters [BEG,END) of SNAPSHOT's text (0-based character
+offsets, as in `buffer-snapshot-diff-hunks') and insert REPLACEMENT
+there.  The result is a new snapshot whose rope shares every
+unchanged subtree with SNAPSHOT by identity, so a subsequent
+`buffer-snapshot-diff-hunks' from SNAPSHOT to the result anchors on
+the untouched leaves and reports only the edited ranges (plus
+merged seam leaves).  SNAPSHOT itself is unchanged.  REPLACEMENT
+must be a string with the snapshot's multibyteness.  */)
+  (Lisp_Object snapshot, Lisp_Object beg, Lisp_Object end,
+   Lisp_Object replacement)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  CHECK_FIXNUM (beg);
+  CHECK_FIXNUM (end);
+  CHECK_STRING (replacement);
+  struct Lisp_Buffer_Snapshot *snap = XBUFFER_SNAPSHOT (snapshot);
+  ptrdiff_t b = XFIXNUM (beg);
+  ptrdiff_t e = XFIXNUM (end);
+  ptrdiff_t chars = rope_chars (snap->rope);
+  if (b < 0 || e < b || e > chars)
+    args_out_of_range (beg, end);
+  /* REPLACEMENT must fit the snapshot's multibyteness; pure-ASCII
+     text converts freely in either direction.  A character >= 128
+     has all its bytes >= 128 in multibyte encoding, so a byte scan
+     decides ASCII-ness for both representations.  */
+  if ((STRING_MULTIBYTE (replacement) != 0) != !NILP (snap->multibyte))
+    {
+      bool ascii = true;
+      for (ptrdiff_t i = 0; i < SBYTES (replacement); i++)
+	if ((unsigned char) SDATA (replacement)[i] >= 128)
+	  { ascii = false; break; }
+      if (!ascii)
+	wrong_type_argument (Qstring, replacement);
+      if (STRING_MULTIBYTE (replacement))
+	{
+	  Lisp_Object t = make_uninit_string (SBYTES (replacement));
+	  memcpy (SDATA (t), SDATA (replacement), SBYTES (replacement));
+	  replacement = t;
+	}
+      else
+	replacement = make_multibyte_string (SDATA (replacement),
+					     SBYTES (replacement),
+					     SBYTES (replacement));
+    }
+  Lisp_Object left, rest, mid, right;
+  rope_split (snap->rope, b, &left, &rest);
+  rope_split (rest, e - b, &mid, &right);
+  Lisp_Object piece = SCHARS (replacement) == 0 ? Qnil : replacement;
+  Lisp_Object root = rope_join (rope_join (left, piece), right);
+  return make_snapshot_from (snapshot, root);
+}
+
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
@@ -7627,6 +7715,8 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_substring);
   defsubr (&Sbuffer_snapshot_diff);
   defsubr (&Sbuffer_snapshot_diff_hunks);
+  defsubr (&Sbuffer_snapshot_fork);
+  defsubr (&Sbuffer_snapshot_replace);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);

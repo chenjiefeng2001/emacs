@@ -8702,6 +8702,37 @@ Finally, kill the buffer and its temporary file."
       ;; the snapshot text itself is immutable and unchanged
       (should (equal (buffer-snapshot-text snap) "hello")))))
 
+(ert-deftest buffer-snapshot-fork-and-replace ()
+  "A fork shares the base rope; replaces edit only the fork."
+  (with-temp-buffer
+    (dotimes (i 6000)
+      (insert (format "function_%03d\n" i)))
+    (let* ((base (buffer-snapshot))
+           (fork (buffer-snapshot-fork base))
+           (text (buffer-snapshot-text base)))
+      (should (buffer-snapshot-p fork))
+      (should (eq (buffer-snapshot-buffer fork) (current-buffer)))
+      (should (equal (buffer-snapshot-modiff fork)
+                     (buffer-snapshot-modiff base)))
+      (should (equal (buffer-snapshot-text fork) text))
+      (let* ((p0 (string-match "function_000" text))
+             (p3000 (string-match "function_3000" text))
+             (f2 (buffer-snapshot-replace fork p3000 (+ p3000 13) "renamed_3000X"))
+             (f3 (buffer-snapshot-replace f2 p0 (+ p0 12) "renamed_000X"))
+             (hunks (buffer-snapshot-diff-hunks base f3 64)))
+        (should (buffer-snapshot-valid-p base))
+        (should (equal (buffer-snapshot-text base) text))
+        (should-not (string-match-p "renamed" (buffer-snapshot-text base)))
+        (should (string-match-p "renamed_000X" (buffer-snapshot-text f3)))
+        (should (string-match-p "renamed_3000X" (buffer-snapshot-text f3)))
+        ;; Untouched leaves are shared, so the diff stays local.
+        (should (>= (length hunks) 2))
+        (should (<= (length hunks) 4)))
+      (should-error (buffer-snapshot-replace fork 0 999999 "x"))
+      (should-error (buffer-snapshot-replace fork 5 2 "x"))
+      ;; Non-ASCII unibyte does not fit a multibyte snapshot.
+      (should-error (buffer-snapshot-replace fork 0 1 (unibyte-string 200))))))
+
 (ert-deftest buffer-snapshot-opaque-and-counters ()
   "The snapshot is a pseudovector; the rope is not reachable from Lisp."
   (with-temp-buffer
