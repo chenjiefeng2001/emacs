@@ -6620,3 +6620,66 @@ hardware either way; nothing above measures it.
 Files: none new.  Sweep via
 `bench/worker_vm/egwalk_cdeliver_run.sh` (`CRDT_BATCH`,
 `CRDT_OPS`); buffer suite not re-run (no code change).
+
+### 63. Reference Eg-walker replay in Elisp (2026-12-13)
+
+Section 62.1 option (1), now with the specification in
+hand: Gentle & Kleppmann, "Collaborative Text Editing
+with Eg-walker" (EuroSys 2025, arXiv:2409.14252,
+Appendix B pseudocode) and the authors' reference
+implementation (josephg/eg-walker-reference).  This is
+not the algorithm sections 48-52 reconstruct: paper ops
+are index-based against a parent version (not origin
+ids), the walk maintains two views of one record list
+(prepare = the next op's parent state, moved by
+retreat/advance; effect = everything applied so far),
+and concurrent inserts at one position are ordered by
+an embedded Fugue-style integrate scan (the reference
+code's conditional rightParent rule, tie-broken by
+(agent, seq) lexicographic order).
+
+`bench/worker_vm/egwalk_egref.el` ports that algorithm
+line-faithfully: records [id text origin-left
+right-parent cur end] with cur in {-1 not-yet-inserted,
+0 inserted, >=1 delete count} and end in {0,1};
+version diffs by per-agent counts; retreat in reverse
+storage order, advance in storage order.  Base records
+are copied per traverse (apply mutates them).  Two-chain
+generator emits paper ops (pos from the generator view,
+parents = own previous ops) alongside origin-form ops
+for the section 48 comparison.
+
+Validation is against the TypeScript reference itself,
+run under bun 1.3.14 in WSL:
+
+- S5 (section 50 scenario): all six causal extensions
+  give the single result AyxqpB in both implementations
+  — distinct from section 48's canonical AqpyxB, from
+  section 58's tree traversals, and block-non-interleaved
+  (R1's yx contiguous, R2's qp contiguous).
+- README example (concurrent inserts at position 0):
+  AB under both orders.
+- Random smoke (60-line base, 100 ops): storage,
+  branch-reversed and interleaved traversals converge
+  (35-47 ms each in Elisp); output byte-identical to the
+  reference checkout on the same ops (cmp clean).
+- Full scale (600-line base, 2000 ops): storage-order
+  traverse 15919.83 ms and interleaved 30223.86 ms in
+  the naive Elisp port (O(n) diff scan per op), still
+  convergent and byte-identical to the reference
+  (56 ms in TypeScript including pushes).
+
+Against section 48 canonical on the same workloads the
+visible item multiset is identical (smoke: 122 items
+both); only the order differs (first differing line at
+index 11 in smoke).  Deletes agree; the embedded
+ordering rules do not.  Adopting the paper semantics
+therefore repoints the canonical target of sections
+53-61 — their delivery checks compare against the
+section 48 result AqpyxB-family ordering, which the
+reference algorithm does not produce.
+
+Files: `bench/worker_vm/egwalk_egref.el`,
+`bench/worker_vm/egwalk_egref_run.sh`.  External
+reference runs (bun, josephg/eg-walker-reference clone)
+were validation tooling only, not committed.
