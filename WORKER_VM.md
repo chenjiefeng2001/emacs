@@ -5714,3 +5714,69 @@ semantic-graph items still wait on their Stage N+2/N+3 bases.
 
 Files: `bench/worker_vm/crdt_publish.el`,
 `bench/worker_vm/crdt_publish_run.sh`.
+
+### 47. Causal delivery: buffering and incremental publish (2026-12-12)
+
+§46 exchanged whole op-logs.  This section delivers the union log
+to a receiver in shuffled order, buffers ops until their causal
+dependencies land, and publishes merged prefixes into the fork root
+incrementally as batches arrive.  Merge order is §46's, unchanged.
+
+#### 47.1 Delivery rule
+
+An insert op depends on its left-origin item; a delete op depends
+on its target item.  The receiver keeps delivered-id and
+deleted-id sets, a pending list, and applies an op only when its
+dependency is delivered; each application rescans pending for newly
+ready ops.  Every 200 applied ops it re-merges the delivered set
+and publishes the diff against the previously published item
+sequence into the fork with `buffer-snapshot-replace` runs
+(§46's publish-diff, generalized to any published prefix; common
+items keep relative order under the sibling rule, so the alignment
+stays valid).  Three deterministic shuffles of the same 2000-op
+union log (600-line base, 1000 ops per replica as in §46.3).
+
+#### 47.2 Results
+
+| seed | buffered | max depth | deliver+publish ms | publish runs |
+| --- | --- | --- | --- | --- |
+| 111 | 433 | 243 | 1118.66 | 1149 |
+| 222222 | 446 | 242 | 1290.14 | 1196 |
+| 3333333 | 436 | 230 | 1079.27 | 1178 |
+
+All three converge: final published text and merged text both
+equal the §46 one-shot merge of the same op set (`bad=0`), and no
+op remains pending.  About 22% of shuffled ops arrive before
+their dependencies; the buffer peaks at 230-243 ops.
+
+#### 47.3 Cost shape
+
+Incremental delivery costs 1079-1290 ms end to end, against §46's
+~300 ms for one-shot merge plus publish of the same op set.  The
+gap is prototype structure, measured honestly rather than hidden:
+the drain rescans the whole pending list after every application
+(quadratic in buffered ops), and each batch publish re-runs the
+full order over the delivered set (~2000 items by the last batch)
+with 1149-1196 replace runs in total across batches.  Both are
+the naive forms.  The production forms are known and unchanged
+in outline: index waiters by missing dependency id so delivery is
+O(1) amortized per op, and maintain the merged order incrementally
+instead of re-deriving it per batch.  Neither is implemented here;
+the numbers above bound what the naive versions cost in Elisp,
+and the convergence property they were built to test holds
+regardless.
+
+#### 47.4 What follows
+
+Landed: causal buffering under arbitrary delivery order,
+incremental publish into section 45 fork roots, convergence to
+the §46 one-shot result across shuffles.  Still open from §46.4,
+in the order the sketch needs them: Eg-walker's left+right-origin
+event-graph traversal (ops here still carry only left origins;
+capturing right origins at insert time is a precondition), the
+waiter-indexed and incremental-order optimizations above, and
+the C/in-core version of the whole layer.  Scene, JIT and
+semantic-graph items remain blocked on their Stage N+2/N+3 bases.
+
+Files: `bench/worker_vm/crdt_deliver.el`,
+`bench/worker_vm/crdt_deliver_run.sh`.
