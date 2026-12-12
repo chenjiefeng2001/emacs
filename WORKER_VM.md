@@ -5844,3 +5844,80 @@ neither is claimed here.
 
 Files: `bench/worker_vm/egwalk_publish.el`,
 `bench/worker_vm/egwalk_run.sh`.
+
+### 49. Waiter-indexed delivery feeding the walk (2026-12-12)
+
+§48.3's remaining order: feed the walk from §47's buffered
+delivery, with §47.3's waiter indexing instead of rescans.  This
+section does that, and tests the stronger claim — applying walk
+insertions incrementally in delivery order — separately, because
+the two have different answers.
+
+#### 49.1 Delivery and batch feeding
+
+Ops carry both origins (§48), so an insert now depends on its
+left *and* right origin items (END is always satisfied); a delete
+depends on its target.  The receiver registers each waiting op in
+a hash keyed by missing dependency id; applying an insert wakes
+exactly the ops waiting on its id, with no pending-list rescans.
+Every 200 applied ops the delivered pool is merged by §48's
+canonical walk and published into the fork by item-diff runs.
+The diff is reorder-robust: items are consumed from a
+prev-remaining set, and a common item whose relative order changed
+between batch merges is force-deleted at its old position and
+re-inserted at its new one (the two-pointer alignment §47 used
+loops forever on such a reorder; this form always advances).
+
+#### 49.2 Results
+
+Same workload as §47.2 (600-line base, 2x1000 seeded ops, three
+shuffles), final text checked against the §48 one-shot walk:
+
+| seed | buffered | max depth | deliver+publish ms | publish runs |
+| --- | --- | --- | --- | --- |
+| 111 | 650 | 376 | 11777.15 | 1036 |
+| 222222 | 671 | 382 | 10169.83 | 1044 |
+| 3333333 | 659 | 369 | 8080.12 | 1010 |
+
+All seeds converge (`bad=0`, nothing pending).  Buffering is
+heavier than §47 (650-671 ops buffered at least once against
+433-446, peaks 369-382 against 230-243) because inserts now wait
+on two origins instead of §47's one.  End-to-end time rises to
+8.1-11.8 s against §47's 1.08-1.29 s: the waiter index removed
+the rescan, but each batch publish now re-runs the §48 walk over
+the delivered pool, and the walk's list scans (section 48.2) are
+~17x the sibling order's cost.  Batch feeding is correct and
+slow; the index was not the bottleneck it replaced.
+
+#### 49.3 The incremental-insert arm diverges
+
+Maintaining the walk document directly — inserting each op into
+the live list in delivery order as its dependencies land — does
+not converge to the canonical result: at smoke scale (100 ops,
+three seeds) the incrementally built text differs from the
+canonical walk every time (`inc-equal=nil`).  At full scale the
+arm was skipped: delivery-order scans over the whole document
+make it slower than everything else combined, which is itself
+the same lesson from the other side.  So §48's canonical
+processing order is load-bearing for this formulation of the
+walk rule; an incremental Eg-walker needs the event-graph
+incorporation discipline (pending concurrent ops are walked
+against the graph, not inserted on arrival), which is the
+reference algorithm's remaining piece and this bench's next item
+alongside the C/indexed-sequence version that §48.2's cost
+already argues for.
+
+#### 49.4 What follows
+
+Landed: waiter-indexed causal delivery (no rescans, bounded
+wakeups), batch feeding of the §48 walk, reorder-robust publish
+diff, convergence across shuffles at full scale.  Measured
+negative: delivery-order incremental insertion.  Still open:
+the event-graph incorporation rule that makes incremental
+application converge, incremental order maintenance proper, and
+the C version over an indexed sequence — after which the
+8-12 s batch-recompute cost and the 1.4 s walk from §48 are the
+numbers to beat.
+
+Files: `bench/worker_vm/egwalk_deliver.el`,
+`bench/worker_vm/egwalk_deliver_run.sh`.
