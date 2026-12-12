@@ -17,7 +17,10 @@
 ;; protocol would also carry the decoded data back, and the UI would
 ;; then rebuild the graph; `PC_ALLOC' makes the client allocate and drop
 ;; that much Lisp per reply, so section 41 can measure whether the
-;; collection comes back to the UI.
+;; collection comes back to the UI.  With PW_RETURN=raw the worker sends
+;; the document itself instead, and PC_CONSUME chooses between parsing
+;; it in full, scanning out only the retained fields, and dropping it
+;; (section 42).
 ;;
 ;; Frame:  u32 id, u32 length, payload.
 ;;   request   id >= 1, empty payload; decode one document
@@ -26,18 +29,22 @@
 ;;   quit      id #xffffffff, empty payload
 ;;
 ;; Env: PW_MODE=serve|client, PW_SOCK, PW_N (default 64),
-;;      PW_W (window, default 8), PW_PRELOAD=eglot.
+;;      PW_W (window, default 8), PW_PRELOAD=eglot,
+;;      PW_ITEMS/PW_DETAIL (document shape), PW_RETURN=raw|compact,
+;;      PC_ALLOC, PC_CONSUME=full|filtered|compact (section 42).
 ;;
 ;;   emacs -Q --batch -l bench/worker_vm/worker_proc.el
 
 ;;; Code:
 
 (defconst pw--sock (getenv "PW_SOCK"))
+(defconst pw--items (string-to-number (or (getenv "PW_ITEMS") "40")))
+(defconst pw--detail-len (string-to-number (or (getenv "PW_DETAIL") "60")))
 (defconst pw--doc
   (let ((items nil))
-    (dotimes (i 40)
+    (dotimes (i pw--items)
       (push (format "{\"k%d\":{\"name\":\"symbol-%d\",\"kind\":%d,\"detail\":\"%s\"}}"
-                    i i (+ i 5) (make-string 60 ?d))
+                    i i (+ i 5) (make-string pw--detail-len ?d))
             items))
     (concat "[" (mapconcat #'identity (nreverse items) ",") "]")))
 ;; 40 elements of 60-character detail: the digest is 100.
@@ -72,12 +79,41 @@ Return the bytes not yet forming a complete frame."
           (setq pos (+ pos 8 n)))))
     (substring acc pos)))
 
+(defvar pw--feed-busy 0
+  "Times a filter was entered while a dispatch for it was running.")
+
+(defun pw--feed (proc chunk handle)
+  "Dispatch CHUNK frames from PROC's input stream, queuing re-entries.
+On this build a filter can be re-entered while HANDLE runs: the client
+parses a 67 KB reply inside its filter, and more acks arrive meanwhile.
+Dispatching the re-entered chunk against the accumulator as it stood
+before the outer dispatch counts every frame in it twice, which is
+what the raw-reply arms showed (85 replies for 40 sent, with the byte
+count exact).  Queue the chunk instead and let the outer call drain
+the queue; `pw--feed-busy' counts the re-entries as evidence."
+  (when (process-get proc 'busy)
+    (setq pw--feed-busy (1+ pw--feed-busy)))
+  (process-put proc 'queue (append (process-get proc 'queue) (list chunk)))
+  (unless (process-get proc 'busy)
+    (process-put proc 'busy t)
+    (unwind-protect
+        (while (process-get proc 'queue)
+          (let ((c (car (process-get proc 'queue))))
+            (process-put proc 'queue (cdr (process-get proc 'queue)))
+            (process-put proc 'acc
+                         (pw--dispatch (concat (or (process-get proc 'acc) "")
+                                                 c)
+                                       proc handle))))
+      (process-put proc 'busy nil))))
+
 (defun pw--cpu-us ()
   (round (* 1e6 (float-time (get-internal-run-time)))))
 
 ;;;; Server
 
 (defvar pw--replies 0)
+(defvar pw--recv-bytes 0
+  "Total frame bytes received; diagnostics for dispatch accounting.")
 (defvar pw--cpu-us 0)
 (defvar pw--max-cpu-us 0)
 (defvar pw--digest 0)
@@ -107,7 +143,7 @@ Return the bytes not yet forming a complete frame."
                                 "digest=%d|events=%d|refs=%d|objs=%d|"
                                 "bytes=%d|coll_ms=%.3f|coll_max_ms=%.3f|"
                                 "refs-p50=%d|refs-min=%d|refs-max=%d|"
-                                "up_us=%d")
+                                "up_us=%d|recv=%d|feedbusy=%d")
                         pw--replies pw--cpu-us pw--max-cpu-us pw--digest
                         (length evs) (nth 0 sc) (nth 1 sc) (nth 2 sc)
                         (* 1000.0 (apply #'+ durs))
@@ -115,7 +151,8 @@ Return the bytes not yet forming a complete frame."
                         (if pw--ev-refs (pw--pct pw--ev-refs 0.5) 0)
                         (if pw--ev-refs (apply #'min pw--ev-refs) 0)
                         (if pw--ev-refs (apply #'max pw--ev-refs) 0)
-                        (- (pw--cpu-us) pw--t0)))))
+                        (- (pw--cpu-us) pw--t0)
+                        pw--recv-bytes pw--feed-busy))))
    (t
     (let* ((e0 (car (igc--gc-events)))
            (s0 (igc--scan-counts))
@@ -135,12 +172,35 @@ Return the bytes not yet forming a complete frame."
             pw--cpu-us (+ pw--cpu-us cpu)
             pw--max-cpu-us (max pw--max-cpu-us cpu)
             pw--digest dig)
-      (pw--send proc id (concat (pw--u32 cpu) (pw--u32 dig)))))))
+      ;; PW_RETURN=raw appends the document itself after the header, so
+      ;; section 42 can measure a client that parses it, filters it, or
+      ;; drops it.  PW_RETURN=compact sends only the (name, kind) pairs
+      ;; a DocumentSymbol handler keeps, one "NAME\tKIND\n" line each:
+      ;; the worker does the filtering, the UI never sees the 67 KB.
+      ;; The ack-only form is the default (sections 39, 41).
+      (pw--send proc id (concat (pw--u32 cpu) (pw--u32 dig)
+                                (cond ((equal (getenv "PW_RETURN") "raw")
+                                       pw--doc-bytes)
+                                      ((equal (getenv "PW_RETURN") "compact")
+                                       ;; Unibyte, like pw--doc-bytes: concat
+                                       ;; with the unibyte header must not
+                                       ;; expand header bytes >= 128 into
+                                       ;; multibyte characters.
+                                       (string-to-unibyte
+                                        (mapconcat
+                                         (lambda (i)
+                                           (let* ((obj (plist-get (aref res i)
+                                                                (intern (format ":k%d" i))))
+                                                  (name (plist-get obj :name))
+                                                  (kind (plist-get obj :kind)))
+                                             (format "%s\t%d\n" name kind)))
+                                         (number-sequence 0 (1- (length res)))
+                                         "")))
+                                      (t ""))))))))
 
 (defun pw--srv-filter (proc chunk)
-  (process-put proc 'acc (concat (or (process-get proc 'acc) "") chunk))
-  (process-put proc 'acc (pw--dispatch (process-get proc 'acc) proc
-                                       #'pw--srv-handle)))
+  (setq pw--recv-bytes (+ pw--recv-bytes (length chunk)))
+  (pw--feed proc chunk #'pw--srv-handle))
 
 (defun pw--serve ()
   (ignore-errors (delete-file pw--sock))
@@ -160,6 +220,19 @@ Section 39's client allocated nothing, so it could not collect.  With a
 non-zero value the client builds a graph of roughly this size for each
 ack and drops it, which is what `eglot--document-symbols' does with a
 reply.  The meter then says whether the collection comes back.")
+(defvar pc--consume (or (getenv "PC_CONSUME") "")
+  "How the client uses a raw reply body: \"\" drop, \"full\" parse it,
+\"filtered\" scan out only the fields a DocumentSymbol handler keeps.
+Section 42.  Requires PW_RETURN=raw on the worker.")
+(defvar pc--expected-digest (+ pw--items pw--detail-len)
+  "Digest a correct parse produces: item count plus first detail length.")
+(defvar pc--kept-count 0)
+(defvar pc--kept-sum 0)
+(defvar pc--retained nil
+  "The transformed reply the client keeps, as (NAME . KIND) pairs.
+Both the full and the filtered consumer reduce a reply to this form,
+which is what `eglot--imenu-DocumentSymbol' keeps of a DocumentSymbol
+besides its range and children, neither of which the fixture carries.")
 (defvar pc--frames nil)
 (defvar pc--sent 0)
 (defvar pc--acked 0)
@@ -179,6 +252,66 @@ reply's tree: many small objects in one generation, dropped at once.
 `make-list' does the allocation in C, like the parser would, rather than
 charging a Lisp loop for it."
   (make-list (/ nbytes 16) 'pad))
+
+(defun pc--consume-full (text)
+  "Parse TEXT as `jsonrpc--json-read' would, then keep only the handler's form.
+Returns (NAME . KIND) pairs and drops the rest of the graph, exactly
+the allocation a real handler performs after the parse."
+  (let* ((res (json-parse-string text :object-type 'plist
+                                 :null-object nil :false-object :json-false))
+         (acc nil)
+         (sum 0))
+    (dotimes (i (length res))
+      (let* ((obj (plist-get (aref res i) (intern (format ":k%d" i))))
+             (name (plist-get obj :name))
+             (kind (plist-get obj :kind)))
+        (push (cons name kind) acc)
+        (setq sum (+ sum kind (length name)))))
+    (setq pc--kept-count (length acc)
+          pc--kept-sum sum)
+    acc))
+
+(defun pc--consume-filtered (text)
+  "Scan TEXT for name/kind pairs without building the reply graph.
+The fixture's names carry no escapes, so the next quote closes a name;
+a general consumer would need the same care `json.c' takes, and that
+care is the point: skipping is cheaper than building, but it is a
+schema-aware reader, not a parser."
+  (let ((pos 0)
+        (acc nil)
+        (sum 0))
+    (while (string-match "\"name\":\"" text pos)
+      (let* ((beg (match-end 0))
+             (end (string-match "\"" text beg))
+             (name (substring text beg end)))
+        (unless (string-match "\"kind\":" text end)
+          (error "pc--consume-filtered: kind missing"))
+        (let* ((kbeg (match-end 0))
+               (kend (string-match "[^0-9-]" text kbeg))
+               (kind (string-to-number (substring text kbeg kend))))
+          (push (cons name kind) acc)
+          (setq sum (+ sum kind (length name))
+                pos kend))))
+    (setq pc--kept-count (length acc)
+          pc--kept-sum sum)
+    acc))
+
+(defun pc--consume-compact (text)
+  "Build the retained pairs from a compact NAME\\tKIND payload.
+The worker extracted these fields from its decoded reply; the client
+allocates the line strings and the pairs, which is the retained form
+and nothing else.  Names in the fixture carry no tab or newline."
+  (let ((acc nil)
+        (sum 0))
+    (dolist (line (split-string text "\n" t))
+      (let* ((tab (string-match "\t" line))
+             (name (substring line 0 tab))
+             (kind (string-to-number (substring line (1+ tab)))))
+        (push (cons name kind) acc)
+        (setq sum (+ sum kind (length name)))))
+    (setq pc--kept-count (length acc)
+          pc--kept-sum sum)
+    acc))
 
 (defun pc--evsample-poll ()
   (let* ((s (igc--scan-totals))
@@ -202,19 +335,26 @@ charging a Lisp loop for it."
    (t
     (push (/ (pw--get-u32 payload 0) 1000.0) pc--worker-ms)
     (push (float-time) pc--ack-times)
-    (unless (= (pw--get-u32 payload 4) 100)
+    (unless (= (pw--get-u32 payload 4) pc--expected-digest)
       (setq pc--bad (1+ pc--bad)))
     (when (> pc--alloc 0)
-      (pc--churn pc--alloc)
+      (pc--churn pc--alloc))
+    (unless (equal pc--consume "")
+      (setq pc--retained
+            (pcase pc--consume
+              ("full" (pc--consume-full (substring payload 8)))
+              ("compact" (pc--consume-compact (substring payload 8)))
+              (_ (pc--consume-filtered (substring payload 8)))))
+      (unless (= pc--kept-count pw--items)
+        (setq pc--bad (1+ pc--bad))))
+    (when (or (> pc--alloc 0) (not (equal pc--consume "")))
       (pc--evsample-poll))
     (setq pc--acked (1+ pc--acked))
     (when (< pc--sent pc--n)
       (pc--pump proc)))))
 
 (defun pc--filter (proc chunk)
-  (process-put proc 'acc (concat (or (process-get proc 'acc) "") chunk))
-  (process-put proc 'acc (pw--dispatch (process-get proc 'acc) proc
-                                       #'pc--handle)))
+  (pw--feed proc chunk #'pc--handle))
 
 (defun pc--pct (sorted q)
   (nth (min (1- (length sorted))
@@ -248,10 +388,12 @@ charging a Lisp loop for it."
     (dolist (g gaps)
       (when (> g 16.0)
         (setq slow (1+ slow))))
-    (princ (format (concat "PW|burst|n=%d|w=%d|alloc=%d|wall=%.1f|first=%.1f|"
+    (princ (format (concat "PW|burst|n=%d|w=%d|alloc=%d|consume=%s|"
+                           "kept=%d|keptsum=%d|feedbusy=%d|wall=%.1f|first=%.1f|"
                            "gap-min=%.2f|gap-p50=%.2f|gap-p95=%.2f|"
                            "gap-max=%.2f|slow=%d|bad=%d\n")
-                   pc--n pc--w pc--alloc wall
+                   pc--n pc--w pc--alloc pc--consume
+                   pc--kept-count pc--kept-sum pw--feed-busy wall
                    (if pc--ack-times
                        (* 1000.0 (- (car pc--ack-times) pc--t0))
                      0.0)
@@ -268,7 +410,7 @@ charging a Lisp loop for it."
                    (apply #'+ durs)
                    (if durs (pc--pct dsort 0.5) 0.0)
                    (if durs (apply #'max durs) 0.0)))
-    (when (> pc--alloc 0)
+    (when (or (> pc--alloc 0) (not (equal pc--consume "")))
       (princ (format (concat "PW|client-colls|samples=%d|refs-p50=%d|"
                              "refs-min=%d|refs-max=%d|bytes-p50=%.1f\n")
                      (length refs)

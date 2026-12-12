@@ -5255,3 +5255,123 @@ boundary, and it is not implemented.
 
 Files: `bench/worker_vm/materialize_run.sh`, `PC_ALLOC` and
 `pc--churn` in `bench/worker_vm/worker_proc.el`, and the §39 harness.
+
+### 42. A compact reply, not a filtered parse (2026-12-12)
+
+§41.4 left the graph as the lever: consume a compact or a filtered
+form and build only what the handler keeps.  This section implements
+both bench forms and measures them.  Filtering after receipt barely
+helps; sending only the retained fields helps by fourfold.  The
+difference is where the bytes are when the filtering happens.
+
+#### 42.1 What the handler keeps, and the four arms
+
+`eglot--imenu-DocumentSymbol` (`eglot.el:4323`) destructures only
+`name`, `children`, `range` and `kind` from each DocumentSymbol; the
+fixture's `detail` field and the protocol's `selectionRange` are
+dropped.  The retained form here is therefore `(name . kind)` pairs:
+240 per document, `kept=240` and `keptsum=32170` in every consuming
+arm, `bad=0`.  The fixture carries no `range` or `children`, so the
+retained allocation is understated in all arms equally; a production
+compact form would add four integers per item, about 7 KB for 240.
+
+The worker decodes a 67 KB document (240 items) per request.  With
+`PW_RETURN=raw` it sends the body back; the client drops it, parses it
+in full (`json-parse-string`, then reduces to the pairs), or scans
+the text for name/kind with `string-match` and never builds the
+graph.  With `PW_RETURN=compact` the worker sends only
+"NAME\tKIND\n" lines, about 3.6 KB, and the client builds the pairs
+from those.  1024 replies, two rounds, worker on core 4, client on
+core 5.
+
+#### 42.2 Results
+
+| arm | r | ev | span p50 | gap p50 | p95 | max | >16 | wall |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| drop | 1 | 13 | 1.73 | 0.47 | 2.26 | 19.7 | 3 | 986 |
+| drop | 2 | 12 | 1.24 | 0.34 | 0.87 | 11.9 | 0 | 655 |
+| full | 1 | 30 | 1.67 | 0.75 | 11.24 | 20.1 | 2 | 2729 |
+| full | 2 | 30 | 2.30 | 1.06 | 11.66 | 18.4 | 5 | 3043 |
+| filtered | 1 | 25 | 1.61 | 1.15 | 11.65 | 23.8 | 2 | 3356 |
+| filtered | 2 | 25 | 1.54 | 1.07 | 11.66 | 15.8 | 0 | 3304 |
+| compact | 1 | 7 | 2.87 | 0.69 | 1.33 | 16.2 | 1 | 924 |
+| compact | 2 | 7 | 2.76 | 0.60 | 1.02 | 10.8 | 0 | 802 |
+
+(ms; `ev` is client collections over 1024 replies.)  Per-collection
+reference medians, from the per-reply samples: full 85k/91k, filtered
+76k/76k, compact 116k/77k on only 8/7 samples.  Every arm's worker
+completed 1024 replies with 17 collections of 906-935k references
+(14 for compact, which sends 3.6 KB instead of 67 KB per ack), and
+`recv=8200` bytes exactly in all arms, so the client's rows are its
+own.
+
+The spans in these rows are the cheap mode (§39.5): the client loads
+only this harness, so 75-116k references and 1.2-2.9 ms, against
+§40.2's 1.2M and 10-13 ms in an eglot-loaded process.  One sample per
+consuming arm is ~903k references: the first, startup-heavy
+collection.  What transfers from §41 is the count, not the span.
+
+#### 42.3 Receipt is the floor, and filtering must precede it
+
+The drop arm collects 12-13 times while doing nothing with the reply.
+Receiving 67 KB through this harness allocates the chunk strings, the
+accumulated string `pw--dispatch` concatenates across the window, the
+leftover substring and the payload substring: on the order of 200 KB
+per reply.  That is a harness artifact in size — `jsonrpc` inserts
+into a buffer instead — but the ordering is real: full's 30
+collections decompose into ~13 of receipt and ~17 of parse and
+extraction, and an Elisp scan after receipt removes only 5 of the 17
+on top of the receipt floor (25 total), while costing more wall time
+than the C parser (3.3 s against 2.7-3.0 s).  Whatever the scan
+allocates itself — match data, name substrings, the discarded text
+kept live during the scan — it puts back most of what skipping the
+graph saved.  Filtering in Elisp after the bytes arrive does not
+keep the collection off the UI.
+
+The compact arm collects 7 times and runs in 0.8-0.9 s, with p95 ack
+gaps of 1.0-1.3 ms: the worker's own pauses, as in §39.3.  The
+remaining 7 are this harness's receipt copies of 3.6 KB frames plus
+line splitting, an upper bound for a buffer-based consumer.  The
+worker-side extraction is a schema-aware reader on the side that is
+allowed to block; §33's C split helpers are the same idea without a
+process: skip in C before materialisation.  An Elisp scan is neither.
+
+Nothing here is in the production path: `eglot.el` and `jsonrpc.el`
+are unchanged, and a real compact protocol would need the worker to
+know each method's retained schema, range and children included.
+What the measurement settles is §41.4's disjunction: of "compact or
+filtered", only compact — filtering before the UI receives the
+bytes — moves the count, and it moves it fourfold (30 to 7) in this
+harness.
+
+#### 42.4 A harness bug the raw arms exposed
+
+The first raw runs were wrong in a way §39's ack mode never triggered:
+the worker reported 85 replies for 40 sent while its received-byte
+count was exact (328 = 40 frames + stat).  Emacs re-enters the
+process filter while a handler is running — the client parses during
+its filter, and more input arrives meanwhile — and the inner
+dispatch ran against the accumulator as it stood before the outer
+dispatch, counting every frame in it twice.  `pw--feed` now queues
+chunks and drains them from the outer call, counting re-entries in
+`feedbusy`: 823-951 on the worker in the final full/filtered arms, 0
+for compact, 0 on every client.  The default ack mode re-verifies
+exact (64 replies, `recv=520`, `feedbusy=0`, as at §39 where counts
+were exact at 8192 because its handlers return fast).  The compact
+payload also had to be unibyte before concatenation with the frame
+header, or header bytes >= 128 expanded in a multibyte string and
+truncated the frame.
+
+Reproducibility, now in the repo: `gc_cost_run.sh` reruns §36.3's
+phases at generation chains 16000 and 4000 (live0 1.5-2.3 ms,
+glob-base 74k references, glob-sym20k 921k at 9.6-10.8 ms), and
+`shape_refs_run.sh` reruns §40.5 (condemned 15.9 to 4.1 MB per event
+while the scan stays at 16.6-17.6 MB).  The json.c element yield of
+§39.6 stays unbuilt on §40.6's evidence: it would move the same
+collection, and §41-42 locate the UI's collection in its receipt and
+materialisation, neither of which a parser yield reaches.
+
+Files: `bench/worker_vm/consumer_filter_run.sh`,
+`bench/worker_vm/gc_cost_run.sh`, `bench/worker_vm/shape_refs_run.sh`,
+`PW_RETURN`/`PC_CONSUME`/`pw--feed` in
+`bench/worker_vm/worker_proc.el`.
