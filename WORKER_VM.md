@@ -8259,3 +8259,44 @@ the runtime seals.
 Files: `src/buffer.c` (`buffer-publish-edits` expected
 requirement), `bench/worker_vm/egwalk_pubedit.el`
 (expected arguments + mandatory-rule checks).
+
+### 98. Parse-window allocation cleanup (2026-12-14)
+
+Closes the residual window documented in section 87:
+allocations internal to `crdt_egw_parse_ops' (ops,
+agents, par_counts, agent_off, agent_ops) were freed
+only by callers on paths that assign the outputs --
+an error during parsing (malformed op vectors) leaked
+them.  Parse now registers its own unwind cleanup
+handler over a small table updated at each allocation
+point (the agents array is refreshed after every
+register call, since registration may reallocate it),
+and discards the handler on successful return, passing
+ownership to the callers' section 87 layer.  The
+transient fill array needs no registration (no fallible
+call between its allocation and free).  In replay, the
+traverse-context cleanup is also armed before
+`crdt_egw_init_ctx' runs, covering init-phase errors.
+
+`egwalk_parseleak.el` drives malformed ops (non-fixnum
+parent count at k=4000 of 8000) through replay and
+pdeliver 100 times each: replay errors deterministically
+every iteration (100/100), pdeliver completes (the bad
+op simply never becomes ready), a valid call afterwards
+is exact, and no crash or corruption occurs.  RSS grows
+throughout -- including a 100-iteration valid-call
+control loop (+33 MB) whose success path frees its C
+arrays by construction -- so under MPS the deltas are
+arena retention of per-call Lisp allocations (parse
+hash tables), not discrimination-grade leak evidence,
+the same caveat as section 87.  The evidence for the
+fix is structural: every parse allocation now has a
+registered free on the unwind path, discarded exactly
+when ownership transfers.  Buffer suite green on a
+fresh direct run (444 tests, 0 unexpected, 1 skipped);
+the section 80 stream bench passes unchanged (bad=0).
+
+Files: `src/buffer.c` (parse cleanup table + handler,
+replay ctx arming order),
+`bench/worker_vm/egwalk_parseleak.el`,
+`bench/worker_vm/egwalk_parseleak_run.sh`.

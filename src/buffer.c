@@ -4688,6 +4688,24 @@ crdt_egw_register_agent (Lisp_Object agent_map, Lisp_Object agent,
   return idx;
 }
 
+/* Section 98: parse-internal unwind cleanup.  The agents
+   array is updated after every register call (it may have
+   been reallocated); on successful return the handlers are
+   discarded and ownership passes to the caller's §87 layer. */
+struct crdt_parse_cleanup
+{
+  void *ptrs[5];	/* ops, agents, par_counts, agent_off, agent_ops */
+};
+
+static void
+crdt_parse_cleanup_fn (void *p)
+{
+  struct crdt_parse_cleanup *c = p;
+  for (int i = 0; i < 5; i++)
+    if (c->ptrs[i])
+      xfree (c->ptrs[i]);
+}
+
 static void
 crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
 		    ptrdiff_t *nops_out, Lisp_Object *opmap_out,
@@ -4696,10 +4714,15 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
 		    ptrdiff_t **agent_ops_out, ptrdiff_t **agent_off_out,
 		    Lisp_Object *id_anchor_out)
 {
+  struct crdt_parse_cleanup pcleanup;
+  memset (&pcleanup, 0, sizeof pcleanup);
+  specpdl_ref pcount = SPECPDL_INDEX ();
+  record_unwind_protect_ptr (crdt_parse_cleanup_fn, &pcleanup);
   ptrdiff_t nops = 0;
   for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail))
     nops++;
   struct egw_op *ops = xnmalloc (nops + 1, sizeof *ops);
+  pcleanup.ptrs[0] = ops;
   Lisp_Object opmap = CALLN (Fmake_hash_table, QCtest, Qeq);
   Lisp_Object agent_map = CALLN (Fmake_hash_table, QCtest, Qequal);
   Lisp_Object *agents = NULL;
@@ -4717,6 +4740,7 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
       op->agent_idx = crdt_egw_register_agent (agent_map, op->agent,
 					       &agents, &nagents,
 					       &agents_cap);
+      pcleanup.ptrs[1] = agents;
       op->seq = XFIXNUM (AREF (ov, 1));
       op->id = Fcons (op->agent, make_fixnum (op->seq));
       id_anchor = Fcons (op->id, id_anchor);
@@ -4726,8 +4750,11 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
 	{
 	  Lisp_Object pair = XCAR (cell);
 	  if (CONSP (pair))
-	    crdt_egw_register_agent (agent_map, XCAR (pair), &agents,
-				     &nagents, &agents_cap);
+	    {
+	      crdt_egw_register_agent (agent_map, XCAR (pair), &agents,
+				       &nagents, &agents_cap);
+	      pcleanup.ptrs[1] = agents;
+	    }
 	}
       op->is_del = crdt_sym_eq (AREF (ov, 3), "del");
       op->pos = XFIXNUM (AREF (ov, 4));
@@ -4737,6 +4764,7 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
   ptrdiff_t stride = nagents > 0 ? nagents : 1;
   ptrdiff_t *par_counts = xnmalloc ((nops + 1) * stride,
 				    sizeof *par_counts);
+  pcleanup.ptrs[2] = par_counts;
   memset (par_counts, 0, (nops + 1) * stride * sizeof *par_counts);
   for (ptrdiff_t i = 0; i < nops; i++)
     for (Lisp_Object cell = ops[i].parents; CONSP (cell);
@@ -4753,12 +4781,14 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
      as storage is topological).  Section 70 range diffs look
      up seq intervals in these slices.  */
   ptrdiff_t *agent_off = xnmalloc (nagents + 1, sizeof *agent_off);
+  pcleanup.ptrs[3] = agent_off;
   memset (agent_off, 0, (nagents + 1) * sizeof *agent_off);
   for (ptrdiff_t i = 0; i < nops; i++)
     agent_off[ops[i].agent_idx + 1]++;
   for (ptrdiff_t a = 0; a < nagents; a++)
     agent_off[a + 1] += agent_off[a];
   ptrdiff_t *agent_ops = xnmalloc (nops + 1, sizeof *agent_ops);
+  pcleanup.ptrs[4] = agent_ops;
   {
     ptrdiff_t *fill = xnmalloc (nagents + 1, sizeof *fill);
     memcpy (fill, agent_off, (nagents + 1) * sizeof *fill);
@@ -4776,6 +4806,7 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
   *agent_ops_out = agent_ops;
   *agent_off_out = agent_off;
   *id_anchor_out = id_anchor;
+  unbind_discard_to (pcount);
 }
 
 static void
@@ -4995,8 +5026,8 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   cleanup.ptrs[3] = agent_ops;
   cleanup.ptrs[4] = agent_off;
   struct egw_ctx ctx;
-  crdt_egw_init_ctx (&ctx, base);
   cleanup.ctx = &ctx;
+  crdt_egw_init_ctx (&ctx, base);
   ctx.ops = ops;
   ctx.agent_ops = agent_ops;
   ctx.agent_off = agent_off;
