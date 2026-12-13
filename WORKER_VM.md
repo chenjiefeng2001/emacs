@@ -8478,3 +8478,36 @@ field by design (section 89), not message passing.
 
 Files: `bench/worker_vm/egwalk_vmflow.el`,
 `bench/worker_vm/egwalk_vmflow_run.sh`.
+
+### 106. Capability alist inheritance copy (2026-12-14)
+
+Section 105 noted the leak: an isolated VM inherits the
+creator's capabilities alist object, so a worker
+mutating an entry in place (setcdr to grant itself)
+silently re-grants the creator VM too.  Measured
+pre-fix (`egwalk_capcopy.el`): main restricted to
+((publish)) denies its own publish; the isolated worker
+setcdrs its inherited entry to t and publishes; back in
+main, the entry reads t and publishing now succeeds --
+the grant leaked exactly as predicted (bad=2 on the two
+leak checks, worker publish itself correct).
+
+Fix in `vm_create_isolated' (thread.c), following the
+existing symbol_overrides copy: the new VM's capability
+slot starts nil and receives a fresh spine with fresh
+entry conses (keys and values shared -- they are
+symbols/t/nil here).  Post-fix the same bench passes
+(bad=0): worker mutates its own copy and publishes,
+main's entry stays nil and its publish stays denied.
+Buffer suite green fresh (444 tests, 0 unexpected,
+1 skipped) and thread suite green (58 tests).
+
+Limits: entry *values* remain shared objects (correct
+for the t/nil grant values used today); a capability
+carrying a mutable payload would need a deeper copy
+convention.  Slot replacement (setq) was already safe
+per-VM (section 94); this closes entry mutation.
+
+Files: `src/thread.c` (vm_create_isolated copy),
+`bench/worker_vm/egwalk_capcopy.el`,
+`bench/worker_vm/egwalk_capcopy_run.sh`.

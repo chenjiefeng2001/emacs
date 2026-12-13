@@ -266,6 +266,18 @@ vm_create_isolated (void)
 	= Fcons (Fcons (XCAR (entry), XCDR (entry)),
 		 vm->symbol_overrides);
     }
+  /* Section 106: copy the creator's capability alist spine
+     and entries (keys/values shared), so a worker mutating
+     an entry cannot leak a grant into the creator's VM.  */
+  vm->globals.f_Vcrdt_vm_capabilities = Qnil;
+  for (Lisp_Object tail = Vcrdt_vm_capabilities;
+       CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object entry = XCAR (tail);
+      vm->globals.f_Vcrdt_vm_capabilities
+	= Fcons (Fcons (XCAR (entry), XCDR (entry)),
+		 vm->globals.f_Vcrdt_vm_capabilities);
+    }
   return vm;
 }
 #endif /* HAVE_MPS */
