@@ -7687,3 +7687,42 @@ change; buffer suite green at section 77 (444 tests).
 
 Files: `bench/worker_vm/egwalk_workspace.el`,
 `bench/worker_vm/egwalk_workspace_run.sh`.
+
+### 83. Frozen-frame scene layout decoupling (2026-12-14)
+
+Scope: no GPU or display backend exists in this
+environment (build is --without-x in WSL2), so a render
+thread is NOT prototyped here.  What is prototyped and
+measured is the decoupling contract a render thread
+would consume: capture an immutable frame tuple, build
+a Display Scene (per-row text, face spans, cursor and
+window-start geometry) purely from the tuple, and diff
+scenes row-wise.
+
+`egwalk_scene.el` (4 windows x 600 lines, faces via text
+properties): bare snapshot-fork capture costs ~1.5 us
+(1.5-5.7 us across runs, Elisp call overhead included;
+the sub-microsecond root grab is C-internal territory
+and is not claimed).  Full tuple capture (fork +
+text-with-properties copy + offsets) costs 1.14 ms per
+frame, dominated by the properties-carrying copy -- a
+production tuple would carry roots, not copies, and is
+not implemented.  Scene builds from frozen tuples are
+identical sequentially (15.5 ms) and threaded
+(17.5 ms): under the global lock, per-window parallel
+layout is measured slower, a negative result -- it
+needs the C-level decoupling first, not Elisp threads.
+
+Isolation holds: mutating a live buffer after capture
+cannot leak into its scene (equality asserted), while a
+fresh capture differs.  A one-line live insertion
+yields changed-rows=1 by prefix/suffix trim, the
+row-diff shape a remote scene protocol would ship.
+Remaining for a real render thread: C frame-entry root
+tuples, scene emission from xdisp.c in place of direct
+draw calls, and a display-capable host for any GPU/TTY
+backend work.  No C change; buffer suite green at
+section 77 (444 tests).
+
+Files: `bench/worker_vm/egwalk_scene.el`,
+`bench/worker_vm/egwalk_scene_run.sh`.
