@@ -4913,6 +4913,25 @@ crdt_egw_free_ctx (struct egw_ctx *ctx)
   xfree (ctx->blocks);
 }
 
+/* Section 87: unwind cleanup for replay allocations, so
+   quit/error exits free what the success path frees. */
+struct crdt_replay_cleanup
+{
+  void *ptrs[7];
+  struct egw_ctx *ctx;
+};
+
+static void
+crdt_replay_cleanup_fn (void *p)
+{
+  struct crdt_replay_cleanup *c = p;
+  for (int i = 0; i < 7; i++)
+    if (c->ptrs[i])
+      xfree (c->ptrs[i]);
+  if (c->ctx)
+    crdt_egw_free_ctx (c->ctx);
+}
+
 /* Section 66: version diffs by integer count arrays.  Agents
    (from ops and parent alists) get small indices at parse time;
    per-op parent counts and the current-version counts are
@@ -4932,6 +4951,10 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   specpdl_ref crdt_park_count = SPECPDL_INDEX ();
   igc_park_arena ();
 #endif
+  struct crdt_replay_cleanup cleanup;
+  memset (&cleanup, 0, sizeof cleanup);
+  specpdl_ref crdt_count = SPECPDL_INDEX ();
+  record_unwind_protect_ptr (crdt_replay_cleanup_fn, &cleanup);
   struct egw_op *ops;
   ptrdiff_t nops, nagents, stride;
   Lisp_Object *agents, opmap, id_anchor;
@@ -4940,14 +4963,21 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   crdt_egw_parse_ops (storage, &ops, &nops, &opmap, &agents, &nagents,
 		      &par_counts, &stride, &agent_ops, &agent_off,
 		      &id_anchor);
+  cleanup.ptrs[0] = ops;
+  cleanup.ptrs[1] = agents;
+  cleanup.ptrs[2] = par_counts;
+  cleanup.ptrs[3] = agent_ops;
+  cleanup.ptrs[4] = agent_off;
   struct egw_ctx ctx;
   crdt_egw_init_ctx (&ctx, base);
+  cleanup.ctx = &ctx;
   ctx.ops = ops;
   ctx.agent_ops = agent_ops;
   ctx.agent_off = agent_off;
   ctx.agents = agents;
   ctx.nagents = nagents;
   ptrdiff_t *order_idx = xnmalloc (nops + 1, sizeof *order_idx);
+  cleanup.ptrs[5] = order_idx;
   ptrdiff_t norder = 0;
   for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
     {
@@ -4957,6 +4987,7 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
       order_idx[norder++] = XFIXNUM (v);
     }
   ptrdiff_t *cur_counts = xnmalloc (stride, sizeof *cur_counts);
+  cleanup.ptrs[6] = cur_counts;
   memset (cur_counts, 0, stride * sizeof *cur_counts);
   crdt_egw_traverse (&ctx, ops, nops, par_counts, stride, cur_counts,
 		     agent_ops, agent_off, nagents, order_idx, norder);
@@ -4987,6 +5018,7 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   xfree (agent_off);
   xfree (order_idx);
   crdt_egw_free_ctx (&ctx);
+  unbind_discard_to (crdt_count);
 #ifdef HAVE_MPS
   unbind_to (crdt_park_count, Qnil);
 #endif
@@ -5148,6 +5180,24 @@ crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
 }
 
 
+/* Section 87: unwind cleanup for pdeliver allocations. */
+static void
+crdt_pd_cleanup (void *p)
+{
+  struct crdt_pdeliver_ctx *ctx = p;
+  if (ctx->ops) xfree (ctx->ops);
+  if (ctx->par_counts) xfree (ctx->par_counts);
+  if (ctx->agent_ops) xfree (ctx->agent_ops);
+  if (ctx->agent_off) xfree (ctx->agent_off);
+  if (ctx->agents) xfree (ctx->agents);
+  if (ctx->delivered_counts) xfree (ctx->delivered_counts);
+  if (ctx->applied) xfree (ctx->applied);
+  if (ctx->queued) xfree (ctx->queued);
+  if (ctx->replay_cur) xfree (ctx->replay_cur);
+  if (ctx->in_replay) xfree (ctx->in_replay);
+  crdt_egw_free_ctx (&ctx->rctx);
+}
+
 DEFUN ("crdt--pdeliver", Fcrdt__pdeliver, Scrdt__pdeliver, 5, 5, 0,
        doc: /* Deliver paper OPS in arrival ORDER with batch publish.
 BASE-SNAP is the base snapshot BASE-PAIRS were taken from;
@@ -5165,6 +5215,8 @@ Internal bench use (WORKER_VM.md section 67).  */)
 #endif
   struct crdt_pdeliver_ctx ctx;
   memset (&ctx, 0, sizeof ctx);
+  specpdl_ref crdt_count = SPECPDL_INDEX ();
+  record_unwind_protect_ptr (crdt_pd_cleanup, &ctx);
   ctx.base_pairs = base_pairs;
   ctx.batch = XFIXNUM (batch);
   Lisp_Object opmap, id_anchor;
@@ -5224,6 +5276,7 @@ Internal bench use (WORKER_VM.md section 67).  */)
   crdt_egw_free_ctx (&ctx.rctx);
   xfree (ctx.replay_cur);
   xfree (ctx.in_replay);
+  unbind_discard_to (crdt_count);
 #ifdef HAVE_MPS
   unbind_to (crdt_park_count, Qnil);
 #endif

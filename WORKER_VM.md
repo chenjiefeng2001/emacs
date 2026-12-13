@@ -7848,3 +7848,44 @@ Buffer suite green on a fresh run with this change
 (444 tests, 1 skipped).
 
 Files: `src/buffer.c` (crdt_pd_arrive/apply + ctx).
+
+### 87. Error-path allocation cleanup in CRDT entry points (2026-12-14)
+
+`crdt--pdeliver' and `crdt--egwalk-replay'/`-items' freed
+their parse/traverse arrays only on the success path;
+`error'/quit exits (section 75 cancel injection,
+malformed-op errors) longjmp past every `xfree', a
+leak by construction.  Measurement honesty: the RSS
+probe (`egwalk_leak.el`, 100 quit iterations per path
+over 8000 ops) is flat before the fix too (8-20 KB)
+because this MPS build reclaims unreachable malloc
+blocks at GC; on non-MPS builds the same paths leak
+permanently.  Separately, `in_replay' was never freed
+even on the success path (pre-existing).
+
+Fix: unwind-protect cleanup in the tree idiom
+(`record_unwind_protect_ptr' + `unbind_discard_to' after
+the manual frees).  The replay cleanup frees the parse
+arrays plus the traverse context; the pdeliver cleanup
+frees the ctx arrays plus its replay context.  Handlers
+are registered before parsing (ctx zero-initialized, so
+early exits free only what exists) and run before the
+MPS arena is unparked.  Residual uncovered windows:
+allocations internal to parse before outputs are
+assigned, and the transient text-arg array in replay.
+Other CRDT entry points (publish-batch section 60,
+repair section 59) share the pattern and were not
+audited here.
+
+Verification: leak probe flat after the fix; section 75
+cancel bench still catches quit on both paths with
+correct follow-up results; section 80 stream bench
+unchanged (duplicates pending=0 from section 86);
+buffer suite green on a fresh direct run (444 tests,
+0 unexpected, 1 skipped).  A duplicate `xfree' of
+`in_replay' introduced during this fix was caught by
+the probe aborting on the first call and removed.
+
+Files: `src/buffer.c` (cleanup handlers in pdeliver and
+replay impl), `bench/worker_vm/egwalk_leak.el`,
+`bench/worker_vm/egwalk_leak_run.sh`.
