@@ -51,11 +51,19 @@
                (insert-file-contents patch-file)
                (goto-char (point-min))
                (read (current-buffer)))))
+  (when (equal mode \"restricted\")
+    (setq crdt-vm-capabilities '((publish . t))))
   (when (equal mode \"spin\")
     (let ((n 0)) (while t (setq n (1+ n)))))
   (pcase-let ((`(,text ,hunks) data))
     (let ((verdict (iso--validate text hunks 100)))
       (with-temp-file out-file
+        (when (equal mode \"restricted\")
+          (insert (format \"CAPPROBE %s\\n\"
+                          (condition-case nil
+                              (progn (crdt--pdeliver nil nil nil nil 200)
+                                     'allowed)
+                            (error 'denied)))))
         (if (eq verdict t)
             (insert (format \"OK %s\\n\"
                             (secure-hash 'sha256 (iso--apply text hunks))))
@@ -124,6 +132,15 @@
     (egr--check "iso-after-kill-status" 0 status)
     (egr--check "iso-after-kill-verdict"
                 (format "OK %s\n" expected-hash)
+                (with-temp-buffer (insert-file-contents out-file)
+                                  (buffer-string))))
+  ;; Restricted child: self-limits to publish-only at startup;
+  ;; its pdeliver probe is denied in-child, validation still OK.
+  (iso--write-file patch-file (format "%S" (list text good)))
+  (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "restricted" 10)))
+    (egr--check "iso-restricted-status" 0 status)
+    (egr--check "iso-restricted-verdict"
+                (format "CAPPROBE denied\nOK %s\n" expected-hash)
                 (with-temp-buffer (insert-file-contents out-file)
                                   (buffer-string))))
   (delete-directory dir t)

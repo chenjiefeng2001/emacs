@@ -8724,3 +8724,31 @@ batch validation of untrusted patch producers.
 
 Files: `bench/worker_vm/egwalk_isolate.el`,
 `bench/worker_vm/egwalk_isolate_run.sh`.
+
+### 114. Capability self-restriction inside the isolated worker (2026-12-14)
+
+Section 113 named the containment half as remaining
+work; this section adds its first layer inside the
+child.  A new worker mode, "restricted", sets the
+child VM's own `crdt-vm-capabilities' to ((publish . t))
+at startup, before touching the patch.  It then probes
+`crdt--pdeliver' (denied in-child, reported as the
+first verdict line CAPPROBE denied) and still validates
+and applies the patch normally (OK + result hash as
+the second line).  The parent asserts the exact
+two-line verdict; all checks pass (bad=0).
+
+Limits, plainly: self-restriction is cooperative --
+the child could setq its own caps back to nil, since
+the mask lives in the same VM.  What contains the child
+today is the combination: it executes only the
+bench-supplied validator over data-only input (no
+producer code runs inside it at all), the process
+boundary (§113) bounds runaway/CPU, and the capability
+gate bounds its CRDT entry points if it ever ran
+untrusted code.  Enforcing the mask from outside the
+child's privilege (loader-applied, not self-applied)
+remains future work.
+
+Files: `bench/worker_vm/egwalk_isolate.el` (restricted
+worker mode + scenario).
