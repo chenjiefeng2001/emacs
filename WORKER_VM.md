@@ -8511,3 +8511,29 @@ per-VM (section 94); this closes entry mutation.
 Files: `src/thread.c` (vm_create_isolated copy),
 `bench/worker_vm/egwalk_capcopy.el`,
 `bench/worker_vm/egwalk_capcopy_run.sh`.
+
+### 107. Last §87 residual window: replay text-arg array (2026-12-14)
+
+Section 87 documented one remaining uncovered window:
+the transient `targs' array in `crdt_egwalk_replay_impl'
+(text-mode result assembly), allocated before Fconcat
+and freed after, with no unwind registration -- a signal
+from Fconcat (allocation failure) would leak it.  It now
+registers its own nested unwind handler
+(`record_unwind_protect_ptr (xfree, targs)'), discarded
+via `unbind_discard_to' right after the manual free,
+sitting above the section 87 layer in LIFO order.
+
+Verification: rebuilds clean; buffer suite green on a
+fresh direct run (444 tests, 0 unexpected, 1 skipped);
+the section 87 leak probe remains flat (delta 0 KB over
+100 quit iterations per path in this run).  With this,
+every allocation in the pdeliver/replay paths has a
+registered free on the unwind path and a discard on
+the success path, except parse-internal temporaries
+with no fallible call between allocation and free
+(section 98) and allocation-failure inside xnmalloc
+itself (nothing exists yet to free).
+
+Files: `src/buffer.c` (targs unwind registration in
+crdt_egwalk_replay_impl).

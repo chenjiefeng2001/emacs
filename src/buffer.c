@@ -5070,7 +5070,9 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
 	for (ptrdiff_t s = 0; s < ctx.blocks[b]->len; s++)
 	  if (ctx.recs[ctx.blocks[b]->ids[s]].end == 0)
 	    ntexts++;
+      specpdl_ref tcount = SPECPDL_INDEX ();
       Lisp_Object *targs = xnmalloc (ntexts + 1, sizeof *targs);
+      record_unwind_protect_ptr (xfree, targs);
       ptrdiff_t ti = 0;
       for (ptrdiff_t b = 0; b < ctx.nblk; b++)
 	for (ptrdiff_t s = 0; s < ctx.blocks[b]->len; s++)
@@ -5078,6 +5080,7 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
 	    targs[ti++] = ctx.recs[ctx.blocks[b]->ids[s]].text;
       result = Fconcat (ntexts, targs);
       xfree (targs);
+      unbind_discard_to (tcount);
     }
   xfree (par_counts);
   xfree (cur_counts);
