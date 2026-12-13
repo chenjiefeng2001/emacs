@@ -5009,6 +5009,16 @@ Internal bench use (WORKER_VM.md section 67).  */)
   return result;
 }
 
+DEFUN ("crdt--test-set-quit", Fcrdt__test_set_quit, Scrdt__test_set_quit,
+       0, 0, 0,
+       doc: /* Set the quit flag so the next `maybe_quit' poll signals quit.
+Test hook for cancel probes (WORKER_VM.md section 75).  */)
+  (void)
+{
+  Vquit_flag = Qt;
+  return Qnil;
+}
+
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
@@ -9583,6 +9593,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__egwalk_replay);
   defsubr (&Scrdt__egwalk_replay_items);
   defsubr (&Scrdt__pdeliver);
+  defsubr (&Scrdt__test_set_quit);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);

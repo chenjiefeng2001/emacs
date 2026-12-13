@@ -7281,3 +7281,36 @@ sections 64 and 69 benches re-run green.
 Files: `bench/worker_vm/egwalk_dualpeer.el`,
 `bench/worker_vm/egwalk_dualpeer_run.sh`, `src/buffer.c`
 (cursor normalization, maybe_quit polling).
+
+### 75. Live-fire cancel probe (2026-12-13)
+
+Section 74 added `maybe_quit` polling to the traverse
+and delivery loops but no deterministic test.  This
+section closes that: `crdt--test-set-quit` (buffer.c,
+test hook) sets `Vquit_flag` directly, and
+`egwalk_cancel.el` drives it inside `condition-case`.
+
+One subtlety found by minimal repro: the flag must be
+set inside the protected body — the eval loop itself
+polls quit when the setter returns, so setting it
+outside escapes to a top-level Quit before the call
+under test even starts.  Inside, the first poll in
+traverse (per op) or delivery (per arrive) signals
+quit mid-call.
+
+Results (smoke and full scale): quit caught during
+both `crdt--pdeliver` and `crdt--egwalk-replay`
+(`caught=t`); arena parking is released by the
+specpdl unwind (same mechanism as errors, section 67),
+verified by correct replay and delivery results
+immediately after each catch in the same process
+(`bad=0`).  Known limitation: a quit mid-call leaks
+the call's malloc arrays (frees run only on normal
+completion) — acceptable for bench-internal code,
+noted here rather than fixed.
+
+Buffer suite re-run green (444 tests, 1 skipped).
+
+Files: `src/buffer.c` (`crdt--test-set-quit`),
+`bench/worker_vm/egwalk_cancel.el`,
+`bench/worker_vm/egwalk_cancel_run.sh`.
