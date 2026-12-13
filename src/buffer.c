@@ -1712,7 +1712,18 @@ buffer as BUFFER.  */)
 
 /* Nominal leaf size, in characters.  Seam coalescing may make a leaf up
    to twice this size (see rope_leaves_mergeable_p).  */
-enum { ROPE_LEAF_CHARS = 1024 };
+enum { ROPE_LEAF_CHARS_DEFAULT = 1024 };
+
+/* Section 100: nominal leaf size, runtime-tunable via
+   `buffer-snapshot-rope--leaf-chars' (default 1024;
+   non-positive or non-fixnum values fall back to it).  */
+static ptrdiff_t
+rope_leaf_chars (void)
+{
+  Lisp_Object v = Vbuffer_snapshot_rope_leaf_chars;
+  return (FIXNUMP (v) && XFIXNUM (v) > 0)
+    ? XFIXNUM (v) : ROPE_LEAF_CHARS_DEFAULT;
+}
 
 enum
 {
@@ -1895,8 +1906,9 @@ rope_leaves_mergeable_p (Lisp_Object a, Lisp_Object b)
       || STRING_MULTIBYTE (a) != STRING_MULTIBYTE (b))
     return false;
   ptrdiff_t ac = SCHARS (a), bc = SCHARS (b);
-  return (ac < ROPE_LEAF_CHARS || bc < ROPE_LEAF_CHARS)
-    && ac + bc <= 2 * ROPE_LEAF_CHARS;
+  ptrdiff_t lc = rope_leaf_chars ();
+  return (ac < lc || bc < lc)
+    && ac + bc <= 2 * lc;
 }
 
 static Lisp_Object
@@ -2091,12 +2103,12 @@ static ptrdiff_t
 rope_leaf_check_interval (struct buffer *b)
 {
   ptrdiff_t chars = BUF_Z (b) - BUF_BEG (b);
-  return max (1024, chars / ROPE_LEAF_CHARS);
+  return max (1024, chars / rope_leaf_chars ());
 }
 
 /* Leaves a maintained rope may have before it is considered
    fragmented.  Coalescing makes a leaf up to twice the nominal size,
-   so a healthy tree has at least `chars / (2 * ROPE_LEAF_CHARS)'
+   so a healthy tree has at least `chars / (2 * leaf-chars)'
    leaves; allow twice the nominal count plus a fixed slack for small
    buffers.  */
 static ptrdiff_t
@@ -2105,7 +2117,7 @@ rope_leaf_limit (struct buffer *b)
   if (FIXNUMP (Vbuffer_snapshot_rope_leaf_limit))
     return XFIXNUM (Vbuffer_snapshot_rope_leaf_limit);
   ptrdiff_t chars = BUF_Z (b) - BUF_BEG (b);
-  return max (16, 2 * (chars / ROPE_LEAF_CHARS + 1));
+  return max (16, 2 * (chars / rope_leaf_chars () + 1));
 }
 
 static Lisp_Object
@@ -2114,7 +2126,7 @@ rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
   Lisp_Object root = Qnil;
   for (ptrdiff_t p = cs; p < ce; )
     {
-      ptrdiff_t e = min (ce, p + ROPE_LEAF_CHARS);
+      ptrdiff_t e = min (ce, p + rope_leaf_chars ());
       Lisp_Object leaf = rope_leaf_from_buffer (b, p, e);
       /* Bulk construction emits full leaves, which are never worth
          coalescing; only the final, possibly short leaf is.  Using the
@@ -10109,6 +10121,14 @@ When nil, the limit is computed from the buffer size.  A fixnum forces
 the fragmentation fallback at the next periodic check; tests use this.
 Do not set this in user code.  */);
   Vbuffer_snapshot_rope_leaf_limit = Qnil;
+
+  DEFVAR_LISP ("buffer-snapshot-rope--leaf-chars",
+	       Vbuffer_snapshot_rope_leaf_chars,
+	       doc: /* Internal.  Nominal rope leaf size in characters.
+Positive fixnum overrides; anything else means the default 1024.
+Applies to ropes built or merged after the change; existing
+snapshots keep their leaf shapes.  See WORKER_VM.md section 100.  */);
+  Vbuffer_snapshot_rope_leaf_chars = make_fixnum (1024);
 
   DEFVAR_LISP ("crdt-vm-capabilities", Vcrdt_vm_capabilities,
 	       doc: /* Internal.  Per-VM capability whitelist for CRDT entry

@@ -8322,3 +8322,32 @@ fallout from sections 86-98 was found.
 
 Files: none (build-configuration verification only;
 `WORKER_VM.md` records the result).
+
+### 100. Runtime-tunable rope leaf size (2026-12-14)
+
+The section 90 constant becomes a variable:
+`buffer-snapshot-rope--leaf-chars' (DEFVAR_LISP,
+default 1024) is read by the merge predicate, the
+bulk-build chunker, and the fragmentation limits via
+`rope_leaf_chars'(); non-positive or non-fixnum values
+fall back to 1024.  Existing snapshots keep the leaf
+shapes they were built with -- the setting applies to
+ropes built or merged after the change, which is safe
+because every consumer (diff, Merkle hashes, text
+extraction) is leaf-shape agnostic.
+
+`egwalk_leafvar.el` sweeps 4096/1024/512 on one
+20000-char buffer with no rebuilds: leaf counts rise
+4 -> 19 -> 39 while one-char-edit Merkle transfer
+falls 8192 -> 3072 -> 1536 chars (41% -> 15% -> 7.7%
+of total), both monotonic; settings 0 and 'bad
+reproduce the default 1024 leaf count exactly.  All
+checks pass (bad=0).  At the default the section 85
+remote bench reproduces its section 90 numbers
+exactly (leaves=6, t1=2028), and the buffer suite is
+green on a fresh direct run (444 tests, 0 unexpected,
+1 skipped).
+
+Files: `src/buffer.c` (`rope_leaf_chars', DEFVAR),
+`bench/worker_vm/egwalk_leafvar.el`,
+`bench/worker_vm/egwalk_leafvar_run.sh`.
