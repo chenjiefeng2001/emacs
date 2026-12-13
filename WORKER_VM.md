@@ -7636,3 +7636,54 @@ suite green at section 77 (444 tests).
 
 Files: `bench/worker_vm/egwalk_redraw.el`,
 `bench/worker_vm/egwalk_redraw_run.sh`.
+
+### 82. Multi-buffer workspace transactions, owner handoff (2026-12-14)
+
+This builds on the section 81 publishing prototype
+(snapshot authoritative, live buffer a view), not on a
+gap-buffer replacement, which remains undone.  What is
+prototyped here is the scheduling discipline above the
+section 44/45 fork/replace primitives: per-buffer write
+ownership with handoff, and speculative all-or-nothing
+transactions across a file set.
+
+`egwalk_workspace.el` (8 files x 200 lines): the focused
+buffer (file 0) is denied to workers; acquiring a
+non-focused buffer forks its published root O(1)
+(0.084 ms to fork all 8, averaged over 20 reps); reclaim
+discards the uncommitted branch with the base
+byte-identical; a positional leaf-hash diff against the
+base is reported (1 at both scales -- leaf granularity
+from buffer snapshots is coarse, so the handshake cost
+claim rests on the O(1) fork, not the diff count).
+
+A workspace transaction forks all roots, applies a
+rename refactor per branch as per-occurrence snapshot
+replaces (20 sites/file), validates every branch
+(rename complete, no residue, no INVALID marker --
+a text predicate; tree-sitter is unavailable in this
+environment), and only then commits: all roots swap
+and all live buffers materialize atomically from the
+caller's viewpoint (edit 13.2 ms, commit 0.31 ms).
+Failure injection (INVALID in file 3's branch) fails
+the gate with failed=(3), publishes nothing, and every
+base remains byte-identical -- rollback is dropping the
+branches.  Cancel injection (quit before file 3's edit)
+discards all branches the same way, again with bases
+byte-identical.  Commit, rollback, and cancel runs all
+pass at both scales (bad=0).
+
+Limits, plainly: ownership here is a bench scheduling
+discipline -- there is no `owner_vm' field, no atomic
+published-root pointer, and no lock-free concurrent
+writer in C (the global lock remains, per standing
+constraint); worker roles are simulated sequentially,
+so the concurrency claim is branch isolation plus the
+measured O(1) fork/rollback costs, not parallel
+throughput.  Enforcing ownership in C (struct buffer
+fields, publish protocol vs. the global lock) is the
+next increment if this direction is pursued.  No C
+change; buffer suite green at section 77 (444 tests).
+
+Files: `bench/worker_vm/egwalk_workspace.el`,
+`bench/worker_vm/egwalk_workspace_run.sh`.
