@@ -3925,6 +3925,385 @@ Internal bench use (WORKER_VM.md section 61).  */)
   return result;
 }
 
+/* Section 64: reference Eg-walker replay in C (bench
+   egwalk_egref_c.el).  Faithful port of section 63's Elisp
+   traverse (itself a port of Gentle & Kleppmann's reference
+   implementation): records carry CUR (prepare state: -1
+   not-yet-inserted, 0 inserted, >=1 delete count) and END
+   (effect state: 0 inserted, 1 deleted); each op first moves
+   the prepare version to its parents by retreat/advance over
+   the storage order, then applies (Fugue integrate for
+   inserts).  BASE is a list of [ID TEXT] vectors with ID a
+   cons (AGENT . SEQ); OPS are [AGENT SEQ PARENTS TYPE POS
+   TEXT] with PARENTS an alist (AGENT . COUNT); ORDER is a
+   topological permutation of STORAGE.  Returns final text.
+   Internal bench use (WORKER_VM.md section 64).  */
+
+struct egw_rec
+{
+  Lisp_Object id;
+  Lisp_Object text;
+  ptrdiff_t oleft;		/* record index, -1 = none */
+  ptrdiff_t rparent;		/* record index, -1 = none */
+  int cur, end;
+};
+
+struct egw_op
+{
+  Lisp_Object id;		/* cons (agent . seq) */
+  Lisp_Object agent;
+  ptrdiff_t seq;
+  Lisp_Object parents;		/* alist (agent . count) */
+  bool is_del;
+  ptrdiff_t pos;
+  Lisp_Object text;
+};
+
+struct egw_ctx
+{
+  struct egw_rec *recs;
+  ptrdiff_t nrecs, recs_cap;
+  ptrdiff_t *items;		/* record indices, document order */
+  ptrdiff_t nitems, items_cap;
+  Lisp_Object rechash;		/* id -> rec index */
+  Lisp_Object idxh;		/* id -> item index */
+  Lisp_Object deltargets;	/* op id -> target rec index */
+};
+
+static bool
+crdt_sym_eq (Lisp_Object s, const char *lit)
+{
+  return SYMBOLP (s) && crdt_str_eq (SYMBOL_NAME (s), lit);
+}
+
+static ptrdiff_t
+crdt_vv_count2 (Lisp_Object vv, Lisp_Object agent)
+{
+  for (Lisp_Object cell = vv; CONSP (cell); cell = XCDR (cell))
+    {
+      Lisp_Object pair = XCAR (cell);
+      if (CONSP (pair) && crdt_equal (XCAR (pair), agent))
+	return XFIXNUM (XCDR (pair));
+    }
+  return 0;
+}
+
+static Lisp_Object
+crdt_vv_copy_set (Lisp_Object vv, Lisp_Object agent, ptrdiff_t count)
+{
+  Lisp_Object out = Qnil;
+  bool found = false;
+  for (Lisp_Object cell = vv; CONSP (cell); cell = XCDR (cell))
+    {
+      Lisp_Object pair = XCAR (cell);
+      if (CONSP (pair) && crdt_equal (XCAR (pair), agent))
+	{
+	  out = Fcons (Fcons (XCAR (pair), make_fixnum (count)), out);
+	  found = true;
+	}
+      else
+	out = Fcons (Fcons (XCAR (pair), XCDR (pair)), out);
+    }
+  if (!found)
+    out = Fcons (Fcons (agent, make_fixnum (count)), out);
+  return Fnreverse (out);
+}
+
+static int
+crdt_egw_lv_cmp (struct egw_ctx *ctx, ptrdiff_t a, ptrdiff_t b)
+{
+  Lisp_Object ida = ctx->recs[a].id, idb = ctx->recs[b].id;
+  Lisp_Object aa = XCAR (ida), ab = XCAR (idb);
+  ptrdiff_t na = SBYTES (aa), nb = SBYTES (ab);
+  int c = memcmp (SDATA (aa), SDATA (ab), min (na, nb));
+  if (c != 0)
+    return c;
+  if (na != nb)
+    return na < nb ? -1 : 1;
+  EMACS_INT sa = XFIXNUM (XCDR (ida)), sb = XFIXNUM (XCDR (idb));
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+static ptrdiff_t
+crdt_egw_item_idx (struct egw_ctx *ctx, ptrdiff_t recidx)
+{
+  Lisp_Object v = Fgethash (ctx->recs[recidx].id, ctx->idxh, Qnil);
+  if (NILP (v))
+    error ("crdt-egw: item missing from index");
+  return XFIXNUM (v);
+}
+
+static ptrdiff_t
+crdt_egw_find_by_cur_pos (struct egw_ctx *ctx, ptrdiff_t target)
+{
+  ptrdiff_t cur = 0;
+  for (ptrdiff_t i = 0; i < ctx->nitems; i++)
+    {
+      if (cur >= target)
+	return i;
+      if (ctx->recs[ctx->items[i]].cur == 0)
+	cur++;
+    }
+  if (cur >= target)
+    return ctx->nitems;
+  error ("crdt-egw: document too short for pos");
+}
+
+static void
+crdt_egw_advance1 (struct egw_ctx *ctx, struct egw_op *op)
+{
+  ptrdiff_t ri;
+  if (op->is_del)
+    {
+      Lisp_Object v = Fgethash (op->id, ctx->deltargets, Qnil);
+      if (NILP (v))
+	error ("crdt-egw: advance del without target");
+      ri = XFIXNUM (v);
+      if (ctx->recs[ri].cur < 0)
+	error ("crdt-egw: advance del state");
+      ctx->recs[ri].cur++;
+    }
+  else
+    {
+      Lisp_Object v = Fgethash (op->id, ctx->rechash, Qnil);
+      if (NILP (v))
+	error ("crdt-egw: advance ins without record");
+      ri = XFIXNUM (v);
+      if (ctx->recs[ri].cur != -1)
+	error ("crdt-egw: advance ins state");
+      ctx->recs[ri].cur = 0;
+    }
+}
+
+static void
+crdt_egw_retreat1 (struct egw_ctx *ctx, struct egw_op *op)
+{
+  ptrdiff_t ri;
+  if (op->is_del)
+    {
+      Lisp_Object v = Fgethash (op->id, ctx->deltargets, Qnil);
+      if (NILP (v))
+	error ("crdt-egw: retreat del without target");
+      ri = XFIXNUM (v);
+      if (ctx->recs[ri].cur < 1)
+	error ("crdt-egw: retreat del state");
+      ctx->recs[ri].cur--;
+    }
+  else
+    {
+      Lisp_Object v = Fgethash (op->id, ctx->rechash, Qnil);
+      if (NILP (v))
+	error ("crdt-egw: retreat ins without record");
+      ri = XFIXNUM (v);
+      if (ctx->recs[ri].cur != 0)
+	error ("crdt-egw: retreat ins state");
+      ctx->recs[ri].cur = -1;
+    }
+}
+
+static void
+crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
+{
+  ptrdiff_t idx = crdt_egw_find_by_cur_pos (ctx, op->pos);
+  if (op->is_del)
+    {
+      while (idx < ctx->nitems && ctx->recs[ctx->items[idx]].cur != 0)
+	idx++;
+      if (idx >= ctx->nitems)
+	error ("crdt-egw: delete falls off end");
+      ptrdiff_t ri = ctx->items[idx];
+      ctx->recs[ri].cur = 1;
+      ctx->recs[ri].end = 1;
+      Fputhash (op->id, make_fixnum (ri), ctx->deltargets);
+      return;
+    }
+  ptrdiff_t oleft = idx == 0 ? -1 : ctx->items[idx - 1];
+  ptrdiff_t rparent = -1;
+  for (ptrdiff_t i = idx; i < ctx->nitems; i++)
+    {
+      struct egw_rec *nx = &ctx->recs[ctx->items[i]];
+      if (nx->cur != -1)
+	{
+	  if (nx->oleft == oleft)
+	    rparent = ctx->items[i];
+	  break;
+	}
+    }
+  if (ctx->nrecs >= ctx->recs_cap)
+    {
+      ctx->recs_cap = ctx->recs_cap ? ctx->recs_cap * 2 : 64;
+      ctx->recs = xrealloc (ctx->recs,
+			    ctx->recs_cap * sizeof *ctx->recs);
+    }
+  ptrdiff_t newri = ctx->nrecs++;
+  struct egw_rec *rec = &ctx->recs[newri];
+  rec->id = op->id;
+  rec->text = op->text;
+  rec->oleft = oleft;
+  rec->rparent = rparent;
+  rec->cur = 0;
+  rec->end = 0;
+  Fputhash (op->id, make_fixnum (newri), ctx->rechash);
+  /* Fugue integrate: scan concurrent (cur == -1) records.  */
+  if (idx < ctx->nitems && ctx->recs[ctx->items[idx]].cur == -1)
+    {
+      bool scanning = false;
+      ptrdiff_t left_idx = idx - 1;
+      ptrdiff_t right_idx = rparent == -1
+	? ctx->nitems : crdt_egw_item_idx (ctx, rparent);
+      ptrdiff_t scan = idx;
+      while (scan < ctx->nitems)
+	{
+	  ptrdiff_t ori = ctx->items[scan];
+	  struct egw_rec *other = &ctx->recs[ori];
+	  if (other->cur != -1)
+	    break;
+	  ptrdiff_t oleft_idx = other->oleft == -1
+	    ? -1 : crdt_egw_item_idx (ctx, other->oleft);
+	  bool stop = false;
+	  if (oleft_idx < left_idx)
+	    stop = true;
+	  else if (oleft_idx == left_idx)
+	    {
+	      ptrdiff_t oright_idx = other->rparent == -1
+		? ctx->nitems : crdt_egw_item_idx (ctx, other->rparent);
+	      if (oright_idx == right_idx
+		  && crdt_egw_lv_cmp (ctx, newri, ori) < 0)
+		stop = true;
+	      else
+		scanning = oright_idx < right_idx;
+	    }
+	  if (stop)
+	    break;
+	  scan++;
+	  if (!scanning)
+	    idx = scan;
+	}
+    }
+  if (ctx->nitems >= ctx->items_cap)
+    {
+      ctx->items_cap = ctx->items_cap ? ctx->items_cap * 2 : 64;
+      ctx->items = xrealloc (ctx->items,
+			     ctx->items_cap * sizeof *ctx->items);
+    }
+  memmove (&ctx->items[idx + 1], &ctx->items[idx],
+	   (ctx->nitems - idx) * sizeof *ctx->items);
+  ctx->items[idx] = newri;
+  ctx->nitems++;
+  for (ptrdiff_t j = idx; j < ctx->nitems; j++)
+    Fputhash (ctx->recs[ctx->items[j]].id, make_fixnum (j), ctx->idxh);
+}
+
+DEFUN ("crdt--egwalk-replay", Fcrdt__egwalk_replay, Scrdt__egwalk_replay,
+       3, 3, 0,
+       doc: /* Replay Eg-walker OPS over BASE and return final text.
+BASE is a list of [ID TEXT] vectors, ID a cons (AGENT . SEQ).
+STORAGE is a list of ops [AGENT SEQ PARENTS TYPE POS TEXT] in
+storage (topological) order; ORDER is a topological permutation
+of STORAGE.  PARENTS is an alist (AGENT . COUNT).  Internal
+bench use (WORKER_VM.md section 64).  */)
+  (Lisp_Object base, Lisp_Object storage, Lisp_Object order)
+{
+  struct egw_ctx ctx;
+  memset (&ctx, 0, sizeof ctx);
+  ctx.rechash = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ctx.idxh = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ctx.deltargets = CALLN (Fmake_hash_table, QCtest, Qequal);
+  Lisp_Object id_anchor = Qnil;
+  /* Base records: origin-left chain, right parent none.  */
+  ptrdiff_t nbase = 0;
+  for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
+    nbase++;
+  ctx.recs_cap = nbase + 16;
+  ctx.recs = xnmalloc (ctx.recs_cap, sizeof *ctx.recs);
+  ctx.items_cap = nbase + 16;
+  ctx.items = xnmalloc (ctx.items_cap, sizeof *ctx.items);
+  ptrdiff_t prev_rec = -1;
+  for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object b = XCAR (tail);
+      struct egw_rec *rec = &ctx.recs[ctx.nrecs];
+      rec->id = AREF (b, 0);
+      rec->text = AREF (b, 1);
+      rec->oleft = prev_rec;
+      rec->rparent = -1;
+      rec->cur = 0;
+      rec->end = 0;
+      Fputhash (rec->id, make_fixnum (ctx.nrecs), ctx.rechash);
+      Fputhash (rec->id, make_fixnum (ctx.nitems), ctx.idxh);
+      ctx.items[ctx.nitems++] = ctx.nrecs;
+      prev_rec = ctx.nrecs;
+      ctx.nrecs++;
+    }
+  /* Parse storage ops; anchor created id conses against GC.  */
+  ptrdiff_t nops = 0;
+  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail))
+    nops++;
+  struct egw_op *ops = xnmalloc (nops + 1, sizeof *ops);
+  Lisp_Object opmap = CALLN (Fmake_hash_table, QCtest, Qeq);
+  ptrdiff_t k = 0;
+  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail), k++)
+    {
+      Lisp_Object ov = XCAR (tail);
+      struct egw_op *op = &ops[k];
+      op->agent = AREF (ov, 0);
+      op->seq = XFIXNUM (AREF (ov, 1));
+      op->id = Fcons (op->agent, make_fixnum (op->seq));
+      id_anchor = Fcons (op->id, id_anchor);
+      op->parents = AREF (ov, 2);
+      op->is_del = crdt_sym_eq (AREF (ov, 3), "del");
+      op->pos = XFIXNUM (AREF (ov, 4));
+      op->text = AREF (ov, 5);
+      Fputhash (ov, make_fixnum (k), opmap);
+    }
+  ptrdiff_t *order_idx = xnmalloc (nops + 1, sizeof *order_idx);
+  ptrdiff_t norder = 0;
+  for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object v = Fgethash (XCAR (tail), opmap, Qnil);
+      if (NILP (v))
+	error ("crdt-egw: order op not in storage");
+      order_idx[norder++] = XFIXNUM (v);
+    }
+  Lisp_Object cur_vv = Qnil;
+  for (ptrdiff_t oi = 0; oi < norder; oi++)
+    {
+      struct egw_op *op = &ops[order_idx[oi]];
+      for (ptrdiff_t i = nops - 1; i >= 0; i--)
+	{
+	  struct egw_op *o = &ops[i];
+	  if (o->seq < crdt_vv_count2 (cur_vv, o->agent)
+	      && !(o->seq < crdt_vv_count2 (op->parents, o->agent)))
+	    crdt_egw_retreat1 (&ctx, o);
+	}
+      for (ptrdiff_t i = 0; i < nops; i++)
+	{
+	  struct egw_op *o = &ops[i];
+	  if (!(o->seq < crdt_vv_count2 (cur_vv, o->agent))
+	      && o->seq < crdt_vv_count2 (op->parents, o->agent))
+	    crdt_egw_advance1 (&ctx, o);
+	}
+      crdt_egw_apply1 (&ctx, op);
+      cur_vv = crdt_vv_copy_set (op->parents, op->agent, op->seq + 1);
+    }
+  ptrdiff_t ntexts = 0;
+  for (ptrdiff_t i = 0; i < ctx.nitems; i++)
+    if (ctx.recs[ctx.items[i]].end == 0)
+      ntexts++;
+  Lisp_Object *targs = xnmalloc (ntexts + 1, sizeof *targs);
+  ptrdiff_t ti = 0;
+  for (ptrdiff_t i = 0; i < ctx.nitems; i++)
+    if (ctx.recs[ctx.items[i]].end == 0)
+      targs[ti++] = ctx.recs[ctx.items[i]].text;
+  Lisp_Object result = Fconcat (ntexts, targs);
+  xfree (targs);
+  xfree (ops);
+  xfree (order_idx);
+  xfree (ctx.recs);
+  xfree (ctx.items);
+  return result;
+}
+
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
        Sbuffer_snapshot_rope_rebuilds, 0, 0, 0,
        doc: /* Return how many times a snapshot rebuilt its rope from the text.
@@ -8496,6 +8875,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__repair_insert);
   defsubr (&Scrdt__publish_batch);
   defsubr (&Scrdt__deliver);
+  defsubr (&Scrdt__egwalk_replay);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);

@@ -6683,3 +6683,72 @@ Files: `bench/worker_vm/egwalk_egref.el`,
 `bench/worker_vm/egwalk_egref_run.sh`.  External
 reference runs (bun, josephg/eg-walker-reference clone)
 were validation tooling only, not committed.
+
+### 64. Reference replay in C (2026-12-13)
+
+`crdt--egwalk-replay` (buffer.c) carries section 63's
+port to C, following the section 52 pattern: paper ops
+in, final text out.  Records and the items array are C
+structs/arrays (origin-left/right-parent as record
+indices); id-to-record and id-to-item-index hashes use
+equal-test cons keys, the item index maintained over
+the splice suffix; version vectors are small alists
+copied per op; retreat scans storage backward, advance
+forward (the naive O(n) diff per op of the port and of
+the TypeScript reference — not the paper's run-length
+causal-graph diff).  The final text is built with
+`Fconcat` over an explicit argument array.
+
+`bench/worker_vm/egwalk_egref_c.el` runs the section 63
+bench with a C traverse per order, checked byte-equal
+against the Elisp port.  Smoke (60-line base, 100 ops):
+C 0.49-0.61 ms against Elisp 33-50 ms.  Full scale
+(600-line base, 2000 ops, this run):
+
+| order | Elisp traverse ms | C traverse ms |
+| --- | --- | --- |
+| storage | 9773.44 | 134.02 |
+| interleave111 | 14127.73 | 181.97 |
+
+Both orders byte-equal (`bad=0`, S5 C check AyxqpB
+included); buffer suite green (444 tests, 1 skipped).
+For scale only: the TypeScript reference pushed and
+checked out the same 2600 ops in 56 ms under bun — its
+causal-graph diff is frontier-based, while the C port
+keeps the port's full storage scan per op (millions of
+version-count comparisons with string-equal assoc
+lookups at this size, the dominant remaining term).
+
+The substrate now exists at usable cost (134-182 ms
+per 2000-op replay, before diff optimization).  What
+remains is the adoption decision section 63 surfaced:
+
+#### 64.1 Decision needed
+
+1. Adopt paper semantics as the canonical target:
+   rewire the delivery pipeline (sections 53-61) to
+   paper ops — delivery carries pos + parent versions
+   instead of origin ids, publish is the C replay
+   (partial replay of the conflict set only where the
+   branch version allows), and convergence checks
+   repoint from AqpyxB-family to the paper result.
+   Section 48-61 canonical ordering becomes legacy.
+2. Keep section 48 canonical as the target and leave
+   the paper replay as a validated alternative
+   semantics bench (sections 63-64 artifacts only).
+   The section 61 batch mechanism stays the delivery
+   path unchanged.
+3. Probe the hybrid first: paper retreat/advance
+   framework with the section 48 integrate scan
+   substituted — cheap in Elisp, and sections 50/63
+   prices make failure plausible (the scan's v1
+   tie-break is processing-order dependent), but a
+   positive S5-plus-random convergence probe would
+   keep AqpyxB semantics at paper-framework cost
+   structure.  Decide adoption after the probe.
+
+Execution stops here pending that choice.
+
+Files: `src/buffer.c` (`crdt--egwalk-replay`),
+`bench/worker_vm/egwalk_egref_c.el`,
+`bench/worker_vm/egwalk_egref_c_run.sh`.
