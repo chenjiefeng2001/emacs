@@ -8451,3 +8451,30 @@ C since except sections 99-103 which touched no C).
 
 Files: `bench/worker_vm/egwalk_cap.el` (expected-root
 argument in the isolated-thread publish).
+
+### 105. Cross-VM publish flow end to end (2026-12-14)
+
+Composes sections 89-97 in one flow (`egwalk_vmflow.el`,
+bench only): main publishes a first root while
+unrestricted, then restricts its own VM to
+((deliver . t)) -- its next publish is denied.  An
+isolated worker thread VM inherits that restricted
+alist at creation, resets its own slot to nil, and
+performs two chained expected-root publishes
+(mid -> final -> done renames), recording itself as
+owner.  After join, main's capabilities are untouched
+and still deny publishing, while main reads the
+worker's final text back through the section 91
+published-root snapshot path and sees owner worker-a.
+All checks pass (bad=0).
+
+Limits: one worker thread only, serialized by the
+global lock (no parallelism claim; cf. section 83);
+slot divergence is by setq of the variable -- mutating
+the inherited alist object itself would leak between
+VMs, which the bench avoids by replacing, not mutating,
+the value; cross-VM visibility rides the shared buffer
+field by design (section 89), not message passing.
+
+Files: `bench/worker_vm/egwalk_vmflow.el`,
+`bench/worker_vm/egwalk_vmflow_run.sh`.
