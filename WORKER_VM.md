@@ -8114,3 +8114,44 @@ does not stop a writer that simply omits EXPECTED.
 Files: `src/buffer.c` (`buffer-publish-edits` EXPECTED
 arg), `bench/worker_vm/egwalk_pubopt.el`,
 `bench/worker_vm/egwalk_pubopt_run.sh`.
+
+### 94. Per-VM capability masks in C (2026-12-14)
+
+`crdt-vm-capabilities' is a per-VM global
+(`DEFVAR_LISP'): nil (the default) means unrestricted;
+a non-nil alist whitelists only capabilities whose
+entry value is non-nil.  Two gates enforce it in C:
+`buffer-publish-edits' requires `publish',
+`crdt--pdeliver' requires `deliver'; denial errors
+before any work (root and owner unchanged).  Because
+the variable is a per-VM global, isolated thread VMs
+(section 43 contexts) each own their slot: a worker VM
+inherits the creator's alist object at creation
+(globals are copied), then diverges freely.
+
+`egwalk_cap.el` verifies: default nil publishes;
+whitelist ((publish . t)) denies deliver;
+((deliver . t)) denies publish with the root intact;
+an entry with nil value ((publish)) also denies; and
+the isolation core -- with main restricted to
+((other . t)), an isolated thread resets its own slot
+to nil and publishes successfully (its root lands in
+the shared buffer field), while main remains
+restricted and still denied afterwards.  All checks
+pass (bad=0).  Buffer suite green on a fresh direct
+run (444 tests, 0 unexpected, 1 skipped); section
+92/93 benches unchanged under the default.
+
+Limits: only two entry points are gated; the many
+other buffer-mutating primitives (snapshot-replace
+itself, shell/process/network entry points) are not,
+so this is a proof of the per-VM mechanism at the
+publish/deliver boundary, not a sandbox.  A writer
+that simply avoids the gated calls is unconstrained,
+and capabilities are whoever-can-setq-the-variable
+discipline within a VM.
+
+Files: `src/buffer.c` (`crdt-vm-capabilities` DEFVAR,
+`crdt_check_capability`, gates in publish-edits and
+pdeliver), `bench/worker_vm/egwalk_cap.el`,
+`bench/worker_vm/egwalk_cap_run.sh`.

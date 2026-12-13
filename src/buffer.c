@@ -5196,6 +5196,20 @@ crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
 }
 
 
+/* Section 94: per-VM capability gate.  Nil caps means
+   unrestricted (backwards compatible); a non-nil alist
+   whitelists only capabilities with non-nil values.  */
+static void
+crdt_check_capability (const char *capname)
+{
+  Lisp_Object caps = Vcrdt_vm_capabilities;
+  if (NILP (caps))
+    return;
+  Lisp_Object entry = Fassq (intern (capname), caps);
+  if (NILP (entry) || NILP (XCDR (entry)))
+    error ("crdt: capability denied in this VM: %s", capname);
+}
+
 /* Section 87: unwind cleanup for pdeliver allocations. */
 static void
 crdt_pd_cleanup (void *p)
@@ -5233,6 +5247,7 @@ Internal bench use (WORKER_VM.md section 67).  */)
   memset (&ctx, 0, sizeof ctx);
   specpdl_ref crdt_count = SPECPDL_INDEX ();
   record_unwind_protect_ptr (crdt_pd_cleanup, &ctx);
+  crdt_check_capability ("deliver");
   ctx.base_pairs = base_pairs;
   ctx.batch = XFIXNUM (batch);
   Lisp_Object opmap, id_anchor;
@@ -5415,11 +5430,12 @@ recorded write owner.  EXPECTED, when non-nil, must be eq to
 the currently recorded published root, else the publish is
 rejected as stale and nothing changes (section 93).
 Return the new root.
-Internal bench use (WORKER_VM.md sections 92-93).  */)
+Internal bench use (WORKER_VM.md sections 92-94).  */)
   (Lisp_Object buffer, Lisp_Object hunks, Lisp_Object owner,
    Lisp_Object expected)
 {
   CHECK_BUFFER (buffer);
+  crdt_check_capability ("publish");
   struct buffer *b = XBUFFER (buffer);
   if (!NILP (expected))
     {
@@ -10044,6 +10060,15 @@ When nil, the limit is computed from the buffer size.  A fixnum forces
 the fragmentation fallback at the next periodic check; tests use this.
 Do not set this in user code.  */);
   Vbuffer_snapshot_rope_leaf_limit = Qnil;
+
+  DEFVAR_LISP ("crdt-vm-capabilities", Vcrdt_vm_capabilities,
+	       doc: /* Internal.  Per-VM capability whitelist for CRDT entry
+points, as an alist (CAPABILITY . VALUE).  Nil (the default) means
+unrestricted.  When non-nil, a gated operation requires an entry
+for its capability with a non-nil value, else it signals an error.
+Isolated VMs inherit the creator's alist object at creation but own
+their variable slot thereafter.  See WORKER_VM.md section 94.  */);
+  Vcrdt_vm_capabilities = Qnil;
 
   DEFSYM (Qautosaved, "autosaved");
 
