@@ -7923,3 +7923,43 @@ replay) are unchanged by this section.
 
 Files: `src/buffer.c` (repair-insert, publish-batch
 impl unwind handlers).
+
+### 89. C-level owner and published-root fields (2026-12-14)
+
+`struct buffer` gains two fields after `syntax_props_'
+(outside the per-buffer variable block, so the
+pseudovector allocation size is unchanged):
+`owner_vm_' (write-owner identity, nil = main) and
+`published_snap_' (published snapshot root).  Both are
+initialized to nil at buffer creation and marked in
+`mark_buffer' explicitly, following the `syntax_props_'
+precedent.  Accessors: `buffer-owner-vm',
+`set-buffer-owner-vm', `buffer-published-snapshot', and
+`set-buffer-published-snapshot' (validates snapshot-p,
+nil clears).  This is the C storage the section 82
+handoff protocol needs; it enforces nothing by itself.
+
+`egwalk_owner.el` verifies: fresh buffers default to
+nil/nil; set/get round-trips; a worker branch published
+through the setter survives two garbage collections
+(the marking is load-bearing -- without it MPS would
+reclaim or move the root); an invalid published value
+is rejected with the root unchanged; reclaim restores
+owner and base root; killing a buffer that holds a
+root and collecting again is clean.  All checks pass
+(bad=0).  Buffer suite green on a fresh direct run
+(444 tests, 0 unexpected, 1 skipped); the section 82
+workspace bench is unchanged.
+
+Limits: writers remain serialized by the global lock
+and any Lisp code can set these fields -- there is no
+atomic publish protocol, no focus handshake, and no
+per-VM enforcement yet (capability masks, section 84,
+remain Elisp-level).  Indirect buffers carry their own
+fields, independent of the base buffer's.  No behavior
+changes for existing code paths.
+
+Files: `src/buffer.h`, `src/alloc.c` (marking),
+`src/buffer.c` (init + accessors),
+`bench/worker_vm/egwalk_owner.el`,
+`bench/worker_vm/egwalk_owner_run.sh`.

@@ -1137,6 +1137,8 @@ reset_buffer (register struct buffer *b)
 
   /* Clear any carried syntax-property table.  */
   b->syntax_props_ = Qnil;
+  b->owner_vm_ = Qnil;
+  b->published_snap_ = Qnil;
 
   b->display_error_modiff = 0;
 }
@@ -5342,6 +5344,52 @@ rule is to discard the result computed from it.  */)
   return (BUFFER_LIVE_P (b)
 	  && BUF_CHARS_MODIFF (b) == XFIXNUM (snap->modiff))
     ? Qt : Qnil;
+}
+
+/* Section 89: per-buffer write ownership + published root.
+   Fields only; no scheduling enforcement yet (the global
+   lock still serializes writers).  See WORKER_VM.md.  */
+
+DEFUN ("buffer-owner-vm", Fbuffer_owner_vm, Sbuffer_owner_vm, 1, 1, 0,
+       doc: /* Return the write-owner identity recorded for BUFFER, or nil.
+Internal bench use (WORKER_VM.md section 89).  */)
+  (Lisp_Object buffer)
+{
+  CHECK_BUFFER (buffer);
+  return XBUFFER (buffer)->owner_vm_;
+}
+
+DEFUN ("set-buffer-owner-vm", Fset_buffer_owner_vm, Sset_buffer_owner_vm, 2, 2, 0,
+       doc: /* Record OWNER as the write-owner identity of BUFFER; return OWNER.
+Internal bench use (WORKER_VM.md section 89).  */)
+  (Lisp_Object buffer, Lisp_Object owner)
+{
+  CHECK_BUFFER (buffer);
+  XBUFFER (buffer)->owner_vm_ = owner;
+  return owner;
+}
+
+DEFUN ("buffer-published-snapshot", Fbuffer_published_snapshot,
+       Sbuffer_published_snapshot, 1, 1, 0,
+       doc: /* Return the published snapshot root recorded for BUFFER, or nil.
+Internal bench use (WORKER_VM.md section 89).  */)
+  (Lisp_Object buffer)
+{
+  CHECK_BUFFER (buffer);
+  return XBUFFER (buffer)->published_snap_;
+}
+
+DEFUN ("set-buffer-published-snapshot", Fset_buffer_published_snapshot,
+       Sset_buffer_published_snapshot, 2, 2, 0,
+       doc: /* Record SNAPSHOT as BUFFER's published root (nil clears); return it.
+Internal bench use (WORKER_VM.md section 89).  */)
+  (Lisp_Object buffer, Lisp_Object snapshot)
+{
+  CHECK_BUFFER (buffer);
+  if (!NILP (snapshot))
+    CHECK_BUFFER_SNAPSHOT (snapshot);
+  XBUFFER (buffer)->published_snap_ = snapshot;
+  return snapshot;
 }
 
 DEFUN ("rename-buffer", Frename_buffer, Srename_buffer, 1, 2,
@@ -9880,6 +9928,10 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
+  defsubr (&Sbuffer_owner_vm);
+  defsubr (&Sset_buffer_owner_vm);
+  defsubr (&Sbuffer_published_snapshot);
+  defsubr (&Sset_buffer_published_snapshot);
   defsubr (&Srename_buffer);
   defsubr (&Sother_buffer);
   defsubr (&Sbuffer_enable_undo);

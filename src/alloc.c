@@ -6580,6 +6580,8 @@ mark_buffer (struct buffer *buffer)
      variable, so it is not covered by mark_vectorlike.  It belongs to
      the text and must be traced like any other buffer field.  */
   mark_object (buffer->syntax_props_);
+  mark_object (buffer->owner_vm_);
+  mark_object (buffer->published_snap_);
 
   /* For now, we just don't mark the undo_list.  It's done later in
      a special way just before the sweep phase, and after stripping

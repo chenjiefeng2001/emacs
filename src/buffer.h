@@ -696,6 +696,14 @@ struct buffer
      treat it as one.  */
   Lisp_Object syntax_props_;
 
+  /* Worker-VM section 89: write-owner identity recorded for
+     this buffer (nil = main thread owns writes), and the
+     published snapshot root other threads may read.  Like
+     syntax_props_, internal state outside the per-buffer
+     variable block, marked explicitly in mark_buffer.  */
+  Lisp_Object owner_vm_;
+  Lisp_Object published_snap_;
+
   /* This structure holds the coordinates of the buffer contents
      in ordinary buffers.  In indirect buffers, this is not used.  */
   struct buffer_text own_text;
