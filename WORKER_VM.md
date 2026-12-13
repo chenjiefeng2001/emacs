@@ -8351,3 +8351,28 @@ green on a fresh direct run (444 tests, 0 unexpected,
 Files: `src/buffer.c` (`rope_leaf_chars', DEFVAR),
 `bench/worker_vm/egwalk_leafvar.el`,
 `bench/worker_vm/egwalk_leafvar_run.sh`.
+
+### 101. Leaf-size publish cost, paired runtime sweep (2026-12-14)
+
+Section 90 compared publish costs across rebuilds in
+separate sessions (~25 ms median at 4096 vs ~58 ms at
+512, machine load differing).  With the section 100
+runtime variable the comparison is paired: one binary,
+two alternating-order rounds of the section 69 stream
+bench (4000 ops, 3 seeds each) at leaf sizes 4096,
+1024, and 512, set via CRDT_LEAF_CHARS.
+
+Deliver-time medians (ms): 4096 -> 51.8 / 53.4;
+1024 -> 44.5 / 42.3; 512 -> 71.1 / 55.3 (round 1 / 2).
+Ranges overlap substantially (seed 111, the first timed
+call per process, is slowest at every setting), but the
+ordering within rounds is consistent: 1024 is never
+slower than 4096 and 512 is slowest or near-slowest in
+both rounds.  Combined with section 90's transfer
+numbers (one-line Merkle transfer 79% / 20% / 10% at
+4096 / 1024 / 512 on the section 85 text), 1024 stands
+as measured: no publish-cost penalty detectable against
+4096 in paired runs, 4x less one-line transfer.
+
+Files: `bench/worker_vm/egwalk_pstream.el`
+(CRDT_LEAF_CHARS env hook; default unchanged).

@@ -28,6 +28,9 @@
 (defvar egr--bad 0)
 (defvar egr--lines (string-to-number (or (getenv "CRDT_LINES") "600")))
 (defvar egr--ops (string-to-number (or (getenv "CRDT_OPS") "1000")))
+(when (getenv "CRDT_LEAF_CHARS")
+  (setq buffer-snapshot-rope--leaf-chars
+        (string-to-number (getenv "CRDT_LEAF_CHARS"))))
 
 (defun egr--check (name expected actual)
   (unless (equal expected actual)
