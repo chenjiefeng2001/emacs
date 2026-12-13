@@ -7521,3 +7521,62 @@ mechanisms); buffer suite green at section 77
 
 Files: `bench/worker_vm/egwalk_interact.el`,
 `bench/worker_vm/egwalk_interact_run.sh`.
+
+### 80. Streaming protocol under adversarial delivery (2026-12-14)
+
+`egwalk_stream.el` generalizes the simulation to four
+peers (A-D) with adversarial transport: partial gossip
+(60% of queued ops attempted per round), a partition
+({A B} vs {C D}, rounds 5-9), heal from round 20, and
+transport duplicates injected into peer inboxes
+(24 at full scale; receivers dedup by version vector).
+Edits are made from delivered views only.  Per round,
+every peer's known-set checkout via C delivery is
+checked against replay (100 closures, all pass), and
+generic stable-frontier pruning (section 78) runs
+every five rounds.
+
+Watermark behavior under partial gossip is a clean
+stall: the safe prefix is empty (wv = 0/0/0/0) at
+rounds 4/9/14/19 -- the clamp fixpoint cascades
+through parents recorded from stale views -- then
+folds all 4000 ops at round 24 once views converge.
+Pruning is correctness-neutral throughout (final
+views, conservation, and the bun cross-check agree);
+its benefit needs denser delivery than gossip gives.
+
+Streaming checks run on the shadow full oplog against
+the original base (the pruned live set is empty by
+then) under shuffled arrival: batch sizes 1/16/200
+give identical applied (4000), buffered (3961),
+maxdepth (3718), and effect-ops (3878); deliver times
+26-32 ms within one session (batch size is not a cost
+lever: the section 69 property under adversarial
+buffering).  Reversed (anti-causal) arrival buffers
+3996/4000 ops (maxdepth 3879) yet converges with
+pending=0.  Per-publish checkpoints: at 1/8..7/8
+arrival prefixes, C applied counts equal an
+independent Elisp causal closure (0,0,3,3,3,3,9) with
+pending = arrivals - applied exactly, and each prefix
+snapshot equals the closure replay -- publish
+boundaries are consistent, not just the final state.
+
+Duplicate delivery while buffered (first 50 arrivals
+sent twice back-to-back): final text, applied, and
+effect-ops are unaffected, but the C pending counter
+leaks exactly +1 per duplicated buffered arrival
+(pending=50 at both scales; buffered counts the
+duplicate).  The counter is not duplicate-safe;
+transports must dedup by op id (the simulation's
+receivers do).  Duplicates arriving after application
+are harmless.
+
+Export uses agent-generic parent counts ("A=n,...");
+the TS reference parser accepts both formats (old
+7-column exports unchanged).  Full-scale shadow oplog
+is byte-identical under the reference.  No C change;
+buffer suite green at section 77 (444 tests).
+
+Files: `bench/worker_vm/egwalk_stream.el`,
+`bench/worker_vm/egwalk_stream_run.sh`,
+`bench/worker_vm/egwalk_bun_ref.ts` (parser).

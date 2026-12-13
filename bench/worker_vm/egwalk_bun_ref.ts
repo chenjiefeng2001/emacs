@@ -5,6 +5,8 @@
 // Usage: bun run egwalk_bun_ref.ts <ops.tsv> <nlines> <out.txt>
 // TSV rows (from egwalk_xcausal.el CRDT_EXPORT):
 //   agent \t seq \t type \t pos \t parentCountA \t parentCountB \t text(\n escaped)
+// Section 80 format (agent-generic) also accepted:
+//   agent \t seq \t type \t pos \t "A=n,B=n,..." \t text(\n escaped)
 // Base text is reconstructed exactly as the Elisp bench formats it.
 // Parent frontier reps are derived from the per-agent counts.
 
@@ -25,14 +27,24 @@ for (const ln of lines) {
   if (ln === '') continue
   const parts = ln.split('\t')
   const [agent, seqS, type, posS, caS, cbS] = parts
-  const textEsc = parts[6] ?? ''
+  let textEsc = parts[6] ?? ''
   const seq = parseInt(seqS)
   const pos = parseInt(posS)
-  const ca = parseInt(caS)
-  const cb = parseInt(cbS)
   const parents: any[] = []
-  if (ca > 0) parents.push(['A', ca - 1])
-  if (cb > 0) parents.push(['B', cb - 1])
+  if (parts.length === 6 && parts[4].includes('=')) {
+    // Section 80 agent-generic format: "A=n,B=n,..." parent counts.
+    textEsc = parts[5] ?? ''
+    for (const kv of parts[4].split(',')) {
+      const [ag, cs] = kv.split('=')
+      const c = parseInt(cs)
+      if (c > 0) parents.push([ag, c - 1])
+    }
+  } else {
+    const ca = parseInt(caS)
+    const cb = parseInt(cbS)
+    if (ca > 0) parents.push(['A', ca - 1])
+    if (cb > 0) parents.push(['B', cb - 1])
+  }
   if (parents.length === 0) parents.push(['base', nlines - 1])
   const text = textEsc.replace(/\\n/g, '\n')
   if (type === 'ins') egw.pushOp(oplog, [agent, seq], parents, 'ins', pos, text)
