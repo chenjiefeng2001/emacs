@@ -7825,3 +7825,26 @@ No C change; buffer suite green at section 77
 
 Files: `bench/worker_vm/egwalk_remote.el`,
 `bench/worker_vm/egwalk_remote_run.sh`.
+
+### 86. Duplicate-arrival dedup in C delivery (2026-12-14)
+
+Fixes the pending-counter leak measured in section 80.
+`crdt_pd_arrive' now ignores an arrival whose op is
+already applied or already registered as a waiter
+(new `queued[]' tracking in `crdt_pdeliver_ctx',
+cleared on apply): a second buffered registration
+previously inflated pending by one per duplicate,
+because the wake path decrements pending only for ops
+not yet applied.  Convergence was never affected; the
+counter was.
+
+Verification (section 80 bench, smoke scale): the
+duplicates run (first 50 arrivals sent twice
+back-to-back while buffered) now reports buffered=387
+(was 437) and pending=0 (was 50), with applied=400,
+effect-ops=394, and final text unchanged; every other
+stream label is identical to the pre-fix run.
+Buffer suite green on a fresh run with this change
+(444 tests, 1 skipped).
+
+Files: `src/buffer.c` (crdt_pd_arrive/apply + ctx).

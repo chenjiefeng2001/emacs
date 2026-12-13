@@ -5036,6 +5036,7 @@ struct crdt_pdeliver_ctx
   Lisp_Object *agents;		/* agent string by index */
   ptrdiff_t *delivered_counts;
   bool *applied;
+  bool *queued;		/* section 86: op registered as waiter */
   struct egw_ctx rctx;		/* persistent replay context */
   ptrdiff_t *replay_cur;	/* replay prepare counts */
   bool *in_replay;		/* op already traversed by replay */
@@ -5065,6 +5066,7 @@ crdt_pd_apply (struct crdt_pdeliver_ctx *ctx, ptrdiff_t oi)
   if (ctx->applied[oi])
     return;
   ctx->applied[oi] = true;
+  ctx->queued[oi] = false;
   ctx->applied_count++;
   struct egw_op *op = &ctx->ops[oi];
   ctx->delivered_counts[op->agent_idx] = op->seq + 1;
@@ -5088,11 +5090,18 @@ crdt_pd_apply (struct crdt_pdeliver_ctx *ctx, ptrdiff_t oi)
 static void
 crdt_pd_arrive (struct crdt_pdeliver_ctx *ctx, ptrdiff_t oi)
 {
+  /* Section 86: duplicate arrivals are ignored.  A second
+     buffered registration would leak the pending count
+     (the wake path decrements pending only for ops not
+     yet applied, and the first registration applies it). */
+  if (ctx->applied[oi] || ctx->queued[oi])
+    return;
   if (crdt_pd_deps_met (ctx, oi))
     {
       crdt_pd_apply (ctx, oi);
       return;
     }
+  ctx->queued[oi] = true;
   ctx->buffered_once++;
   ctx->pending++;
   if (ctx->pending > ctx->max_depth)
@@ -5182,6 +5191,8 @@ Internal bench use (WORKER_VM.md section 67).  */)
 	  ctx.stride * sizeof *ctx.delivered_counts);
   ctx.applied = xnmalloc (nops + 1, sizeof *ctx.applied);
   memset (ctx.applied, 0, (nops + 1) * sizeof *ctx.applied);
+  ctx.queued = xnmalloc (nops + 1, sizeof *ctx.queued);
+  memset (ctx.queued, 0, (nops + 1) * sizeof *ctx.queued);
   ctx.waiters = CALLN (Fmake_hash_table, QCtest, Qequal);
   ctx.published_snap = Fbuffer_snapshot_fork (base_snap);
   for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
@@ -5209,6 +5220,7 @@ Internal bench use (WORKER_VM.md section 67).  */)
   xfree (ctx.agents);
   xfree (ctx.delivered_counts);
   xfree (ctx.applied);
+  xfree (ctx.queued);
   crdt_egw_free_ctx (&ctx.rctx);
   xfree (ctx.replay_cur);
   xfree (ctx.in_replay);
