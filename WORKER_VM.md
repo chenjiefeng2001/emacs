@@ -8652,3 +8652,38 @@ compared within one keying regime here).
 Files: `src/buffer.c` (`crdt_node_hash_hex', key DEFVAR,
 three hash sites), `bench/worker_vm/egwalk_b3key.el`,
 `bench/worker_vm/egwalk_b3key_run.sh`.
+
+### 112. Cooperative fibers with structured cancellation (2026-12-14)
+
+The section 84 scope discipline, single-threaded and
+deterministic: fibers are native Emacs generators
+(`iter-lambda' from generator.el, CPS-transformed)
+over workspace branches -- one fiber per file applies
+rename hunks to its forked branch, yielding after each
+hunk.  A round-robin scheduler steps each fiber up to a
+quantum per round; fibers check their scope chain
+(root/child, section 84) before each hunk and return
+'cancelled instead of 'done when it fires.
+
+Deterministic outcomes (200 lines/file, 20 hunks/file):
+quantum 3 x 4 rounds then root cancel -- every fiber
+applied exactly 12 hunks, none finished, bases
+byte-identical (branches never published), and
+re-scheduling cancelled fibers produces zero further
+steps.  Quantum 25 x 1 round -- all 8 fibers finish
+(20 yields each), branches carry the rename.  Yield
+overhead measured at 4.2-6.4 us per yield against
+0.14-0.37 us for a plain loop iteration (~17-30x), the
+CPS state-machine cost; batching hunks per yield (as
+sections 80/82 do) amortizes it.  All checks pass
+(bad=0).  Bench only; no C change.
+
+Limits: cooperative only -- a fiber that never yields
+cannot be cancelled (the section 84 threads remain the
+preemption-shaped tool, with timing races the fibers
+avoid); CPS forbids `iter-yield' inside unwind-protect
+forms; and single-threaded scheduling gives no
+parallelism, only determinism.
+
+Files: `bench/worker_vm/egwalk_fiber.el`,
+`bench/worker_vm/egwalk_fiber_run.sh`.
