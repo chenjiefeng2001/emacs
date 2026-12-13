@@ -4181,6 +4181,186 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
     Fputhash (ctx->recs[ctx->items[j]].id, make_fixnum (j), ctx->idxh);
 }
 
+
+/* Section 68 helpers shared by the replay DEFUNs and by
+   `crdt--pdeliver' (incremental replay across publishes).
+   Caller must have parked the arena: the parsed ops/records
+   arrays hold Lisp_Objects in malloc memory.  */
+
+static ptrdiff_t
+crdt_egw_register_agent (Lisp_Object agent_map, Lisp_Object agent,
+			 Lisp_Object **agents, ptrdiff_t *nagents,
+			 ptrdiff_t *cap)
+{
+  Lisp_Object v = Fgethash (agent, agent_map, Qnil);
+  if (!NILP (v))
+    return XFIXNUM (v);
+  ptrdiff_t idx = *nagents;
+  Fputhash (agent, make_fixnum (idx), agent_map);
+  if (idx >= *cap)
+    {
+      *cap = *cap ? *cap * 2 : 8;
+      *agents = xrealloc (*agents, *cap * sizeof **agents);
+    }
+  (*agents)[idx] = agent;
+  *nagents = idx + 1;
+  return idx;
+}
+
+static void
+crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
+		    ptrdiff_t *nops_out, Lisp_Object *opmap_out,
+		    Lisp_Object **agents_out, ptrdiff_t *nagents_out,
+		    ptrdiff_t **par_counts_out, ptrdiff_t *stride_out,
+		    Lisp_Object *id_anchor_out)
+{
+  ptrdiff_t nops = 0;
+  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail))
+    nops++;
+  struct egw_op *ops = xnmalloc (nops + 1, sizeof *ops);
+  Lisp_Object opmap = CALLN (Fmake_hash_table, QCtest, Qeq);
+  Lisp_Object agent_map = CALLN (Fmake_hash_table, QCtest, Qequal);
+  Lisp_Object *agents = NULL;
+  ptrdiff_t nagents = 0, agents_cap = 0;
+  Lisp_Object id_anchor = Qnil;
+  ptrdiff_t k = 0;
+  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail), k++)
+    {
+      Lisp_Object ov = XCAR (tail);
+      struct egw_op *op = &ops[k];
+      op->vec = ov;
+      op->agent = AREF (ov, 0);
+      op->agent_idx = crdt_egw_register_agent (agent_map, op->agent,
+					       &agents, &nagents,
+					       &agents_cap);
+      op->seq = XFIXNUM (AREF (ov, 1));
+      op->id = Fcons (op->agent, make_fixnum (op->seq));
+      id_anchor = Fcons (op->id, id_anchor);
+      op->parents = AREF (ov, 2);
+      for (Lisp_Object cell = op->parents; CONSP (cell);
+	   cell = XCDR (cell))
+	{
+	  Lisp_Object pair = XCAR (cell);
+	  if (CONSP (pair))
+	    crdt_egw_register_agent (agent_map, XCAR (pair), &agents,
+				     &nagents, &agents_cap);
+	}
+      op->is_del = crdt_sym_eq (AREF (ov, 3), "del");
+      op->pos = XFIXNUM (AREF (ov, 4));
+      op->text = AREF (ov, 5);
+      Fputhash (ov, make_fixnum (k), opmap);
+    }
+  ptrdiff_t stride = nagents > 0 ? nagents : 1;
+  ptrdiff_t *par_counts = xnmalloc ((nops + 1) * stride,
+				    sizeof *par_counts);
+  memset (par_counts, 0, (nops + 1) * stride * sizeof *par_counts);
+  for (ptrdiff_t i = 0; i < nops; i++)
+    for (Lisp_Object cell = ops[i].parents; CONSP (cell);
+	 cell = XCDR (cell))
+      {
+	Lisp_Object pair = XCAR (cell);
+	if (CONSP (pair))
+	  {
+	    Lisp_Object v = Fgethash (XCAR (pair), agent_map, Qnil);
+	    par_counts[i * stride + XFIXNUM (v)] = XFIXNUM (XCDR (pair));
+	  }
+      }
+  *ops_out = ops;
+  *nops_out = nops;
+  *opmap_out = opmap;
+  *agents_out = agents;
+  *nagents_out = nagents;
+  *par_counts_out = par_counts;
+  *stride_out = stride;
+  *id_anchor_out = id_anchor;
+}
+
+static void
+crdt_egw_init_ctx (struct egw_ctx *ctx, Lisp_Object base)
+{
+  memset (ctx, 0, sizeof *ctx);
+  ctx->rechash = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ctx->idxh = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ctx->deltargets = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ptrdiff_t nbase = 0;
+  for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
+    nbase++;
+  ctx->recs_cap = nbase + 16;
+  ctx->recs = xnmalloc (ctx->recs_cap, sizeof *ctx->recs);
+  ctx->items_cap = nbase + 16;
+  ctx->items = xnmalloc (ctx->items_cap, sizeof *ctx->items);
+  ptrdiff_t prev_rec = -1;
+  for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object b = XCAR (tail);
+      struct egw_rec *rec = &ctx->recs[ctx->nrecs];
+      rec->id = AREF (b, 0);
+      rec->text = AREF (b, 1);
+      rec->oleft = prev_rec;
+      rec->rparent = -1;
+      rec->cur = 0;
+      rec->end = 0;
+      Fputhash (rec->id, make_fixnum (ctx->nrecs), ctx->rechash);
+      Fputhash (rec->id, make_fixnum (ctx->nitems), ctx->idxh);
+      ctx->items[ctx->nitems++] = ctx->nrecs;
+      prev_rec = ctx->nrecs;
+      ctx->nrecs++;
+    }
+}
+
+static void
+crdt_egw_traverse (struct egw_ctx *ctx, struct egw_op *ops,
+		   ptrdiff_t nops, ptrdiff_t *par_counts,
+		   ptrdiff_t stride, ptrdiff_t *cur_counts,
+		   ptrdiff_t *indices, ptrdiff_t nindices)
+{
+  for (ptrdiff_t oi = 0; oi < nindices; oi++)
+    {
+      ptrdiff_t opi = indices[oi];
+      struct egw_op *op = &ops[opi];
+      ptrdiff_t *par = &par_counts[opi * stride];
+      for (ptrdiff_t i = nops - 1; i >= 0; i--)
+	{
+	  struct egw_op *o = &ops[i];
+	  if (o->seq < cur_counts[o->agent_idx]
+	      && !(o->seq < par[o->agent_idx]))
+	    crdt_egw_retreat1 (ctx, o);
+	}
+      for (ptrdiff_t i = 0; i < nops; i++)
+	{
+	  struct egw_op *o = &ops[i];
+	  if (!(o->seq < cur_counts[o->agent_idx])
+	      && o->seq < par[o->agent_idx])
+	    crdt_egw_advance1 (ctx, o);
+	}
+      crdt_egw_apply1 (ctx, op);
+      memcpy (cur_counts, par, stride * sizeof *cur_counts);
+      cur_counts[op->agent_idx] = op->seq + 1;
+    }
+}
+
+static Lisp_Object
+crdt_egw_visible_items (struct egw_ctx *ctx)
+{
+  Lisp_Object out = Qnil;
+  for (ptrdiff_t i = ctx->nitems - 1; i >= 0; i--)
+    if (ctx->recs[ctx->items[i]].end == 0)
+      {
+	Lisp_Object it = make_uninit_vector (2);
+	ASET (it, 0, ctx->recs[ctx->items[i]].id);
+	ASET (it, 1, ctx->recs[ctx->items[i]].text);
+	out = Fcons (it, out);
+      }
+  return out;
+}
+
+static void
+crdt_egw_free_ctx (struct egw_ctx *ctx)
+{
+  xfree (ctx->recs);
+  xfree (ctx->items);
+}
+
 /* Section 66: version diffs by integer count arrays.  Agents
    (from ops and parent alists) get small indices at parse time;
    per-op parent counts and the current-version counts are
@@ -4194,98 +4374,20 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
 #ifdef HAVE_MPS
   /* Ops/records arrays hold Lisp_Objects in malloc memory, which
      are not GC roots; MPS may move those objects and leave the
-     copies here stale.  Park the arena (no motion, no collection)
-     for the duration; released on return and on unwind.  */
+     copies here stale (section 67).  Park the arena (no motion,
+     no collection) for the duration; released on return and on
+     unwind.  */
   specpdl_ref crdt_park_count = SPECPDL_INDEX ();
   igc_park_arena ();
 #endif
+  struct egw_op *ops;
+  ptrdiff_t nops, nagents, stride;
+  Lisp_Object *agents, opmap, id_anchor;
+  ptrdiff_t *par_counts;
+  crdt_egw_parse_ops (storage, &ops, &nops, &opmap, &agents, &nagents,
+		      &par_counts, &stride, &id_anchor);
   struct egw_ctx ctx;
-  memset (&ctx, 0, sizeof ctx);
-  ctx.rechash = CALLN (Fmake_hash_table, QCtest, Qequal);
-  ctx.idxh = CALLN (Fmake_hash_table, QCtest, Qequal);
-  ctx.deltargets = CALLN (Fmake_hash_table, QCtest, Qequal);
-  Lisp_Object id_anchor = Qnil;
-  /* Base records: origin-left chain, right parent none.  */
-  ptrdiff_t nbase = 0;
-  for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
-    nbase++;
-  ctx.recs_cap = nbase + 16;
-  ctx.recs = xnmalloc (ctx.recs_cap, sizeof *ctx.recs);
-  ctx.items_cap = nbase + 16;
-  ctx.items = xnmalloc (ctx.items_cap, sizeof *ctx.items);
-  ptrdiff_t prev_rec = -1;
-  for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
-    {
-      Lisp_Object b = XCAR (tail);
-      struct egw_rec *rec = &ctx.recs[ctx.nrecs];
-      rec->id = AREF (b, 0);
-      rec->text = AREF (b, 1);
-      rec->oleft = prev_rec;
-      rec->rparent = -1;
-      rec->cur = 0;
-      rec->end = 0;
-      Fputhash (rec->id, make_fixnum (ctx.nrecs), ctx.rechash);
-      Fputhash (rec->id, make_fixnum (ctx.nitems), ctx.idxh);
-      ctx.items[ctx.nitems++] = ctx.nrecs;
-      prev_rec = ctx.nrecs;
-      ctx.nrecs++;
-    }
-  /* Parse storage ops; anchor created id conses against GC.  */
-  ptrdiff_t nops = 0;
-  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail))
-    nops++;
-  struct egw_op *ops = xnmalloc (nops + 1, sizeof *ops);
-  Lisp_Object opmap = CALLN (Fmake_hash_table, QCtest, Qeq);
-  Lisp_Object agent_map = CALLN (Fmake_hash_table, QCtest, Qequal);
-  ptrdiff_t nagents = 0;
-  ptrdiff_t k = 0;
-  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail), k++)
-    {
-      Lisp_Object ov = XCAR (tail);
-      struct egw_op *op = &ops[k];
-      op->agent = AREF (ov, 0);
-      {
-	Lisp_Object v = Fgethash (op->agent, agent_map, Qnil);
-	if (NILP (v))
-	  {
-	    v = make_fixnum (nagents++);
-	    Fputhash (op->agent, v, agent_map);
-	  }
-	op->agent_idx = XFIXNUM (v);
-      }
-      op->seq = XFIXNUM (AREF (ov, 1));
-      op->id = Fcons (op->agent, make_fixnum (op->seq));
-      id_anchor = Fcons (op->id, id_anchor);
-      op->parents = AREF (ov, 2);
-      for (Lisp_Object cell = op->parents; CONSP (cell); cell = XCDR (cell))
-	{
-	  Lisp_Object pair = XCAR (cell);
-	  if (CONSP (pair)
-	      && NILP (Fgethash (XCAR (pair), agent_map, Qnil)))
-	    Fputhash (XCAR (pair), make_fixnum (nagents++), agent_map);
-	}
-      op->is_del = crdt_sym_eq (AREF (ov, 3), "del");
-      op->pos = XFIXNUM (AREF (ov, 4));
-      op->text = AREF (ov, 5);
-      Fputhash (ov, make_fixnum (k), opmap);
-    }
-  ptrdiff_t stride = nagents > 0 ? nagents : 1;
-  ptrdiff_t *par_counts = xnmalloc ((nops + 1) * stride,
-				    sizeof *par_counts);
-  memset (par_counts, 0, (nops + 1) * stride * sizeof *par_counts);
-  ptrdiff_t *cur_counts = xnmalloc (stride, sizeof *cur_counts);
-  memset (cur_counts, 0, stride * sizeof *cur_counts);
-  for (ptrdiff_t i = 0; i < nops; i++)
-    for (Lisp_Object cell = ops[i].parents; CONSP (cell);
-	 cell = XCDR (cell))
-      {
-	Lisp_Object pair = XCAR (cell);
-	if (CONSP (pair))
-	  {
-	    Lisp_Object v = Fgethash (XCAR (pair), agent_map, Qnil);
-	    par_counts[i * stride + XFIXNUM (v)] = XFIXNUM (XCDR (pair));
-	  }
-      }
+  crdt_egw_init_ctx (&ctx, base);
   ptrdiff_t *order_idx = xnmalloc (nops + 1, sizeof *order_idx);
   ptrdiff_t norder = 0;
   for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
@@ -4295,43 +4397,13 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
 	error ("crdt-egw: order op not in storage");
       order_idx[norder++] = XFIXNUM (v);
     }
-  for (ptrdiff_t oi = 0; oi < norder; oi++)
-    {
-      ptrdiff_t opi = order_idx[oi];
-      struct egw_op *op = &ops[opi];
-      ptrdiff_t *par = &par_counts[opi * stride];
-      for (ptrdiff_t i = nops - 1; i >= 0; i--)
-	{
-	  struct egw_op *o = &ops[i];
-	  if (o->seq < cur_counts[o->agent_idx]
-	      && !(o->seq < par[o->agent_idx]))
-	    crdt_egw_retreat1 (&ctx, o);
-	}
-      for (ptrdiff_t i = 0; i < nops; i++)
-	{
-	  struct egw_op *o = &ops[i];
-	  if (!(o->seq < cur_counts[o->agent_idx])
-	      && o->seq < par[o->agent_idx])
-	    crdt_egw_advance1 (&ctx, o);
-	}
-      crdt_egw_apply1 (&ctx, op);
-      memcpy (cur_counts, par, stride * sizeof *cur_counts);
-      cur_counts[op->agent_idx] = op->seq + 1;
-    }
+  ptrdiff_t *cur_counts = xnmalloc (stride, sizeof *cur_counts);
+  memset (cur_counts, 0, stride * sizeof *cur_counts);
+  crdt_egw_traverse (&ctx, ops, nops, par_counts, stride, cur_counts,
+		     order_idx, norder);
   Lisp_Object result;
   if (want_items)
-    {
-      Lisp_Object out = Qnil;
-      for (ptrdiff_t i = ctx.nitems - 1; i >= 0; i--)
-	if (ctx.recs[ctx.items[i]].end == 0)
-	  {
-	    Lisp_Object it = make_uninit_vector (2);
-	    ASET (it, 0, ctx.recs[ctx.items[i]].id);
-	    ASET (it, 1, ctx.recs[ctx.items[i]].text);
-	    out = Fcons (it, out);
-	  }
-      result = out;
-    }
+    result = crdt_egw_visible_items (&ctx);
   else
     {
       ptrdiff_t ntexts = 0;
@@ -4349,9 +4421,9 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   xfree (par_counts);
   xfree (cur_counts);
   xfree (ops);
+  xfree (agents);
   xfree (order_idx);
-  xfree (ctx.recs);
-  xfree (ctx.items);
+  crdt_egw_free_ctx (&ctx);
 #ifdef HAVE_MPS
   unbind_to (crdt_park_count, Qnil);
 #endif
@@ -4399,6 +4471,9 @@ struct crdt_pdeliver_ctx
   Lisp_Object *agents;		/* agent string by index */
   ptrdiff_t *delivered_counts;
   bool *applied;
+  struct egw_ctx rctx;		/* persistent replay context */
+  ptrdiff_t *replay_cur;	/* replay prepare counts */
+  bool *in_replay;		/* op already traversed by replay */
   Lisp_Object waiters;
   Lisp_Object base_pairs;
   Lisp_Object published_snap;
@@ -4471,12 +4546,22 @@ crdt_pd_arrive (struct crdt_pdeliver_ctx *ctx, ptrdiff_t oi)
 static void
 crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
 {
-  Lisp_Object pool = Qnil;
-  for (ptrdiff_t i = ctx->nops - 1; i >= 0; i--)
-    if (ctx->applied[i])
-      pool = Fcons (ctx->ops[i].vec, pool);
-  Lisp_Object merged = crdt_egwalk_replay_impl (ctx->base_pairs, pool,
-						pool, true);
+  /* Incremental replay (section 68): traverse only ops applied
+     since the last publish, in storage order, continuing the
+     persistent replay context.  The concatenation of per-batch
+     traversals is a topological order of the delivered pool,
+     so the visible sequence matches a from-scratch replay.  */
+  ptrdiff_t *delta = xnmalloc (ctx->nops + 1, sizeof *delta);
+  ptrdiff_t ndelta = 0;
+  for (ptrdiff_t i = 0; i < ctx->nops; i++)
+    if (ctx->applied[i] && !ctx->in_replay[i])
+      delta[ndelta++] = i;
+  crdt_egw_traverse (&ctx->rctx, ctx->ops, ctx->nops, ctx->par_counts,
+		     ctx->stride, ctx->replay_cur, delta, ndelta);
+  for (ptrdiff_t i = 0; i < ndelta; i++)
+    ctx->in_replay[delta[i]] = true;
+  xfree (delta);
+  Lisp_Object merged = crdt_egw_visible_items (&ctx->rctx);
   Lisp_Object mv = VECTORP (merged) ? merged : CALLN (Fvconcat, merged);
   Lisp_Object runs = crdt_publish_runs (ctx->published_items, mv);
   Lisp_Object cur = ctx->published_snap;
@@ -4493,26 +4578,6 @@ crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
   ctx->published_items = mv;
   ctx->runs_total += nruns;
   ctx->last_pub = ctx->applied_count;
-}
-
-static ptrdiff_t
-crdt_pd_register_agent (Lisp_Object agent_map, Lisp_Object agent,
-			Lisp_Object **agents, ptrdiff_t *nagents,
-			ptrdiff_t *cap)
-{
-  Lisp_Object v = Fgethash (agent, agent_map, Qnil);
-  if (!NILP (v))
-    return XFIXNUM (v);
-  ptrdiff_t idx = *nagents;
-  Fputhash (agent, make_fixnum (idx), agent_map);
-  if (idx >= *cap)
-    {
-      *cap = *cap ? *cap * 2 : 8;
-      *agents = xrealloc (*agents, *cap * sizeof **agents);
-    }
-  (*agents)[idx] = agent;
-  *nagents = idx + 1;
-  return idx;
 }
 
 DEFUN ("crdt--pdeliver", Fcrdt__pdeliver, Scrdt__pdeliver, 5, 5, 0,
@@ -4533,60 +4598,18 @@ Internal bench use (WORKER_VM.md section 67).  */)
   memset (&ctx, 0, sizeof ctx);
   ctx.base_pairs = base_pairs;
   ctx.batch = XFIXNUM (batch);
-  Lisp_Object id_anchor = Qnil;
-  ptrdiff_t nops = 0;
-  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail))
-    nops++;
-  ctx.nops = nops;
-  ctx.ops = xnmalloc (nops + 1, sizeof *ctx.ops);
-  Lisp_Object opmap = CALLN (Fmake_hash_table, QCtest, Qeq);
-  Lisp_Object agent_map = CALLN (Fmake_hash_table, QCtest, Qequal);
-  ptrdiff_t agents_cap = 0;
-  ptrdiff_t k = 0;
-  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail), k++)
-    {
-      Lisp_Object ov = XCAR (tail);
-      struct egw_op *op = &ctx.ops[k];
-      op->vec = ov;
-      op->agent = AREF (ov, 0);
-      op->agent_idx = crdt_pd_register_agent (agent_map, op->agent,
-					      &ctx.agents,
-					      &ctx.nagents,
-					      &agents_cap);
-      op->seq = XFIXNUM (AREF (ov, 1));
-      op->id = Fcons (op->agent, make_fixnum (op->seq));
-      id_anchor = Fcons (op->id, id_anchor);
-      op->parents = AREF (ov, 2);
-      for (Lisp_Object cell = op->parents; CONSP (cell);
-	   cell = XCDR (cell))
-	{
-	  Lisp_Object pair = XCAR (cell);
-	  if (CONSP (pair))
-	    crdt_pd_register_agent (agent_map, XCAR (pair), &ctx.agents,
-				    &ctx.nagents, &agents_cap);
-	}
-      op->is_del = crdt_sym_eq (AREF (ov, 3), "del");
-      op->pos = XFIXNUM (AREF (ov, 4));
-      op->text = AREF (ov, 5);
-      Fputhash (ov, make_fixnum (k), opmap);
-    }
-  ctx.stride = ctx.nagents > 0 ? ctx.nagents : 1;
-  ctx.par_counts = xnmalloc ((nops + 1) * ctx.stride,
-			     sizeof *ctx.par_counts);
-  memset (ctx.par_counts, 0,
-	  (nops + 1) * ctx.stride * sizeof *ctx.par_counts);
-  for (ptrdiff_t i = 0; i < nops; i++)
-    for (Lisp_Object cell = ctx.ops[i].parents; CONSP (cell);
-	 cell = XCDR (cell))
-      {
-	Lisp_Object pair = XCAR (cell);
-	if (CONSP (pair))
-	  {
-	    Lisp_Object v = Fgethash (XCAR (pair), agent_map, Qnil);
-	    ctx.par_counts[i * ctx.stride + XFIXNUM (v)]
-	      = XFIXNUM (XCDR (pair));
-	  }
-      }
+  Lisp_Object opmap, id_anchor;
+  crdt_egw_parse_ops (storage, &ctx.ops, &ctx.nops, &opmap,
+		      &ctx.agents, &ctx.nagents, &ctx.par_counts,
+		      &ctx.stride, &id_anchor);
+  ptrdiff_t nops = ctx.nops;
+  (void) id_anchor;
+  /* Persistent replay context for incremental publishes.  */
+  crdt_egw_init_ctx (&ctx.rctx, base_pairs);
+  ctx.replay_cur = xnmalloc (ctx.stride, sizeof *ctx.replay_cur);
+  memset (ctx.replay_cur, 0, ctx.stride * sizeof *ctx.replay_cur);
+  ctx.in_replay = xnmalloc (nops + 1, sizeof *ctx.in_replay);
+  memset (ctx.in_replay, 0, (nops + 1) * sizeof *ctx.in_replay);
   ctx.delivered_counts = xnmalloc (ctx.stride,
 				   sizeof *ctx.delivered_counts);
   memset (ctx.delivered_counts, 0,
@@ -4619,6 +4642,9 @@ Internal bench use (WORKER_VM.md section 67).  */)
   xfree (ctx.agents);
   xfree (ctx.delivered_counts);
   xfree (ctx.applied);
+  crdt_egw_free_ctx (&ctx.rctx);
+  xfree (ctx.replay_cur);
+  xfree (ctx.in_replay);
 #ifdef HAVE_MPS
   unbind_to (crdt_park_count, Qnil);
 #endif

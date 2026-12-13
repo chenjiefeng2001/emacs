@@ -6947,3 +6947,48 @@ loop above before the fix and has not recurred since
 Files: `src/buffer.c` (`crdt--pdeliver`, arena parking),
 `bench/worker_vm/egwalk_pdeliver_c.el`,
 `bench/worker_vm/egwalk_pdeliver_c_run.sh`.
+
+### 68. Incremental replay across publishes (2026-12-13)
+
+Section 67's remaining cost was eleven cumulative-pool
+replays.  This section makes publish incremental: the
+replay context (records, items, hashes, prepare counts)
+persists in `crdt--pdeliver` across batches, and each
+publish traverses only the ops applied since the last
+publish (in storage order).  The concatenation of
+per-batch traversals is a topological order of the
+delivered pool, so by the section 63 any-order
+guarantee the visible sequence matches a from-scratch
+replay at every publish — verified below by identical
+counts.  To share code, the replay impl was factored
+into parse / init-context / traverse / visible-items
+helpers used by both the section 64 DEFUNs (behavior
+unchanged; section 64 bench still byte-equal at smoke
+scale) and the delivery loop; each op is now applied
+exactly once across all publishes.
+
+Full scale (600 lines, 2000 ops, batch 200; two runs):
+
+| seed | deliver ms (run1/run2) | buffered/maxdepth | runs |
+| --- | --- | --- | --- |
+| 111 | 95.00 / 95.79 | 1982/1942 | 1305 |
+| 222222 | 70.75 / 83.69 | 1987/1955 | 1011 |
+| 3333333 | 90.17 / 91.60 | 1983/1925 | 1216 |
+
+Against section 67's 145-240 ms this is about 2x, with
+buffered/maxdepth/runs identical seed for seed.  What
+remains: the traverse diff still scans all ops per
+traversed op (integer compares; one full replay's
+worth in total, about 45 ms of the budget), integrate
+scans, and per-publish O(items) visible-list builds and
+publish-runs diffs.  The paper's own output model
+avoids the last two: apply emits transformed ops in
+effect-view indexes, applied directly to the document
+rope per op with no item-list diffing — that, and a
+frontier (range) diff in traverse replacing the full
+scan, are the next candidates.
+
+Files: `src/buffer.c` (replay helpers, incremental
+`crdt--pdeliver` publish).  No bench change (same
+`egwalk_pdeliver_c` runner/interface); buffer suite
+re-run green (444 tests, 1 skipped).
