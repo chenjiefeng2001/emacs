@@ -3288,6 +3288,7 @@ vectors [:del ID ...] with the same trailing fields.  Returns the
 visible items in walk order.  Internal bench use.  */)
   (Lisp_Object base_items, Lisp_Object ops)
 {
+  crdt_check_capability ("publish");
   return crdt_walk_merge (base_items, ops);
 }
 
@@ -3408,6 +3409,7 @@ can be applied in order with `buffer-snapshot-replace'.  Internal
 bench use.  */)
   (Lisp_Object prev_items, Lisp_Object new_items)
 {
+  crdt_check_capability ("publish");
   return crdt_publish_runs (prev_items, new_items);
 }
 
@@ -3585,6 +3587,7 @@ items plus OP are re-inserted in canonical order by the indexed
 scan.  Internal bench use (WORKER_VM.md section 59).  */)
   (Lisp_Object doc, Lisp_Object op)
 {
+  crdt_check_capability ("publish");
 #ifdef HAVE_MPS
   /* Items/segment arrays hold Lisp_Objects in malloc memory;
      park the arena so MPS cannot move them (see section 67).  */
@@ -3802,6 +3805,7 @@ MERGED-ITEMS].  Internal bench use (WORKER_VM.md section 60).  */)
   (Lisp_Object published_snap, Lisp_Object published_items,
    Lisp_Object base_items, Lisp_Object ops)
 {
+  crdt_check_capability ("publish");
   return crdt_publish_batch_impl (published_snap, published_items,
 				   base_items, ops);
 }
@@ -3931,6 +3935,7 @@ Internal bench use (WORKER_VM.md section 61).  */)
   (Lisp_Object base_snap, Lisp_Object base_items,
    Lisp_Object ops, Lisp_Object batch)
 {
+  crdt_check_capability ("deliver");
   struct crdt_deliver_ctx ctx;
   ctx.delivered = CALLN (Fmake_hash_table, QCtest, Qequal);
   ctx.waiters = CALLN (Fmake_hash_table, QCtest, Qequal);
@@ -4962,6 +4967,7 @@ static Lisp_Object
 crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
 			 Lisp_Object order, bool want_items)
 {
+  crdt_check_capability ("deliver");
 #ifdef HAVE_MPS
   /* Ops/records arrays hold Lisp_Objects in malloc memory, which
      are not GC roots; MPS may move those objects and leave the

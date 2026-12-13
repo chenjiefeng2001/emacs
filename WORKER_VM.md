@@ -8190,3 +8190,37 @@ Files: `src/buffer.c` (gates in
 `set-buffer-published-snapshot' and
 `buffer-snapshot-replace'), `bench/worker_vm/egwalk_cap2.el`,
 `bench/worker_vm/egwalk_cap2_run.sh`.
+
+### 96. Capability gates on the remaining CRDT entry points (2026-12-14)
+
+Extends sections 94-95 to every remaining `crdt--*'
+entry point.  Gates sit in the DEFUN wrappers (internal
+calls are not re-gated, so `crdt--deliver' publishing via
+the batch impl needs only its own `deliver' capability):
+
+  publish-gated: crdt--walk-merge-sorted,
+                 crdt--publish-runs, crdt--repair-insert,
+                 crdt--publish-batch
+  deliver-gated: crdt--deliver, crdt--egwalk-replay,
+                 crdt--egwalk-replay-items
+
+`egwalk_cap3.el` runs the full matrix with minimal
+valid arguments per entry: nil capabilities allow all
+seven; ((publish . t)) allows the publish four and
+denies the deliver three; ((deliver . t)) conversely.
+All 21 checks pass (bad=0).  Buffer suite green on a
+fresh direct run (444 tests, 0 unexpected, 1 skipped);
+the section 80 stream bench, which exercises replay
+and pdeliver under nil capabilities, is unchanged.
+
+Limits unchanged from section 95: non-CRDT primitives
+(direct editing, process, network) remain ungated, and
+within a VM the mask is setq-discipline.  What is
+complete now is coverage of the CRDT surface itself:
+every entry point that computes, merges, repairs, or
+publishes under the worker-VM protocol checks the
+calling VM's mask first.
+
+Files: `src/buffer.c` (gates in the six DEFUN wrappers
+and replay impl), `bench/worker_vm/egwalk_cap3.el`,
+`bench/worker_vm/egwalk_cap3_run.sh`.
