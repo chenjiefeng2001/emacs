@@ -85,7 +85,8 @@
            (th (make-thread
                 (lambda ()
                   (setq crdt-vm-capabilities nil)
-                  (buffer-publish-edits buf hunks2 'worker-iso)
+                  (buffer-publish-edits buf hunks2 'worker-iso
+                                        (buffer-published-snapshot buf))
                   (setq result
                         (buffer-snapshot-text
                          (buffer-published-snapshot buf))))

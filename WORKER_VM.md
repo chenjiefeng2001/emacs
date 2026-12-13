@@ -8425,3 +8425,29 @@ harmless either way.  No code change beyond the bench
 comment; no new bench file (probes were one-off).
 
 Files: `bench/worker_vm/gc_cost.el` (comment).
+
+### 104. Full regression sweep over sections 86-103 (2026-12-14)
+
+One pass over every bench touched by the C changes of
+sections 86-103, at smoke scale, on current HEAD:
+stream, cancel, workspace, interact, owner, pubroot,
+pubedit, pubopt, cap, cap2, cap3, remote, scene, scope,
+redraw, leafvar, parseleak, leak -- 18 runners, each
+requiring its CRDT|done line with bad=0.
+
+First pass: 17/18 green; egwalk_cap failed bad=1.
+Cause is a bench/protocol interaction, not a C defect:
+the section 94 isolated-thread publish omitted the
+expected-root argument, which section 97 now rightly
+rejects once a root is recorded (the thread's publish
+was correctly refused).  The bench thread now passes
+the current root, and the re-sweep is 18/18 bad=0.
+
+Not in the sweep: gc_cost (long; run whole in section
+103), full-scale variants (each section ran its own),
+and the buffer suite (run fresh per C section; green
+444/0/1 most recently at section 98's build, unchanged
+C since except sections 99-103 which touched no C).
+
+Files: `bench/worker_vm/egwalk_cap.el` (expected-root
+argument in the isolated-thread publish).
