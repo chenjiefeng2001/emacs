@@ -7188,3 +7188,44 @@ stop growing with the document.
 
 Files: `src/buffer.c` (arena/blocked replay storage).
 No bench change.
+
+### 73. Cross-causal workload validated three ways (2026-12-13)
+
+Sections 63-72 workloads never leave a replica's own
+chain: parents mention only the creator's previous ops,
+so advance/retreat only ever switch between two
+independent branches.  This section generates genuinely
+cross-causal histories and validates them three ways.
+
+Generator (`egwalk_xcausal.el`): two replicas over one
+oplog; each step picks a replica (by high LCG bits —
+the low bit of this LCG alternates deterministically
+with the fixed per-step consumption and otherwise
+selects one replica forever, caught by zero
+cross-parent counts in the first export), syncs its
+version vector from the other with probability 35%,
+then inserts (80%) or deletes at a random position of
+its current view.  Views are computed with the C
+replay over known ops; op parents are the replica's
+version-vector snapshot.  Cross-parent share: smoke
+92/100 ops have both parents nonzero (42 A-ops with a
+B parent, 50 B-ops with an A parent); full scale
+1992/2000 (1015 / 977).
+
+Validation: the Elisp port traverse (storage order
+and a Kahn-shuffled causal order at smoke scale), the
+C replay, and the TypeScript reference checkout
+(`egwalk_bun_ref.ts`, driven by an exported TSV) are
+byte-identical at smoke (100 ops) and full scale
+(2000 ops, 600-line base).  Delivery through
+`crdt--pdeliver` over shuffled arrivals converges on
+all seeds (`bad=0`, pending=0); full-scale deliver
+47.49-127.23 ms with buffered 1988-1992 (cross deps
+make nearly every op wait).  Advance/retreat across
+genuinely concurrent branches are now exercised at
+scale, with no divergence from the reference.
+
+Files: `bench/worker_vm/egwalk_xcausal.el`,
+`bench/worker_vm/egwalk_xcausal_run.sh`,
+`bench/worker_vm/egwalk_bun_ref.ts`.  No C change;
+buffer suite green at section 72 (444 tests).
