@@ -7580,3 +7580,59 @@ buffer suite green at section 77 (444 tests).
 Files: `bench/worker_vm/egwalk_stream.el`,
 `bench/worker_vm/egwalk_stream_run.sh`,
 `bench/worker_vm/egwalk_bun_ref.ts` (parser).
+
+### 81. Snapshot-authoritative publishing, redraw throttling (2026-12-14)
+
+Scope first: replacing the gap buffer with rope storage
+as the primary buffer text store is NOT done here (it
+would touch every BUF_TEXT fast path in buffer.c,
+insert/delete, narrowing, undo records, redisplay --
+a multi-subsystem migration, not a bench slice).
+What this section prototypes and measures is the
+publishing path such a migration needs: the snapshot
+rope is authoritative, the live buffer is a materialized
+view, and publishes to the view are throttled.
+
+`egwalk_redraw.el` generates a sequential single-author
+effect stream (4000 record insert/delete effects over
+600 lines; each effect one hunk in evolving
+coordinates, expected cursor tracked by the section 79
+map), folds it into a snapshot lineage with
+`buffer-snapshot-replace' (918 ms for 4000 effects in
+an Elisp loop; production streams effects in C during
+delivery, section 69), then drives three live-buffer
+policies.  A: apply + point-restore per effect
+(4000 publishes, 65.7 ms).  B: apply raw per effect,
+restore/check only at 8 checkpoints (8 publishes,
+38.9 ms).  C: at checkpoints, replace live text with
+snapshot-text wholesale (8 materializations, 9.0 ms).
+All checkpoint texts and cursor offsets match the
+generation model exactly (bad=0, both scales).
+
+Findings: per-effect point restoration is ~40% of
+live-apply cost, so throttling restores to publish
+points (B) is a free win at identical edit counts.
+Full materialization (C) is cheapest at this scale
+(~48 KB text): its O(chars) per publish undercuts
+4000 gap-buffer edits plus restores; the crossover
+moves with buffer size and publish rate, and only
+this operating point is measured.  Materialization
+cannot carry markers: erase+insert strands them, so
+the throttle layer must maintain map state per effect
+(cheap: one single-hunk map) and re-anchor cursor and
+markers explicitly at publish -- C demonstrates the
+re-anchor.  Snapshot texts at checkpoints equal the
+model at every throttled publish, i.e. intermediate
+live states are always valid past snapshots.
+
+Remaining for rope-primary storage: a text-storage
+abstraction over the gap buffer and its fast paths,
+narrowing/undo/redisplay consumers of raw text, and
+the marker/overlay invariant maintenance -- the
+publishing prototype above is the worker-buffer half
+of that migration (snapshot authoritative, buffer a
+view), deliberately bench-level.  No C change; buffer
+suite green at section 77 (444 tests).
+
+Files: `bench/worker_vm/egwalk_redraw.el`,
+`bench/worker_vm/egwalk_redraw_run.sh`.
