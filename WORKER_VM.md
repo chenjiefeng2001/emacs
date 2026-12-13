@@ -6992,3 +6992,54 @@ Files: `src/buffer.c` (replay helpers, incremental
 `crdt--pdeliver` publish).  No bench change (same
 `egwalk_pdeliver_c` runner/interface); buffer suite
 re-run green (444 tests, 1 skipped).
+
+### 69. Effect-index streaming publish (2026-12-13)
+
+Publish now follows the paper's own output model
+(section 3.2): during traversal, each applied op emits
+a transformed op in effect-view coordinates, applied
+directly to the snapshot rope.  Inserts emit at the
+character offset of their final item position (visible
+records before it); deletes emit only when the victim
+is still visible in the effect view (concurrent
+double-deletes emit nothing) at the victim's offset.
+The per-publish visible-list rebuild and the
+publish-runs diff of sections 66-68 are gone from
+`crdt--pdeliver`; the published snapshot is maintained
+by construction equal to the replay's visible records.
+The replay DEFUNs are unchanged in behavior (streaming
+is opt-in via a context snapshot field, nil for them);
+section 64 bench still byte-equal at smoke scale.
+
+Bench `egwalk_pstream.el` (section 67's, relabeled):
+full scale (600 lines, 2000 ops) at batch 200, two runs:
+
+| seed | deliver ms (run1/run2) | effect ops |
+| --- | --- | --- |
+| 111 | 95.77 / 95.75 | 1966 |
+| 222222 | 83.41 / 72.52 | 1966 |
+| 3333333 | 74.74 / 71.99 | 1966 |
+
+Buffered/maxdepth identical to sections 67-68; final
+snapshot text equals the oneshot replay (`bad=0`).
+Effect op count is seed-independent (every insert
+emits; a delete emits unless its victim was already
+deleted in effect view).  At batch 200 the times match
+section 68's 71-96 ms — streaming replaces ~1300
+diff-run replaces with 1966 effect replaces and drops
+the O(items) rebuilds, a wash at this batch size.  The
+point is the batch knob: at batch 1 (publish after
+every applied op) the same run costs 78-97 ms —
+per-op freshness is free at this scale, because a
+delta publish is one op's traverse diff and one rope
+replace.  (Offline bench caveat as before: arrival-rate
+latency and the section 8 UI gate are unmeasured.)
+
+Buffer suite re-run green (444 tests, 1 skipped).
+Next candidate: frontier/range diff in traverse
+(replacing the full O(nops) scan per op with version
+range arithmetic, as in the reference causal graph).
+
+Files: `src/buffer.c` (effect emission in apply,
+streaming `crdt_pd_publish`), `bench/worker_vm/egwalk_pstream.el`,
+`bench/worker_vm/egwalk_pstream_run.sh`.

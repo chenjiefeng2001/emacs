@@ -3988,6 +3988,8 @@ struct egw_ctx
   Lisp_Object rechash;		/* id -> rec index */
   Lisp_Object idxh;		/* id -> item index */
   Lisp_Object deltargets;	/* op id -> target rec index */
+  Lisp_Object effect_snap;	/* streaming output snapshot or nil */
+  ptrdiff_t effect_ops;		/* effect ops emitted so far */
 };
 
 static bool
@@ -4088,6 +4090,18 @@ crdt_egw_retreat1 (struct egw_ctx *ctx, struct egw_op *op)
     }
 }
 
+/* Character offset of ITEMIDX in the effect view (sum of text
+   lengths of visible records before it).  Section 69.  */
+static ptrdiff_t
+crdt_egw_effect_char_off (struct egw_ctx *ctx, ptrdiff_t itemidx)
+{
+  ptrdiff_t off = 0;
+  for (ptrdiff_t i = 0; i < itemidx; i++)
+    if (ctx->recs[ctx->items[i]].end == 0)
+      off += SCHARS (ctx->recs[ctx->items[i]].text);
+  return off;
+}
+
 static void
 crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
 {
@@ -4099,9 +4113,19 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
       if (idx >= ctx->nitems)
 	error ("crdt-egw: delete falls off end");
       ptrdiff_t ri = ctx->items[idx];
+      bool was_visible = ctx->recs[ri].end == 0;
+      Lisp_Object victim_text = ctx->recs[ri].text;
       ctx->recs[ri].cur = 1;
       ctx->recs[ri].end = 1;
       Fputhash (op->id, make_fixnum (ri), ctx->deltargets);
+      if (was_visible && !NILP (ctx->effect_snap))
+	{
+	  ptrdiff_t beg = crdt_egw_effect_char_off (ctx, idx);
+	  ctx->effect_snap = crdt_snapshot_replace (ctx->effect_snap, beg,
+						    beg + SCHARS (victim_text),
+						    make_string ("", 0));
+	  ctx->effect_ops++;
+	}
       return;
     }
   ptrdiff_t oleft = idx == 0 ? -1 : ctx->items[idx - 1];
@@ -4179,6 +4203,13 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
   ctx->nitems++;
   for (ptrdiff_t j = idx; j < ctx->nitems; j++)
     Fputhash (ctx->recs[ctx->items[j]].id, make_fixnum (j), ctx->idxh);
+  if (!NILP (ctx->effect_snap))
+    {
+      ptrdiff_t beg = crdt_egw_effect_char_off (ctx, idx);
+      ctx->effect_snap = crdt_snapshot_replace (ctx->effect_snap, beg,
+						beg, op->text);
+      ctx->effect_ops++;
+    }
 }
 
 
@@ -4279,6 +4310,7 @@ static void
 crdt_egw_init_ctx (struct egw_ctx *ctx, Lisp_Object base)
 {
   memset (ctx, 0, sizeof *ctx);
+  ctx->effect_snap = Qnil;
   ctx->rechash = CALLN (Fmake_hash_table, QCtest, Qequal);
   ctx->idxh = CALLN (Fmake_hash_table, QCtest, Qequal);
   ctx->deltargets = CALLN (Fmake_hash_table, QCtest, Qequal);
@@ -4477,7 +4509,7 @@ struct crdt_pdeliver_ctx
   Lisp_Object waiters;
   Lisp_Object base_pairs;
   Lisp_Object published_snap;
-  Lisp_Object published_items;
+  ptrdiff_t effect_ops_done;
   ptrdiff_t applied_count, buffered_once, pending, max_depth;
   ptrdiff_t last_pub, runs_total, batch;
 };
@@ -4546,46 +4578,39 @@ crdt_pd_arrive (struct crdt_pdeliver_ctx *ctx, ptrdiff_t oi)
 static void
 crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
 {
-  /* Incremental replay (section 68): traverse only ops applied
-     since the last publish, in storage order, continuing the
-     persistent replay context.  The concatenation of per-batch
-     traversals is a topological order of the delivered pool,
-     so the visible sequence matches a from-scratch replay.  */
+  /* Incremental replay with effect-index streaming (section 69):
+     traverse only ops applied since the last publish, in storage
+     order, continuing the persistent replay context; apply1
+     emits each transformed op directly onto the snapshot rope
+     at its effect index.  No visible-list rebuild and no
+     publish-runs diff.  The published snapshot always equals
+     the visible records of the replay context.  */
   ptrdiff_t *delta = xnmalloc (ctx->nops + 1, sizeof *delta);
   ptrdiff_t ndelta = 0;
   for (ptrdiff_t i = 0; i < ctx->nops; i++)
     if (ctx->applied[i] && !ctx->in_replay[i])
       delta[ndelta++] = i;
+  ctx->rctx.effect_snap = ctx->published_snap;
   crdt_egw_traverse (&ctx->rctx, ctx->ops, ctx->nops, ctx->par_counts,
 		     ctx->stride, ctx->replay_cur, delta, ndelta);
   for (ptrdiff_t i = 0; i < ndelta; i++)
     ctx->in_replay[delta[i]] = true;
   xfree (delta);
-  Lisp_Object merged = crdt_egw_visible_items (&ctx->rctx);
-  Lisp_Object mv = VECTORP (merged) ? merged : CALLN (Fvconcat, merged);
-  Lisp_Object runs = crdt_publish_runs (ctx->published_items, mv);
-  Lisp_Object cur = ctx->published_snap;
-  ptrdiff_t nruns = 0;
-  for (Lisp_Object tail = runs; CONSP (tail); tail = XCDR (tail))
-    {
-      Lisp_Object run = XCAR (tail);
-      cur = crdt_snapshot_replace (cur, XFIXNUM (AREF (run, 0)),
-				   XFIXNUM (AREF (run, 1)),
-				   AREF (run, 2));
-      nruns++;
-    }
-  ctx->published_snap = cur;
-  ctx->published_items = mv;
-  ctx->runs_total += nruns;
+  ctx->published_snap = ctx->rctx.effect_snap;
+  ctx->rctx.effect_snap = Qnil;
+  ctx->runs_total += ctx->rctx.effect_ops - ctx->effect_ops_done;
+  ctx->effect_ops_done = ctx->rctx.effect_ops;
   ctx->last_pub = ctx->applied_count;
 }
+
 
 DEFUN ("crdt--pdeliver", Fcrdt__pdeliver, Scrdt__pdeliver, 5, 5, 0,
        doc: /* Deliver paper OPS in arrival ORDER with batch publish.
 BASE-SNAP is the base snapshot BASE-PAIRS were taken from;
 STORAGE lists all ops in storage order, ORDER is the arrival
 permutation.  Every BATCH applied ops, publish by replay.
-Returns [APPLIED BUFFERED MAXDEPTH PENDING FINAL-TEXT RUNS].
+Returns [APPLIED BUFFERED MAXDEPTH PENDING FINAL-TEXT
+EFFECT-OPS].
 Internal bench use (WORKER_VM.md section 67).  */)
   (Lisp_Object base_snap, Lisp_Object base_pairs,
    Lisp_Object storage, Lisp_Object order, Lisp_Object batch)
@@ -4618,8 +4643,6 @@ Internal bench use (WORKER_VM.md section 67).  */)
   memset (ctx.applied, 0, (nops + 1) * sizeof *ctx.applied);
   ctx.waiters = CALLN (Fmake_hash_table, QCtest, Qequal);
   ctx.published_snap = Fbuffer_snapshot_fork (base_snap);
-  ctx.published_items = VECTORP (base_pairs)
-    ? base_pairs : CALLN (Fvconcat, base_pairs);
   for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
     {
       Lisp_Object v = Fgethash (XCAR (tail), opmap, Qnil);
