@@ -7130,3 +7130,61 @@ the flat array.
 
 Files: `src/buffer.c` (record pos field, block index,
 block-count find_by_cur_pos).  No bench change.
+
+### 72. Arena + blocked list storage (2026-12-13)
+
+The flat items array of sections 63-71 is replaced by
+the structure the section 71 block index pointed at,
+now as storage itself:
+
+- Records live in a stable arena (`recs[]` by index)
+  carrying id/text, origin-left/right-parent record
+  indexes, containing-block pointer and slot, and
+  cur/end states.
+- Document order lives in blocks of at most 512
+  uint32 record ids.  Block headers carry len,
+  prepare/effect visible counts, effect character
+  sums, a sparse order_key (splits take the midpoint,
+  with full renormalization if a gap exhausts), and a
+  directory index.  Inserts memmove only within one
+  block (plus a split when full); order comparison in
+  integrate is (order_key, slot) — no global position
+  maintenance anywhere.
+- Ops carry their record index directly (`recidx` for
+  inserts, `target_recidx` for deletes — the storage
+  index is the lv), so advance/retreat are array reads;
+  the id->record and delete-target hashes are gone.
+- `find_by_cur_pos` walks block prepare_vis counts;
+  effect char offsets sum block effect_chars.  Both
+  are block-bounded instead of document-linear.
+
+Validation: section 64 bench at full scale is
+byte-equal to the Elisp port on storage and
+interleaved orders; section 69 bench counts and final
+texts unchanged (`bad=0`); buffer suite green
+(444 tests, 1 skipped).  The full-scale interleave
+validation caught two bugs in the first blocked
+implementation, both fixed: a delete cursor landing
+exactly at a block end (slot == len) must advance to
+the next block before searching, and a full block
+must split before the splice memmove rather than
+after (the inline ids array would overflow by one
+element).  Neither affected the delivery runs that
+passed before the fix; the interleave replay traces
+were the ones that exposed them.
+
+Timings this run (host noise is wide at these scales;
+treat as bands, not points): full delivery batch 200
+16.74-68.56 ms, batch 1 22.13-60.95 ms (section 71:
+17-47 / 28-47 ms); single storage-order replay
+measured 10.62 ms in the section 64 bench and
+15.13 ms in isolation (section 71: 6.27 / 7.70 ms).
+No reliable point improvement is claimed at 2000 ops:
+the flat array's per-op costs were already small
+there.  The structural gain is asymptotic — splice,
+prefix-sum, and position-compare costs are now bounded
+by block size (512) instead of document size, so they
+stop growing with the document.
+
+Files: `src/buffer.c` (arena/blocked replay storage).
+No bench change.

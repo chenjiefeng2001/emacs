@@ -3957,14 +3957,34 @@ Internal bench use (WORKER_VM.md section 61).  */)
    topological permutation of STORAGE.  Returns final text.
    Internal bench use (WORKER_VM.md section 64).  */
 
+/* Section 72: arena + blocked-list storage.  Records live in a
+   stable arena (recs[] by index); document order lives in blocks
+   of at most 512 uint32 record ids with prepare_vis / effect_vis
+   / effect_chars headers and sparse order_keys for O(1) order
+   comparison without a maintained global position.  Ops carry
+   their record index directly (lv = storage index), so
+   advance/retreat need no hash lookup.  */
+
 struct egw_rec
 {
   Lisp_Object id;
   Lisp_Object text;
-  ptrdiff_t oleft;		/* record index, -1 = none */
-  ptrdiff_t rparent;		/* record index, -1 = none */
-  ptrdiff_t pos;		/* index in items array (section 71) */
+  int32_t oleft;		/* record index, -1 = none */
+  int32_t rparent;		/* record index, -1 = none */
+  struct egw_block *blk;	/* containing block */
+  uint16_t slot;		/* slot within blk */
   int cur, end;
+};
+
+struct egw_block
+{
+  uint32_t ids[512];		/* record indices, document order */
+  uint16_t len;
+  uint32_t prepare_vis;		/* records with cur == 0 */
+  uint32_t effect_vis;		/* records with end == 0 */
+  ptrdiff_t effect_chars;	/* sum of SCHARS over end == 0 */
+  uint64_t order_key;		/* sparse order; split takes midpoint */
+  ptrdiff_t dir_idx;		/* index in ctx->blocks */
 };
 
 struct egw_op
@@ -3973,6 +3993,8 @@ struct egw_op
   Lisp_Object agent;
   ptrdiff_t agent_idx;		/* index into version-count arrays */
   Lisp_Object vec;		/* original op vector (section 67) */
+  int32_t recidx;		/* record created by this insert, -1 */
+  int32_t target_recidx;	/* victim record of this delete, -1 */
   ptrdiff_t seq;
   Lisp_Object parents;		/* alist (agent . count) */
   bool is_del;
@@ -3984,12 +4006,8 @@ struct egw_ctx
 {
   struct egw_rec *recs;
   ptrdiff_t nrecs, recs_cap;
-  ptrdiff_t *items;		/* record indices, document order */
-  ptrdiff_t nitems, items_cap;
-  ptrdiff_t *blk_start, *blk_vis; /* cur-visible counts per block */
+  struct egw_block **blocks;
   ptrdiff_t nblk, blk_cap;
-  Lisp_Object rechash;		/* id -> rec index */
-  Lisp_Object deltargets;	/* op id -> target rec index */
   Lisp_Object effect_snap;	/* streaming output snapshot or nil */
   ptrdiff_t effect_ops;		/* effect ops emitted so far */
 };
@@ -4015,142 +4033,141 @@ crdt_egw_lv_cmp (struct egw_ctx *ctx, ptrdiff_t a, ptrdiff_t b)
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
-static ptrdiff_t
-crdt_egw_item_idx (struct egw_ctx *ctx, ptrdiff_t recidx)
+/* Order comparison between two records in document order:
+   block order_key first, then slot.  O(1), no index hash.  */
+static int
+crdt_egw_pos_cmp (struct egw_ctx *ctx, int32_t a, int32_t b)
 {
-  /* Section 71: position maintained as a plain integer field,
-     updated over the splice suffix (no per-splice hashing).  */
-  if (recidx < 0 || recidx >= ctx->nrecs)
-    error ("crdt-egw: item missing from index");
-  return ctx->recs[recidx].pos;
+  if (a == b)
+    return 0;
+  struct egw_block *ba = ctx->recs[a].blk, *bb = ctx->recs[b].blk;
+  if (ba != bb)
+    return ba->order_key < bb->order_key ? -1 : 1;
+  return ctx->recs[a].slot < ctx->recs[b].slot ? -1 : 1;
 }
 
-static ptrdiff_t
-crdt_egw_find_by_cur_pos (struct egw_ctx *ctx, ptrdiff_t target)
+static void
+crdt_egw_find_by_cur_pos (struct egw_ctx *ctx, ptrdiff_t target,
+			  struct egw_block **blk_out, ptrdiff_t *dir_out,
+			  ptrdiff_t *slot_out)
 {
-  /* Section 71: block-count index (blocks partition the items
-     array; blk_vis[b] counts cur==0 records in block b).
-     Returns the first index with TARGET visible records before
-     it, as the former linear scan did.  */
+  /* First position with TARGET prepare-visible records before
+     it, as the former linear scan defined.  */
   if (target <= 0)
-    return 0;
+    {
+      *blk_out = ctx->nblk ? ctx->blocks[0] : NULL;
+      *dir_out = 0;
+      *slot_out = 0;
+      return;
+    }
   ptrdiff_t t = target;
   for (ptrdiff_t b = 0; b < ctx->nblk; b++)
     {
-      if (t > ctx->blk_vis[b])
+      struct egw_block *blk = ctx->blocks[b];
+      if (t > blk->prepare_vis)
 	{
-	  t -= ctx->blk_vis[b];
+	  t -= blk->prepare_vis;
 	  continue;
 	}
-      ptrdiff_t bend = (b + 1 < ctx->nblk) ? ctx->blk_start[b + 1]
-	: ctx->nitems;
-      for (ptrdiff_t i = ctx->blk_start[b]; i < bend; i++)
+      for (ptrdiff_t s = 0; s < blk->len; s++)
 	{
 	  if (t == 0)
-	    return i;
-	  if (ctx->recs[ctx->items[i]].cur == 0)
+	    {
+	      *blk_out = blk; *dir_out = b; *slot_out = s;
+	      return;
+	    }
+	  if (ctx->recs[blk->ids[s]].cur == 0)
 	    t--;
 	  if (t == 0)
-	    return i + 1;
+	    {
+	      *blk_out = blk; *dir_out = b; *slot_out = s + 1;
+	      return;
+	    }
 	}
-      if (t == 0)
-	return bend;
     }
-  if (t == 0)
-    return ctx->nitems;
+  if (t == 0 && ctx->nblk > 0)
+    {
+      struct egw_block *blk = ctx->blocks[ctx->nblk - 1];
+      *blk_out = blk; *dir_out = ctx->nblk - 1; *slot_out = blk->len;
+      return;
+    }
   error ("crdt-egw: document too short for pos");
 }
 
 static void
-crdt_egw_blk_add (struct egw_ctx *ctx, ptrdiff_t recidx, ptrdiff_t delta)
+crdt_egw_blk_split (struct egw_ctx *ctx, ptrdiff_t dir)
 {
-  if (delta == 0 || ctx->nblk == 0)
-    return;
-  ptrdiff_t pos = ctx->recs[recidx].pos;
-  ptrdiff_t b = 0;
-  while (b + 1 < ctx->nblk && ctx->blk_start[b + 1] <= pos)
-    b++;
-  ctx->blk_vis[b] += delta;
-}
-
-static void
-crdt_egw_blk_insert (struct egw_ctx *ctx, ptrdiff_t idx)
-{
-  /* Account for a new record (cur == 0) just spliced at IDX,
-     whose pos field and items array are already updated.  */
-  if (ctx->nblk == 0)
+  struct egw_block *b = ctx->blocks[dir];
+  struct egw_block *nb = xnmalloc (1, sizeof *nb);
+  memset (nb, 0, sizeof *nb);
+  ptrdiff_t left_len = b->len / 2;
+  ptrdiff_t right_len = b->len - left_len;
+  memcpy (nb->ids, b->ids + left_len, right_len * sizeof *nb->ids);
+  nb->len = (uint16_t) right_len;
+  b->len = (uint16_t) left_len;
+  if (ctx->nblk >= ctx->blk_cap)
     {
-      ctx->blk_cap = 8;
-      ctx->blk_start = xnmalloc (ctx->blk_cap, sizeof *ctx->blk_start);
-      ctx->blk_vis = xnmalloc (ctx->blk_cap, sizeof *ctx->blk_vis);
-      ctx->blk_start[0] = 0;
-      ctx->blk_vis[0] = 1;
-      ctx->nblk = 1;
-      return;
+      ctx->blk_cap = ctx->blk_cap ? ctx->blk_cap * 2 : 16;
+      ctx->blocks = xrealloc (ctx->blocks,
+			      ctx->blk_cap * sizeof *ctx->blocks);
     }
-  ptrdiff_t b = 0;
-  while (b + 1 < ctx->nblk && ctx->blk_start[b + 1] <= idx)
-    b++;
-  ctx->blk_vis[b] += 1;
-  for (ptrdiff_t j = b + 1; j < ctx->nblk; j++)
-    ctx->blk_start[j]++;
-  ptrdiff_t bend = (b + 1 < ctx->nblk) ? ctx->blk_start[b + 1]
-    : ctx->nitems;
-  ptrdiff_t blen = bend - ctx->blk_start[b];
-  if (blen > 512)
+  memmove (&ctx->blocks[dir + 2], &ctx->blocks[dir + 1],
+	   (ctx->nblk - dir - 1) * sizeof *ctx->blocks);
+  ctx->blocks[dir + 1] = nb;
+  ctx->nblk++;
+  for (ptrdiff_t j = dir + 1; j < ctx->nblk; j++)
+    ctx->blocks[j]->dir_idx = j;
+  uint64_t ka = b->order_key;
+  uint64_t kb = (dir + 2 < ctx->nblk) ? ctx->blocks[dir + 2]->order_key
+    : ka + (2ULL << 32);
+  uint64_t mid = ka + (kb - ka) / 2;
+  nb->order_key = mid;
+  if (mid <= ka || mid >= kb)
+    for (ptrdiff_t j = 0; j < ctx->nblk; j++)
+      ctx->blocks[j]->order_key = ((uint64_t) (j + 1)) << 32;
+  uint32_t pv_b = 0, ev_b = 0, pv_n = 0, ev_n = 0;
+  ptrdiff_t ec_b = 0, ec_n = 0;
+  for (ptrdiff_t s = 0; s < b->len; s++)
     {
-      if (ctx->nblk >= ctx->blk_cap)
-	{
-	  ctx->blk_cap = ctx->blk_cap ? ctx->blk_cap * 2 : 16;
-	  ctx->blk_start = xrealloc (ctx->blk_start,
-				     ctx->blk_cap * sizeof *ctx->blk_start);
-	  ctx->blk_vis = xrealloc (ctx->blk_vis,
-				   ctx->blk_cap * sizeof *ctx->blk_vis);
-	}
-      memmove (&ctx->blk_start[b + 2], &ctx->blk_start[b + 1],
-	       (ctx->nblk - b - 1) * sizeof *ctx->blk_start);
-      memmove (&ctx->blk_vis[b + 2], &ctx->blk_vis[b + 1],
-	       (ctx->nblk - b - 1) * sizeof *ctx->blk_vis);
-      ptrdiff_t mid = ctx->blk_start[b] + blen / 2;
-      ctx->blk_start[b + 1] = mid;
-      ctx->nblk++;
-      ptrdiff_t v0 = 0, v1 = 0;
-      for (ptrdiff_t i = ctx->blk_start[b]; i < mid; i++)
-	if (ctx->recs[ctx->items[i]].cur == 0)
-	  v0++;
-      for (ptrdiff_t i = mid; i < bend; i++)
-	if (ctx->recs[ctx->items[i]].cur == 0)
-	  v1++;
-      ctx->blk_vis[b] = v0;
-      ctx->blk_vis[b + 1] = v1;
+      struct egw_rec *r = &ctx->recs[b->ids[s]];
+      if (r->cur == 0) pv_b++;
+      if (r->end == 0) { ev_b++; ec_b += SCHARS (r->text); }
     }
+  for (ptrdiff_t s = 0; s < nb->len; s++)
+    {
+      struct egw_rec *r = &ctx->recs[nb->ids[s]];
+      r->blk = nb;
+      r->slot = (uint16_t) s;
+      if (r->cur == 0) pv_n++;
+      if (r->end == 0) { ev_n++; ec_n += SCHARS (r->text); }
+    }
+  b->prepare_vis = pv_b; b->effect_vis = ev_b; b->effect_chars = ec_b;
+  nb->prepare_vis = pv_n; nb->effect_vis = ev_n; nb->effect_chars = ec_n;
 }
 
 static void
 crdt_egw_advance1 (struct egw_ctx *ctx, struct egw_op *op)
 {
-  ptrdiff_t ri;
+  int32_t ri;
   if (op->is_del)
     {
-      Lisp_Object v = Fgethash (op->id, ctx->deltargets, Qnil);
-      if (NILP (v))
+      ri = op->target_recidx;
+      if (ri < 0)
 	error ("crdt-egw: advance del without target");
-      ri = XFIXNUM (v);
       if (ctx->recs[ri].cur < 0)
 	error ("crdt-egw: advance del state");
       if (ctx->recs[ri].cur == 0)
-	crdt_egw_blk_add (ctx, ri, -1);
+	ctx->recs[ri].blk->prepare_vis--;
       ctx->recs[ri].cur++;
     }
   else
     {
-      Lisp_Object v = Fgethash (op->id, ctx->rechash, Qnil);
-      if (NILP (v))
+      ri = op->recidx;
+      if (ri < 0)
 	error ("crdt-egw: advance ins without record");
-      ri = XFIXNUM (v);
       if (ctx->recs[ri].cur != -1)
 	error ("crdt-egw: advance ins state");
-      crdt_egw_blk_add (ctx, ri, 1);
+      ctx->recs[ri].blk->prepare_vis++;
       ctx->recs[ri].cur = 0;
     }
 }
@@ -4158,156 +4175,272 @@ crdt_egw_advance1 (struct egw_ctx *ctx, struct egw_op *op)
 static void
 crdt_egw_retreat1 (struct egw_ctx *ctx, struct egw_op *op)
 {
-  ptrdiff_t ri;
+  int32_t ri;
   if (op->is_del)
     {
-      Lisp_Object v = Fgethash (op->id, ctx->deltargets, Qnil);
-      if (NILP (v))
+      ri = op->target_recidx;
+      if (ri < 0)
 	error ("crdt-egw: retreat del without target");
-      ri = XFIXNUM (v);
       if (ctx->recs[ri].cur < 1)
 	error ("crdt-egw: retreat del state");
       if (ctx->recs[ri].cur == 1)
-	crdt_egw_blk_add (ctx, ri, 1);
+	ctx->recs[ri].blk->prepare_vis++;
       ctx->recs[ri].cur--;
     }
   else
     {
-      Lisp_Object v = Fgethash (op->id, ctx->rechash, Qnil);
-      if (NILP (v))
+      ri = op->recidx;
+      if (ri < 0)
 	error ("crdt-egw: retreat ins without record");
-      ri = XFIXNUM (v);
       if (ctx->recs[ri].cur != 0)
 	error ("crdt-egw: retreat ins state");
-      crdt_egw_blk_add (ctx, ri, -1);
+      ctx->recs[ri].blk->prepare_vis--;
       ctx->recs[ri].cur = -1;
     }
 }
 
-/* Character offset of ITEMIDX in the effect view (sum of text
-   lengths of visible records before it).  Section 69.  */
+/* Character offset of (BLK, SLOT) in the effect view.  */
 static ptrdiff_t
-crdt_egw_effect_char_off (struct egw_ctx *ctx, ptrdiff_t itemidx)
+crdt_egw_effect_char_off (struct egw_ctx *ctx, struct egw_block *blk,
+			  ptrdiff_t slot)
 {
   ptrdiff_t off = 0;
-  for (ptrdiff_t i = 0; i < itemidx; i++)
-    if (ctx->recs[ctx->items[i]].end == 0)
-      off += SCHARS (ctx->recs[ctx->items[i]].text);
+  for (ptrdiff_t b = 0; b < blk->dir_idx; b++)
+    off += ctx->blocks[b]->effect_chars;
+  for (ptrdiff_t s = 0; s < slot; s++)
+    if (ctx->recs[blk->ids[s]].end == 0)
+      off += SCHARS (ctx->recs[blk->ids[s]].text);
   return off;
 }
 
 static void
 crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
 {
-  ptrdiff_t idx = crdt_egw_find_by_cur_pos (ctx, op->pos);
+  struct egw_block *cblk;
+  ptrdiff_t cdir, cslot;
+  crdt_egw_find_by_cur_pos (ctx, op->pos, &cblk, &cdir, &cslot);
   if (op->is_del)
     {
-      while (idx < ctx->nitems && ctx->recs[ctx->items[idx]].cur != 0)
-	idx++;
-      if (idx >= ctx->nitems)
-	error ("crdt-egw: delete falls off end");
-      ptrdiff_t ri = ctx->items[idx];
-      crdt_egw_blk_add (ctx, ri, -1);
-      bool was_visible = ctx->recs[ri].end == 0;
-      Lisp_Object victim_text = ctx->recs[ri].text;
-      ctx->recs[ri].cur = 1;
-      ctx->recs[ri].end = 1;
-      Fputhash (op->id, make_fixnum (ri), ctx->deltargets);
-      if (was_visible && !NILP (ctx->effect_snap))
+      for (;;)
 	{
-	  ptrdiff_t beg = crdt_egw_effect_char_off (ctx, idx);
-	  ctx->effect_snap = crdt_snapshot_replace (ctx->effect_snap, beg,
-						    beg + SCHARS (victim_text),
-						    make_string ("", 0));
-	  ctx->effect_ops++;
+	  while (cblk && cslot >= cblk->len)
+	    {
+	      cdir++;
+	      cblk = cdir < ctx->nblk ? ctx->blocks[cdir] : NULL;
+	      cslot = 0;
+	    }
+	  if (!cblk)
+	    error ("crdt-egw: delete falls off end");
+	  int32_t ri = (int32_t) cblk->ids[cslot];
+	  if (ctx->recs[ri].cur == 0)
+	    {
+	      bool was_visible = ctx->recs[ri].end == 0;
+	      Lisp_Object victim_text = ctx->recs[ri].text;
+	      ptrdiff_t beg = -1;
+	      if (was_visible && !NILP (ctx->effect_snap))
+		beg = crdt_egw_effect_char_off (ctx, cblk, cslot);
+	      ctx->recs[ri].cur = 1;
+	      cblk->prepare_vis--;
+	      if (was_visible)
+		{
+		  ctx->recs[ri].end = 1;
+		  cblk->effect_vis--;
+		  cblk->effect_chars -= SCHARS (victim_text);
+		  if (beg >= 0)
+		    {
+		      ctx->effect_snap
+			= crdt_snapshot_replace (ctx->effect_snap, beg,
+						 beg + SCHARS (victim_text),
+						 make_string ("", 0));
+		      ctx->effect_ops++;
+		    }
+		}
+	      op->target_recidx = ri;
+	      return;
+	    }
+	  cslot++;
+	  if (cslot >= cblk->len)
+	    {
+	      cdir++;
+	      cblk = cdir < ctx->nblk ? ctx->blocks[cdir] : NULL;
+	      cslot = 0;
+	    }
 	}
-      return;
     }
-  ptrdiff_t oleft = idx == 0 ? -1 : ctx->items[idx - 1];
-  ptrdiff_t rparent = -1;
-  for (ptrdiff_t i = idx; i < ctx->nitems; i++)
+  int32_t oleft = -1;
+  if (cblk)
     {
-      struct egw_rec *nx = &ctx->recs[ctx->items[i]];
-      if (nx->cur != -1)
+      if (cslot > 0)
+	oleft = (int32_t) cblk->ids[cslot - 1];
+      else if (cdir > 0)
 	{
-	  if (nx->oleft == oleft)
-	    rparent = ctx->items[i];
-	  break;
+	  struct egw_block *pb = ctx->blocks[cdir - 1];
+	  oleft = (int32_t) pb->ids[pb->len - 1];
 	}
     }
+  int32_t rparent = -1;
+  {
+    struct egw_block *b = cblk;
+    ptrdiff_t d = cdir, s = cslot;
+    bool found = false;
+    while (b && !found)
+      {
+	while (s < b->len)
+	  {
+	    int32_t nx = (int32_t) b->ids[s];
+	    if (ctx->recs[nx].cur != -1)
+	      {
+		if (ctx->recs[nx].oleft == oleft)
+		  rparent = nx;
+		found = true;
+		break;
+	      }
+	    s++;
+	  }
+	if (!found)
+	  {
+	    d++;
+	    b = d < ctx->nblk ? ctx->blocks[d] : NULL;
+	    s = 0;
+	  }
+      }
+  }
   if (ctx->nrecs >= ctx->recs_cap)
     {
       ctx->recs_cap = ctx->recs_cap ? ctx->recs_cap * 2 : 64;
       ctx->recs = xrealloc (ctx->recs,
 			    ctx->recs_cap * sizeof *ctx->recs);
     }
-  ptrdiff_t newri = ctx->nrecs++;
+  int32_t newri = (int32_t) ctx->nrecs++;
+  op->recidx = newri;
   struct egw_rec *rec = &ctx->recs[newri];
   rec->id = op->id;
   rec->text = op->text;
   rec->oleft = oleft;
   rec->rparent = rparent;
+  rec->blk = NULL;
+  rec->slot = 0;
   rec->cur = 0;
   rec->end = 0;
-  Fputhash (op->id, make_fixnum (newri), ctx->rechash);
   /* Fugue integrate: scan concurrent (cur == -1) records.  */
-  if (idx < ctx->nitems && ctx->recs[ctx->items[idx]].cur == -1)
+  if (cblk && cslot < cblk->len
+      && ctx->recs[cblk->ids[cslot]].cur == -1)
     {
       bool scanning = false;
-      ptrdiff_t left_idx = idx - 1;
-      ptrdiff_t right_idx = rparent == -1
-	? ctx->nitems : crdt_egw_item_idx (ctx, rparent);
-      ptrdiff_t scan = idx;
-      while (scan < ctx->nitems)
+      ptrdiff_t dir = cdir, slot = cslot;
+      for (;;)
 	{
-	  ptrdiff_t ori = ctx->items[scan];
+	  struct egw_block *blk = dir < ctx->nblk ? ctx->blocks[dir] : NULL;
+	  if (!blk || slot >= blk->len)
+	    break;
+	  int32_t ori = (int32_t) blk->ids[slot];
 	  struct egw_rec *other = &ctx->recs[ori];
 	  if (other->cur != -1)
 	    break;
-	  ptrdiff_t oleft_idx = other->oleft == -1
-	    ? -1 : crdt_egw_item_idx (ctx, other->oleft);
 	  bool stop = false;
-	  if (oleft_idx < left_idx)
-	    stop = true;
-	  else if (oleft_idx == left_idx)
+	  if (other->oleft == oleft)
 	    {
-	      ptrdiff_t oright_idx = other->rparent == -1
-		? ctx->nitems : crdt_egw_item_idx (ctx, other->rparent);
-	      if (oright_idx == right_idx
-		  && crdt_egw_lv_cmp (ctx, newri, ori) < 0)
+	      int orc;
+	      if (other->rparent == -1 && rparent == -1)
+		orc = 0;
+	      else if (other->rparent == -1)
+		orc = 1;
+	      else if (rparent == -1)
+		orc = -1;
+	      else
+		orc = crdt_egw_pos_cmp (ctx, other->rparent, rparent);
+	      if (orc == 0 && crdt_egw_lv_cmp (ctx, newri, ori) < 0)
 		stop = true;
 	      else
-		scanning = oright_idx < right_idx;
+		scanning = orc < 0;
 	    }
+	  else if (other->oleft == -1)
+	    {
+	      if (oleft != -1)
+		stop = true;
+	    }
+	  else if (oleft != -1
+		   && crdt_egw_pos_cmp (ctx, other->oleft, oleft) < 0)
+	    stop = true;
 	  if (stop)
 	    break;
-	  scan++;
+	  slot++;
+	  if (slot >= blk->len)
+	    {
+	      dir++;
+	      slot = 0;
+	    }
 	  if (!scanning)
-	    idx = scan;
+	    {
+	      cblk = dir < ctx->nblk ? ctx->blocks[dir] : NULL;
+	      cdir = dir;
+	      cslot = slot;
+	    }
 	}
     }
-  if (ctx->nitems >= ctx->items_cap)
+  if (!cblk && ctx->nblk == 0)
     {
-      ctx->items_cap = ctx->items_cap ? ctx->items_cap * 2 : 64;
-      ctx->items = xrealloc (ctx->items,
-			     ctx->items_cap * sizeof *ctx->items);
+      cblk = xnmalloc (1, sizeof *cblk);
+      memset (cblk, 0, sizeof *cblk);
+      cblk->order_key = (1ULL << 32);
+      cblk->dir_idx = 0;
+      if (ctx->nblk >= ctx->blk_cap)
+	{
+	  ctx->blk_cap = ctx->blk_cap ? ctx->blk_cap * 2 : 16;
+	  ctx->blocks = xrealloc (ctx->blocks,
+				  ctx->blk_cap * sizeof *ctx->blocks);
+	}
+      ctx->blocks[0] = cblk;
+      ctx->nblk = 1;
+      cdir = 0;
+      cslot = 0;
     }
-  memmove (&ctx->items[idx + 1], &ctx->items[idx],
-	   (ctx->nitems - idx) * sizeof *ctx->items);
-  ctx->items[idx] = newri;
-  ctx->nitems++;
-  for (ptrdiff_t j = idx; j < ctx->nitems; j++)
-    ctx->recs[ctx->items[j]].pos = j;
-  crdt_egw_blk_insert (ctx, idx);
+  else if (!cblk)
+    {
+      /* Integrate advanced the cursor past the last record:
+	 insert at the end of the last block.  */
+      cdir = ctx->nblk - 1;
+      cblk = ctx->blocks[cdir];
+      cslot = cblk->len;
+    }
+  if (cblk->len >= 512)
+    {
+      /* Split a full block first so the ids memmove below stays
+	 within the inline array; re-decide the half by slot.  */
+      crdt_egw_blk_split (ctx, cdir);
+      ptrdiff_t left_len = ctx->blocks[cdir]->len;
+      if (cslot > left_len)
+	{
+	  cdir++;
+	  cblk = ctx->blocks[cdir];
+	  cslot -= left_len;
+	}
+      else
+	cblk = ctx->blocks[cdir];
+    }
+  memmove (&cblk->ids[cslot + 1], &cblk->ids[cslot],
+	   (cblk->len - cslot) * sizeof *cblk->ids);
+  cblk->ids[cslot] = (uint32_t) newri;
+  cblk->len++;
+  for (ptrdiff_t s = cslot; s < cblk->len; s++)
+    {
+      ctx->recs[cblk->ids[s]].blk = cblk;
+      ctx->recs[cblk->ids[s]].slot = (uint16_t) s;
+    }
+  cblk->prepare_vis++;
+  cblk->effect_vis++;
+  cblk->effect_chars += SCHARS (op->text);
+  if (cblk->len > 512)
+    crdt_egw_blk_split (ctx, cdir);
   if (!NILP (ctx->effect_snap))
     {
-      ptrdiff_t beg = crdt_egw_effect_char_off (ctx, idx);
+      struct egw_rec *nr = &ctx->recs[newri];
+      ptrdiff_t beg = crdt_egw_effect_char_off (ctx, nr->blk, nr->slot);
       ctx->effect_snap = crdt_snapshot_replace (ctx->effect_snap, beg,
 						beg, op->text);
       ctx->effect_ops++;
     }
 }
-
 
 /* Section 68 helpers shared by the replay DEFUNs and by
    `crdt--pdeliver' (incremental replay across publishes).
@@ -4357,6 +4490,8 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
       Lisp_Object ov = XCAR (tail);
       struct egw_op *op = &ops[k];
       op->vec = ov;
+      op->recidx = -1;
+      op->target_recidx = -1;
       op->agent = AREF (ov, 0);
       op->agent_idx = crdt_egw_register_agent (agent_map, op->agent,
 					       &agents, &nagents,
@@ -4427,16 +4562,12 @@ crdt_egw_init_ctx (struct egw_ctx *ctx, Lisp_Object base)
 {
   memset (ctx, 0, sizeof *ctx);
   ctx->effect_snap = Qnil;
-  ctx->rechash = CALLN (Fmake_hash_table, QCtest, Qequal);
-  ctx->deltargets = CALLN (Fmake_hash_table, QCtest, Qequal);
   ptrdiff_t nbase = 0;
   for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
     nbase++;
   ctx->recs_cap = nbase + 16;
   ctx->recs = xnmalloc (ctx->recs_cap, sizeof *ctx->recs);
-  ctx->items_cap = nbase + 16;
-  ctx->items = xnmalloc (ctx->items_cap, sizeof *ctx->items);
-  ptrdiff_t prev_rec = -1;
+  int32_t prev_rec = -1;
   for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
     {
       Lisp_Object b = XCAR (tail);
@@ -4445,30 +4576,38 @@ crdt_egw_init_ctx (struct egw_ctx *ctx, Lisp_Object base)
       rec->text = AREF (b, 1);
       rec->oleft = prev_rec;
       rec->rparent = -1;
-      rec->pos = ctx->nitems;
+      rec->blk = NULL;
+      rec->slot = 0;
       rec->cur = 0;
       rec->end = 0;
-      Fputhash (rec->id, make_fixnum (ctx->nrecs), ctx->rechash);
-      ctx->items[ctx->nitems++] = ctx->nrecs;
-      prev_rec = ctx->nrecs;
+      prev_rec = (int32_t) ctx->nrecs;
       ctx->nrecs++;
     }
-  /* Block index over items for find_by_cur_pos (section 71).  */
-  if (ctx->nitems > 0)
+  /* Chunk base records into blocks of 256.  */
+  if (ctx->nrecs > 0)
     {
-      ctx->blk_cap = (ctx->nitems + 255) / 256 + 8;
-      ctx->blk_start = xnmalloc (ctx->blk_cap, sizeof *ctx->blk_start);
-      ctx->blk_vis = xnmalloc (ctx->blk_cap, sizeof *ctx->blk_vis);
-      for (ptrdiff_t s = 0; s < ctx->nitems; s += 256)
+      ctx->blk_cap = (ctx->nrecs + 255) / 256 + 8;
+      ctx->blocks = xnmalloc (ctx->blk_cap, sizeof *ctx->blocks);
+      for (ptrdiff_t s = 0; s < ctx->nrecs; s += 256)
 	{
-	  ptrdiff_t e = s + 256 < ctx->nitems ? s + 256 : ctx->nitems;
-	  ptrdiff_t v = 0;
+	  struct egw_block *blk = xnmalloc (1, sizeof *blk);
+	  memset (blk, 0, sizeof *blk);
+	  ptrdiff_t e = s + 256 < ctx->nrecs ? s + 256 : ctx->nrecs;
+	  blk->len = (uint16_t) (e - s);
+	  blk->dir_idx = ctx->nblk;
+	  blk->order_key = ((uint64_t) (ctx->nblk + 1)) << 32;
+	  ptrdiff_t chars = 0;
 	  for (ptrdiff_t i = s; i < e; i++)
-	    if (ctx->recs[ctx->items[i]].cur == 0)
-	      v++;
-	  ctx->blk_start[ctx->nblk] = s;
-	  ctx->blk_vis[ctx->nblk] = v;
-	  ctx->nblk++;
+	    {
+	      blk->ids[i - s] = (uint32_t) i;
+	      ctx->recs[i].blk = blk;
+	      ctx->recs[i].slot = (uint16_t) (i - s);
+	      chars += SCHARS (ctx->recs[i].text);
+	    }
+	  blk->prepare_vis = blk->len;
+	  blk->effect_vis = blk->len;
+	  blk->effect_chars = chars;
+	  ctx->blocks[ctx->nblk++] = blk;
 	}
     }
 }
@@ -4538,14 +4677,21 @@ static Lisp_Object
 crdt_egw_visible_items (struct egw_ctx *ctx)
 {
   Lisp_Object out = Qnil;
-  for (ptrdiff_t i = ctx->nitems - 1; i >= 0; i--)
-    if (ctx->recs[ctx->items[i]].end == 0)
-      {
-	Lisp_Object it = make_uninit_vector (2);
-	ASET (it, 0, ctx->recs[ctx->items[i]].id);
-	ASET (it, 1, ctx->recs[ctx->items[i]].text);
-	out = Fcons (it, out);
-      }
+  for (ptrdiff_t b = ctx->nblk - 1; b >= 0; b--)
+    {
+      struct egw_block *blk = ctx->blocks[b];
+      for (ptrdiff_t s = blk->len - 1; s >= 0; s--)
+	{
+	  struct egw_rec *r = &ctx->recs[blk->ids[s]];
+	  if (r->end == 0)
+	    {
+	      Lisp_Object it = make_uninit_vector (2);
+	      ASET (it, 0, r->id);
+	      ASET (it, 1, r->text);
+	      out = Fcons (it, out);
+	    }
+	}
+    }
   return out;
 }
 
@@ -4553,9 +4699,9 @@ static void
 crdt_egw_free_ctx (struct egw_ctx *ctx)
 {
   xfree (ctx->recs);
-  xfree (ctx->items);
-  xfree (ctx->blk_start);
-  xfree (ctx->blk_vis);
+  for (ptrdiff_t b = 0; b < ctx->nblk; b++)
+    xfree (ctx->blocks[b]);
+  xfree (ctx->blocks);
 }
 
 /* Section 66: version diffs by integer count arrays.  Agents
@@ -4606,14 +4752,16 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   else
     {
       ptrdiff_t ntexts = 0;
-      for (ptrdiff_t i = 0; i < ctx.nitems; i++)
-	if (ctx.recs[ctx.items[i]].end == 0)
-	  ntexts++;
+      for (ptrdiff_t b = 0; b < ctx.nblk; b++)
+	for (ptrdiff_t s = 0; s < ctx.blocks[b]->len; s++)
+	  if (ctx.recs[ctx.blocks[b]->ids[s]].end == 0)
+	    ntexts++;
       Lisp_Object *targs = xnmalloc (ntexts + 1, sizeof *targs);
       ptrdiff_t ti = 0;
-      for (ptrdiff_t i = 0; i < ctx.nitems; i++)
-	if (ctx.recs[ctx.items[i]].end == 0)
-	  targs[ti++] = ctx.recs[ctx.items[i]].text;
+      for (ptrdiff_t b = 0; b < ctx.nblk; b++)
+	for (ptrdiff_t s = 0; s < ctx.blocks[b]->len; s++)
+	  if (ctx.recs[ctx.blocks[b]->ids[s]].end == 0)
+	    targs[ti++] = ctx.recs[ctx.blocks[b]->ids[s]].text;
       result = Fconcat (ntexts, targs);
       xfree (targs);
     }
