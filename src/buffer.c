@@ -5439,7 +5439,9 @@ Replacement strings must match the base snapshot's
 multibyteness.  OWNER, when non-nil, becomes the buffer's
 recorded write owner.  EXPECTED, when non-nil, must be eq to
 the currently recorded published root, else the publish is
-rejected as stale and nothing changes (section 93).
+rejected as stale and nothing changes; once a root is
+recorded, omitting EXPECTED is likewise rejected
+(sections 93/97).
 Return the new root.
 Internal bench use (WORKER_VM.md sections 92-94).  */)
   (Lisp_Object buffer, Lisp_Object hunks, Lisp_Object owner,
@@ -5454,6 +5456,11 @@ Internal bench use (WORKER_VM.md sections 92-94).  */)
       if (!EQ (expected, b->published_snap_))
 	error ("buffer-publish-edits: stale published root");
     }
+  else if (!NILP (b->published_snap_))
+    /* Section 97: once a root is recorded, publishing
+       without naming the expected root is rejected, so
+       the CAS check cannot be bypassed by omission.  */
+    error ("buffer-publish-edits: expected root required");
   if (list_length (hunks) < 0)
     error ("buffer-publish-edits: hunks must be a proper list");
   Lisp_Object base = NILP (b->published_snap_)

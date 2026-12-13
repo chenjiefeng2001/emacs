@@ -8224,3 +8224,38 @@ calling VM's mask first.
 Files: `src/buffer.c` (gates in the six DEFUN wrappers
 and replay impl), `bench/worker_vm/egwalk_cap3.el`,
 `bench/worker_vm/egwalk_cap3_run.sh`.
+
+### 97. Expected root becomes mandatory once recorded (2026-12-14)
+
+Section 93's stated bypass -- a writer simply omitting
+EXPECTED -- is closed: once a buffer has a recorded
+published root, `buffer-publish-edits' rejects a call
+whose EXPECTED argument is nil/omitted, before any
+validation or application.  Before the first publish
+(no root recorded) EXPECTED must still be nil/omitted:
+a non-nil expected then is stale by definition and is
+rejected.  With a root recorded, every publish is
+therefore a compare-and-swap against the root the
+caller actually read.
+
+The section 92 bench is updated to the discipline
+(chained publish and bad-hunk probes pass the current
+root explicitly) and gains the new checks: omitting
+EXPECTED with a root recorded errors with root and
+owner intact; a non-nil EXPECTED on a rootless buffer
+errors as stale.  The section 93 bench passes unchanged
+(its flows already name the expected root after the first
+publish).  Buffer suite green on a fresh direct run
+(444 tests, 0 unexpected, 1 skipped).
+
+Limits: this enforces the protocol at the publish
+helper boundary only.  The raw setter and
+snapshot-replace remain available to a `publish'-
+capable VM (section 95 gates them by capability, not
+by expected-root discipline), so sole-path publishing
+is a convention the helper makes easy, not a boundary
+the runtime seals.
+
+Files: `src/buffer.c` (`buffer-publish-edits` expected
+requirement), `bench/worker_vm/egwalk_pubedit.el`
+(expected arguments + mandatory-rule checks).
