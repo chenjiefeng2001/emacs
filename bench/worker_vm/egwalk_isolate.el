@@ -53,6 +53,8 @@
                (read (current-buffer)))))
   (when (equal mode \"restricted\")
     (setq crdt-vm-capabilities '((publish . t))))
+  (when (equal mode \"crash\")
+    (kill-emacs 1))
   (when (equal mode \"spin\")
     (let ((n 0)) (while t (setq n (1+ n)))))
   (pcase-let ((`(,text ,hunks) data))
@@ -143,5 +145,22 @@
                 (format "CAPPROBE denied\nOK %s\n" expected-hash)
                 (with-temp-buffer (insert-file-contents out-file)
                                   (buffer-string))))
+  ;; Crash + supervised restart: child exits 1 mid-validation
+  ;; (verdict file untouched), parent restarts a fresh child
+  ;; which validates the same patch normally.
+  (let ((prev-verdict (with-temp-buffer (insert-file-contents out-file)
+                                        (buffer-string))))
+    (iso--write-file patch-file (format "%S" (list text good)))
+    (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "crash" 10)))
+      (egr--check "iso-crash-status" 1 status)
+      (egr--check "iso-crash-verdict-untouched" prev-verdict
+                  (with-temp-buffer (insert-file-contents out-file)
+                                    (buffer-string))))
+    (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "check" 10)))
+      (egr--check "iso-restart-status" 0 status)
+      (egr--check "iso-restart-verdict"
+                  (format "OK %s\n" expected-hash)
+                  (with-temp-buffer (insert-file-contents out-file)
+                                    (buffer-string)))))
   (delete-directory dir t)
   (princ (format "CRDT|done|bad=%d\n" egr--bad)))

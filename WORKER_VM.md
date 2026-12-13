@@ -8752,3 +8752,32 @@ remains future work.
 
 Files: `bench/worker_vm/egwalk_isolate.el` (restricted
 worker mode + scenario).
+
+### 115. Supervised restart after child crash (2026-12-14)
+
+Completes the section 113 restart claim end to end.
+A new worker mode, "crash", exits with status 1 after
+reading the patch but before writing any verdict.  The
+parent-supervised sequence: the previous verdict file
+is captured, the crashing child runs (exit status 1,
+verdict file byte-identical afterwards -- the child
+writes only at the end, through with-temp-file), then a
+fresh child validates the same patch normally
+(OK + hash).  All checks pass (bad=0); spawn latency in
+this run measured 0.5-3.0 s across scenarios (machine
+load variance in this environment is large; the
+watchdog path of section 113 remains the bounded one).
+
+Combined with section 113 (runaway kill) and section
+114 (in-child capability self-restriction), the
+validation service now demonstrates all three
+containment mechanics available at this layer:
+structural validation of data-only patches, bounded
+execution with kill, and restart without parent state
+loss.  What it still is not: a privilege boundary
+inside the child (the child runs fixed validator code
+only; loader-applied masks and OS-level separation are
+future work stated in section 114).
+
+Files: `bench/worker_vm/egwalk_isolate.el` (crash mode +
+supervised-restart scenario).
