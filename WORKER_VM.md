@@ -6825,3 +6825,66 @@ Execution stops here pending that choice.
 Files: `bench/worker_vm/egwalk_hybrid.el`,
 `bench/worker_vm/egwalk_hybrid_run.sh`.  No buffer.c
 change (probe is Elisp-only); buffer suite not re-run.
+
+### 66. Paper-semantics delivery adopted (2026-12-13)
+
+Section 65.1 option (1) adopted: the paper semantics of
+sections 63-64 are now the canonical target.  This
+section rewires the delivery bench to paper ops.
+
+C changes first.  The replay diff no longer scans
+alist version vectors per op: agents (from ops and
+parent alists) are indexed at parse time, and parent /
+current version counts are plain integer arrays
+(section 64's millions of string-equal assoc lookups
+become integer compares).  Single full replay drops
+from 134.02 ms to 44.93 ms (600-line base, 2000 ops).
+A second DEFUN, `crdt--egwalk-replay-items`, shares the
+impl and returns the visible [ID TEXT] item list for
+consumption by the existing C publish-runs.
+
+`bench/worker_vm/egwalk_pdeliver.el` replaces the
+section 61 bench's origin-form workload with paper ops:
+shuffled arrival, waiter-indexed causal buffering on
+parent-version counts (an op registers under every
+missing (agent, seq) key; wake applies when all parent
+counts are met), batch publish by replaying the
+delivered pool (storage order) through
+`crdt--egwalk-replay-items` plus C publish-runs onto
+rope snapshots.  Wake is an explicit ready queue, not
+recursion: own-chain cascades at full scale exceed the
+Elisp eval-depth limit.  Canonical target is the
+one-shot C replay text (cross-checked against the
+Elisp port at smoke scale inside the bench).
+
+All seeds converge at smoke and full scale (`bad=0`,
+pending=0, applied=ops, merged text = snapshot text =
+oneshot).  Full scale (600 lines, 2000 ops, batch 200):
+
+| seed | buffered | maxdepth | publish runs | deliver ms |
+| --- | --- | --- | --- | --- |
+| 111 | 1982 | 1942 | 1305 | 15757 |
+| 222222 | 1987 | 1955 | 1011 | 14649 |
+| 3333333 | 1983 | 1925 | 1216 | 13154 |
+
+Buffered/maxdepth near the op count are structural:
+paper deps are the creator's whole parent chain, so in
+a shuffled arrival almost every op waits for its own
+predecessor chain head.  The 13-17 s per seed is the
+Elisp waiter loop (registration under every missing
+seq key is O(n^2) consing in Elisp), not the mechanism:
+the publish internals are C (one full replay is
+45 ms; eleven cumulative-pool replays are a few
+hundred ms).  Moving the waiter loop to C — section
+61's `crdt--deliver` pattern over paper ops — is the
+immediate next step.
+
+One full run segfaulted once (exit 139 under taskset)
+and did not reproduce in five subsequent full runs,
+including one under a 10k GC-cons threshold; recorded
+here as an unresolved flake to watch, not as a pass.
+
+Files: `src/buffer.c` (`crdt--egwalk-replay` optimized,
+`crdt--egwalk-replay-items`), `bench/worker_vm/egwalk_pdeliver.el`,
+`bench/worker_vm/egwalk_pdeliver_run.sh`.  Buffer suite
+re-run green (444 tests, 1 skipped).

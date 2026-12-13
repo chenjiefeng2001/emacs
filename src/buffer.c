@@ -3952,6 +3952,7 @@ struct egw_op
 {
   Lisp_Object id;		/* cons (agent . seq) */
   Lisp_Object agent;
+  ptrdiff_t agent_idx;		/* index into version-count arrays */
   ptrdiff_t seq;
   Lisp_Object parents;		/* alist (agent . count) */
   bool is_del;
@@ -3974,39 +3975,6 @@ static bool
 crdt_sym_eq (Lisp_Object s, const char *lit)
 {
   return SYMBOLP (s) && crdt_str_eq (SYMBOL_NAME (s), lit);
-}
-
-static ptrdiff_t
-crdt_vv_count2 (Lisp_Object vv, Lisp_Object agent)
-{
-  for (Lisp_Object cell = vv; CONSP (cell); cell = XCDR (cell))
-    {
-      Lisp_Object pair = XCAR (cell);
-      if (CONSP (pair) && crdt_equal (XCAR (pair), agent))
-	return XFIXNUM (XCDR (pair));
-    }
-  return 0;
-}
-
-static Lisp_Object
-crdt_vv_copy_set (Lisp_Object vv, Lisp_Object agent, ptrdiff_t count)
-{
-  Lisp_Object out = Qnil;
-  bool found = false;
-  for (Lisp_Object cell = vv; CONSP (cell); cell = XCDR (cell))
-    {
-      Lisp_Object pair = XCAR (cell);
-      if (CONSP (pair) && crdt_equal (XCAR (pair), agent))
-	{
-	  out = Fcons (Fcons (XCAR (pair), make_fixnum (count)), out);
-	  found = true;
-	}
-      else
-	out = Fcons (Fcons (XCAR (pair), XCDR (pair)), out);
-    }
-  if (!found)
-    out = Fcons (Fcons (agent, make_fixnum (count)), out);
-  return Fnreverse (out);
 }
 
 static int
@@ -4194,15 +4162,15 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
     Fputhash (ctx->recs[ctx->items[j]].id, make_fixnum (j), ctx->idxh);
 }
 
-DEFUN ("crdt--egwalk-replay", Fcrdt__egwalk_replay, Scrdt__egwalk_replay,
-       3, 3, 0,
-       doc: /* Replay Eg-walker OPS over BASE and return final text.
-BASE is a list of [ID TEXT] vectors, ID a cons (AGENT . SEQ).
-STORAGE is a list of ops [AGENT SEQ PARENTS TYPE POS TEXT] in
-storage (topological) order; ORDER is a topological permutation
-of STORAGE.  PARENTS is an alist (AGENT . COUNT).  Internal
-bench use (WORKER_VM.md section 64).  */)
-  (Lisp_Object base, Lisp_Object storage, Lisp_Object order)
+/* Section 66: version diffs by integer count arrays.  Agents
+   (from ops and parent alists) get small indices at parse time;
+   per-op parent counts and the current-version counts are
+   plain ptrdiff_t arrays, replacing the section 64 per-op
+   alist assoc lookups.  WANT_ITEMS selects the result form:
+   final text, or the visible [ID TEXT] item list.  */
+static Lisp_Object
+crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
+			 Lisp_Object order, bool want_items)
 {
   struct egw_ctx ctx;
   memset (&ctx, 0, sizeof ctx);
@@ -4241,21 +4209,56 @@ bench use (WORKER_VM.md section 64).  */)
     nops++;
   struct egw_op *ops = xnmalloc (nops + 1, sizeof *ops);
   Lisp_Object opmap = CALLN (Fmake_hash_table, QCtest, Qeq);
+  Lisp_Object agent_map = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ptrdiff_t nagents = 0;
   ptrdiff_t k = 0;
   for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail), k++)
     {
       Lisp_Object ov = XCAR (tail);
       struct egw_op *op = &ops[k];
       op->agent = AREF (ov, 0);
+      {
+	Lisp_Object v = Fgethash (op->agent, agent_map, Qnil);
+	if (NILP (v))
+	  {
+	    v = make_fixnum (nagents++);
+	    Fputhash (op->agent, v, agent_map);
+	  }
+	op->agent_idx = XFIXNUM (v);
+      }
       op->seq = XFIXNUM (AREF (ov, 1));
       op->id = Fcons (op->agent, make_fixnum (op->seq));
       id_anchor = Fcons (op->id, id_anchor);
       op->parents = AREF (ov, 2);
+      for (Lisp_Object cell = op->parents; CONSP (cell); cell = XCDR (cell))
+	{
+	  Lisp_Object pair = XCAR (cell);
+	  if (CONSP (pair)
+	      && NILP (Fgethash (XCAR (pair), agent_map, Qnil)))
+	    Fputhash (XCAR (pair), make_fixnum (nagents++), agent_map);
+	}
       op->is_del = crdt_sym_eq (AREF (ov, 3), "del");
       op->pos = XFIXNUM (AREF (ov, 4));
       op->text = AREF (ov, 5);
       Fputhash (ov, make_fixnum (k), opmap);
     }
+  ptrdiff_t stride = nagents > 0 ? nagents : 1;
+  ptrdiff_t *par_counts = xnmalloc ((nops + 1) * stride,
+				    sizeof *par_counts);
+  memset (par_counts, 0, (nops + 1) * stride * sizeof *par_counts);
+  ptrdiff_t *cur_counts = xnmalloc (stride, sizeof *cur_counts);
+  memset (cur_counts, 0, stride * sizeof *cur_counts);
+  for (ptrdiff_t i = 0; i < nops; i++)
+    for (Lisp_Object cell = ops[i].parents; CONSP (cell);
+	 cell = XCDR (cell))
+      {
+	Lisp_Object pair = XCAR (cell);
+	if (CONSP (pair))
+	  {
+	    Lisp_Object v = Fgethash (XCAR (pair), agent_map, Qnil);
+	    par_counts[i * stride + XFIXNUM (v)] = XFIXNUM (XCDR (pair));
+	  }
+      }
   ptrdiff_t *order_idx = xnmalloc (nops + 1, sizeof *order_idx);
   ptrdiff_t norder = 0;
   for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
@@ -4265,43 +4268,88 @@ bench use (WORKER_VM.md section 64).  */)
 	error ("crdt-egw: order op not in storage");
       order_idx[norder++] = XFIXNUM (v);
     }
-  Lisp_Object cur_vv = Qnil;
   for (ptrdiff_t oi = 0; oi < norder; oi++)
     {
-      struct egw_op *op = &ops[order_idx[oi]];
+      ptrdiff_t opi = order_idx[oi];
+      struct egw_op *op = &ops[opi];
+      ptrdiff_t *par = &par_counts[opi * stride];
       for (ptrdiff_t i = nops - 1; i >= 0; i--)
 	{
 	  struct egw_op *o = &ops[i];
-	  if (o->seq < crdt_vv_count2 (cur_vv, o->agent)
-	      && !(o->seq < crdt_vv_count2 (op->parents, o->agent)))
+	  if (o->seq < cur_counts[o->agent_idx]
+	      && !(o->seq < par[o->agent_idx]))
 	    crdt_egw_retreat1 (&ctx, o);
 	}
       for (ptrdiff_t i = 0; i < nops; i++)
 	{
 	  struct egw_op *o = &ops[i];
-	  if (!(o->seq < crdt_vv_count2 (cur_vv, o->agent))
-	      && o->seq < crdt_vv_count2 (op->parents, o->agent))
+	  if (!(o->seq < cur_counts[o->agent_idx])
+	      && o->seq < par[o->agent_idx])
 	    crdt_egw_advance1 (&ctx, o);
 	}
       crdt_egw_apply1 (&ctx, op);
-      cur_vv = crdt_vv_copy_set (op->parents, op->agent, op->seq + 1);
+      memcpy (cur_counts, par, stride * sizeof *cur_counts);
+      cur_counts[op->agent_idx] = op->seq + 1;
     }
-  ptrdiff_t ntexts = 0;
-  for (ptrdiff_t i = 0; i < ctx.nitems; i++)
-    if (ctx.recs[ctx.items[i]].end == 0)
-      ntexts++;
-  Lisp_Object *targs = xnmalloc (ntexts + 1, sizeof *targs);
-  ptrdiff_t ti = 0;
-  for (ptrdiff_t i = 0; i < ctx.nitems; i++)
-    if (ctx.recs[ctx.items[i]].end == 0)
-      targs[ti++] = ctx.recs[ctx.items[i]].text;
-  Lisp_Object result = Fconcat (ntexts, targs);
-  xfree (targs);
+  Lisp_Object result;
+  if (want_items)
+    {
+      Lisp_Object out = Qnil;
+      for (ptrdiff_t i = ctx.nitems - 1; i >= 0; i--)
+	if (ctx.recs[ctx.items[i]].end == 0)
+	  {
+	    Lisp_Object it = make_uninit_vector (2);
+	    ASET (it, 0, ctx.recs[ctx.items[i]].id);
+	    ASET (it, 1, ctx.recs[ctx.items[i]].text);
+	    out = Fcons (it, out);
+	  }
+      result = out;
+    }
+  else
+    {
+      ptrdiff_t ntexts = 0;
+      for (ptrdiff_t i = 0; i < ctx.nitems; i++)
+	if (ctx.recs[ctx.items[i]].end == 0)
+	  ntexts++;
+      Lisp_Object *targs = xnmalloc (ntexts + 1, sizeof *targs);
+      ptrdiff_t ti = 0;
+      for (ptrdiff_t i = 0; i < ctx.nitems; i++)
+	if (ctx.recs[ctx.items[i]].end == 0)
+	  targs[ti++] = ctx.recs[ctx.items[i]].text;
+      result = Fconcat (ntexts, targs);
+      xfree (targs);
+    }
+  xfree (par_counts);
+  xfree (cur_counts);
   xfree (ops);
   xfree (order_idx);
   xfree (ctx.recs);
   xfree (ctx.items);
   return result;
+}
+
+DEFUN ("crdt--egwalk-replay", Fcrdt__egwalk_replay, Scrdt__egwalk_replay,
+       3, 3, 0,
+       doc: /* Replay Eg-walker OPS over BASE and return final text.
+BASE is a list of [ID TEXT] vectors, ID a cons (AGENT . SEQ).
+STORAGE is a list of ops [AGENT SEQ PARENTS TYPE POS TEXT] in
+storage (topological) order; ORDER is a topological permutation
+of STORAGE.  PARENTS is an alist (AGENT . COUNT).  Internal
+bench use (WORKER_VM.md sections 64/66).  */)
+  (Lisp_Object base, Lisp_Object storage, Lisp_Object order)
+{
+  return crdt_egwalk_replay_impl (base, storage, order, false);
+}
+
+DEFUN ("crdt--egwalk-replay-items", Fcrdt__egwalk_replay_items,
+       Scrdt__egwalk_replay_items, 3, 3, 0,
+       doc: /* Replay Eg-walker OPS over BASE, return visible items.
+Like `crdt--egwalk-replay' but returns the list of visible
+[ID TEXT] item vectors in document order (for publish runs).
+Internal bench use (WORKER_VM.md section 66).  */)
+  (Lisp_Object base, Lisp_Object storage, Lisp_Object order)
+{
+  return crdt_egwalk_replay_impl (base, storage, order, true);
 }
 
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
@@ -8876,6 +8924,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__publish_batch);
   defsubr (&Scrdt__deliver);
   defsubr (&Scrdt__egwalk_replay);
+  defsubr (&Scrdt__egwalk_replay_items);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
