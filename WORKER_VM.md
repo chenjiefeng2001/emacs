@@ -8601,3 +8601,22 @@ green on a fresh direct run (444 tests, 0 unexpected,
 Files: `src/buffer.c` (mode-generalized hasher,
 `crdt--blake3-xof'), `bench/worker_vm/egwalk_blake3x.el`,
 `bench/worker_vm/egwalk_blake3x_run.sh`.
+
+### 110. Extended regression sweep, sections 86-109 (2026-12-14)
+
+Re-runs the section 104 sweep extended with everything
+added since: capcopy, vmflow, blake3, blake3x, plus the
+full gc_cost bench (section 103's subject).  23 entries
+on current HEAD, smoke scale unless a bench defaults
+otherwise: stream, cancel, workspace, interact, owner,
+pubroot, pubedit, pubopt, cap, cap2, cap3, capcopy,
+vmflow, blake3, blake3x, remote, scene, scope, redraw,
+leafvar, parseleak, leak, gc_cost.  Every runner
+produces its done line with bad=0 (gc_cost: GCC|done);
+sweep result fail=0, no fixes needed this pass -- the
+section 97/94 bench interaction found in section 104
+does not recur, and sections 105-109 additions compose
+cleanly with the earlier C changes.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
