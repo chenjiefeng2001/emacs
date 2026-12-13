@@ -3436,7 +3436,8 @@ static const uint8_t crdt_b3_perm[16] =
   { 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8 };
 enum
 {
-  B3F_CHUNK_START = 1, B3F_CHUNK_END = 2, B3F_PARENT = 4, B3F_ROOT = 8
+  B3F_CHUNK_START = 1, B3F_CHUNK_END = 2, B3F_PARENT = 4, B3F_ROOT = 8,
+  B3F_KEYED_HASH = 16, B3F_DERIVE_KEY_CONTEXT = 32, B3F_DERIVE_KEY_MATERIAL = 64
 };
 
 static uint32_t
@@ -3532,9 +3533,10 @@ crdt_b3_output_cv (const struct crdt_b3_output *o, uint32_t cv[8])
 
 static void
 crdt_b3_parent_output (const uint32_t left[8], const uint32_t right[8],
+		       const uint32_t key_cv[8], uint32_t mode_flags,
 		       struct crdt_b3_output *o)
 {
-  memcpy (o->input_cv, crdt_b3_iv, 8 * sizeof (uint32_t));
+  memcpy (o->input_cv, key_cv, 8 * sizeof (uint32_t));
   for (int i = 0; i < 8; i++)
     {
       crdt_b3_store32 (o->block + 4 * i, left[i]);
@@ -3542,7 +3544,7 @@ crdt_b3_parent_output (const uint32_t left[8], const uint32_t right[8],
     }
   o->counter = 0;
   o->block_len = 64;
-  o->flags = B3F_PARENT;
+  o->flags = B3F_PARENT | mode_flags;
 }
 
 struct crdt_b3_chunk
@@ -3552,16 +3554,19 @@ struct crdt_b3_chunk
   unsigned char buf[64];
   uint8_t buf_len;
   uint8_t blocks;
+  uint32_t flags;
 };
 
 static void
-crdt_b3_chunk_init (struct crdt_b3_chunk *c, uint64_t counter)
+crdt_b3_chunk_init (struct crdt_b3_chunk *c, uint64_t counter,
+		    const uint32_t cv[8], uint32_t flags)
 {
-  memcpy (c->cv, crdt_b3_iv, 8 * sizeof (uint32_t));
+  memcpy (c->cv, cv, 8 * sizeof (uint32_t));
   c->counter = counter;
   memset (c->buf, 0, sizeof c->buf);
   c->buf_len = 0;
   c->blocks = 0;
+  c->flags = flags;
 }
 
 static ptrdiff_t
@@ -3579,7 +3584,7 @@ crdt_b3_chunk_output (const struct crdt_b3_chunk *c,
   memcpy (o->block, c->buf, c->buf_len);
   o->counter = c->counter;
   o->block_len = c->buf_len;
-  o->flags = B3F_CHUNK_END | (c->blocks == 0 ? B3F_CHUNK_START : 0);
+  o->flags = c->flags | B3F_CHUNK_END | (c->blocks == 0 ? B3F_CHUNK_START : 0);
 }
 
 static void
@@ -3592,7 +3597,7 @@ crdt_b3_chunk_update (struct crdt_b3_chunk *c,
 	{
 	  uint32_t out[16];
 	  crdt_b3_compress (c->cv, c->buf, c->counter, 64,
-			    c->blocks == 0 ? B3F_CHUNK_START : 0, out);
+			    c->flags | (c->blocks == 0 ? B3F_CHUNK_START : 0), out);
 	  memcpy (c->cv, out, 8 * sizeof (uint32_t));
 	  c->blocks++;
 	  c->buf_len = 0;
@@ -3612,6 +3617,8 @@ struct crdt_b3_hasher
   struct crdt_b3_chunk chunk;
   uint32_t stack[54][8];
   int stack_len;
+  uint32_t key_cv[8];
+  uint32_t flags;
 };
 
 static void
@@ -3624,8 +3631,8 @@ crdt_b3_push_stack (struct crdt_b3_hasher *h, uint32_t cv[8],
       struct crdt_b3_output o;
       h->stack_len--;
       memcpy (left, h->stack[h->stack_len], 32);
-      crdt_b3_parent_output (left, cv, &o);
-      crdt_b3_compress (o.input_cv, o.block, 0, 64, B3F_PARENT, out);
+      crdt_b3_parent_output (left, cv, h->key_cv, h->flags, &o);
+      crdt_b3_compress (o.input_cv, o.block, 0, 64, o.flags, out);
       memcpy (cv, out, 32);
       total_chunks >>= 1;
     }
@@ -3633,11 +3640,14 @@ crdt_b3_push_stack (struct crdt_b3_hasher *h, uint32_t cv[8],
 }
 
 static void
-crdt_blake3 (const unsigned char *input, ptrdiff_t len,
-	     unsigned char out32[32])
+crdt_blake3_mode (const unsigned char *input, ptrdiff_t len,
+		  const uint32_t key_cv[8], uint32_t mode_flags,
+		  unsigned char *out, ptrdiff_t outlen)
 {
   struct crdt_b3_hasher h;
-  crdt_b3_chunk_init (&h.chunk, 0);
+  memcpy (h.key_cv, key_cv, 8 * sizeof (uint32_t));
+  h.flags = mode_flags;
+  crdt_b3_chunk_init (&h.chunk, 0, key_cv, mode_flags);
   h.stack_len = 0;
   while (len > 0)
     {
@@ -3647,7 +3657,8 @@ crdt_blake3 (const unsigned char *input, ptrdiff_t len,
 	  uint32_t cv[8];
 	  crdt_b3_chunk_output (&h.chunk, &o);
 	  crdt_b3_output_cv (&o, cv);
-	  crdt_b3_chunk_init (&h.chunk, h.chunk.counter + 1);
+	  crdt_b3_chunk_init (&h.chunk, h.chunk.counter + 1,
+			      key_cv, mode_flags);
 	  crdt_b3_push_stack (&h, cv, h.chunk.counter);
 	}
       ptrdiff_t want = 1024 - crdt_b3_chunk_len (&h.chunk);
@@ -3665,14 +3676,31 @@ crdt_blake3 (const unsigned char *input, ptrdiff_t len,
       struct crdt_b3_output parent;
       crdt_b3_output_cv (&o, cv);
       h.stack_len--;
-      crdt_b3_parent_output (h.stack[h.stack_len], cv, &parent);
+      crdt_b3_parent_output (h.stack[h.stack_len], cv, key_cv,
+			     mode_flags, &parent);
       o = parent;
     }
-  uint32_t words[16];
-  crdt_b3_compress (o.input_cv, o.block, o.counter, o.block_len,
-		    o.flags | B3F_ROOT, words);
-  for (int i = 0; i < 8; i++)
-    crdt_b3_store32 (out32 + 4 * i, words[i]);
+  for (ptrdiff_t done = 0; done < outlen; )
+    {
+      uint32_t words[16];
+      unsigned char blockout[64];
+      crdt_b3_compress (o.input_cv, o.block, (uint64_t) (done / 64),
+			o.block_len, o.flags | B3F_ROOT, words);
+      for (int i = 0; i < 16; i++)
+	crdt_b3_store32 (blockout + 4 * i, words[i]);
+      ptrdiff_t take = outlen - done;
+      if (take > 64)
+	take = 64;
+      memcpy (out + done, blockout, take);
+      done += take;
+    }
+}
+
+static void
+crdt_blake3 (const unsigned char *input, ptrdiff_t len,
+	     unsigned char out32[32])
+{
+  crdt_blake3_mode (input, len, crdt_b3_iv, 0, out32, 32);
 }
 
 static Lisp_Object
@@ -3698,6 +3726,51 @@ Internal bench use (WORKER_VM.md section 108).  */)
 {
   CHECK_STRING (string);
   return crdt_blake3_hex (SDATA (string), SBYTES (string));
+}
+
+DEFUN ("crdt--blake3-xof", Fcrdt__blake3_xof, Scrdt__blake3_xof, 1, 4, 0,
+       doc: /* Return OUTLEN bytes (default 32) of BLAKE3 XOF output for STRING.
+With KEY (32-byte string), keyed hashing; with CONTEXT, derive-key
+mode (takes precedence over KEY).  Internal bench use
+(WORKER_VM.md section 109).  */)
+  (Lisp_Object string, Lisp_Object outlen_arg, Lisp_Object key,
+   Lisp_Object context)
+{
+  CHECK_STRING (string);
+  ptrdiff_t outlen = 32;
+  if (!NILP (outlen_arg))
+    {
+      CHECK_FIXNUM (outlen_arg);
+      outlen = XFIXNUM (outlen_arg);
+      if (outlen < 0 || outlen > (1 << 20))
+	error ("crdt--blake3-xof: length out of range");
+    }
+  uint32_t key_cv[8];
+  uint32_t mode_flags = 0;
+  memcpy (key_cv, crdt_b3_iv, sizeof key_cv);
+  if (!NILP (context))
+    {
+      unsigned char ctxkey[32];
+      CHECK_STRING (context);
+      crdt_blake3_mode (SDATA (context), SBYTES (context), crdt_b3_iv,
+			B3F_DERIVE_KEY_CONTEXT, ctxkey, 32);
+      for (int i = 0; i < 8; i++)
+	key_cv[i] = crdt_b3_load32 (ctxkey + 4 * i);
+      mode_flags = B3F_DERIVE_KEY_MATERIAL;
+    }
+  else if (!NILP (key))
+    {
+      CHECK_STRING (key);
+      if (SBYTES (key) != 32)
+	error ("crdt--blake3-xof: key must be 32 bytes");
+      for (int i = 0; i < 8; i++)
+	key_cv[i] = crdt_b3_load32 (SDATA (key) + 4 * i);
+      mode_flags = B3F_KEYED_HASH;
+    }
+  Lisp_Object result = make_uninit_string (outlen);
+  crdt_blake3_mode (SDATA (string), SBYTES (string), key_cv, mode_flags,
+		    SDATA (result), outlen);
+  return result;
 }
 
 DEFUN ("buffer-snapshot-leaf-hashes", Fbuffer_snapshot_leaf_hashes,
@@ -10351,6 +10424,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__test_set_quit);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Scrdt__blake3);
+  defsubr (&Scrdt__blake3_xof);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
