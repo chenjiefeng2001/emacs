@@ -6752,3 +6752,76 @@ Execution stops here pending that choice.
 Files: `src/buffer.c` (`crdt--egwalk-replay`),
 `bench/worker_vm/egwalk_egref_c.el`,
 `bench/worker_vm/egwalk_egref_c_run.sh`.
+
+### 65. Hybrid probe fails: paper framework, section 48 scan (2026-12-13)
+
+Section 64.1 option (3): keep the reference
+retreat/advance framework of section 63, but replace
+the Fugue integrate scan with the section 48 scan rule,
+hoping to keep AqpyxB-family ordering at paper-framework
+cost structure.  The adaptation (`egwalk_hybrid.el`):
+insert placement scans forward from the prepare cursor
+over the full record list (retreated records included);
+"precedes" is by parent-version counts (base precedes
+all); right-origin positions are item indexes of the
+generation right neighbors (carried in a new op/record
+slot).  Deletes are unchanged.
+
+Result: the hybrid does not converge, at every scale
+probed:
+
+- S5: the six causal extensions give four distinct
+  texts — AqpyxB, AqyxpB, AyqpxB, AyxqpB — exactly the
+  distinct set of section 50's v1 scan probe.  The
+  canonical AqpyxB appears only for the extension whose
+  processing order matches canonical order.
+- README minimal case (two concurrent inserts at
+  position 0): forward BA, reverse AB.  Two ops suffice
+  to diverge.
+- Random smoke (60-line base, 100 ops): storage,
+  branch-reversed and interleaved traversals give three
+  distinct texts; the interleaved one coincidentally
+  equals the section 48 canonical text.
+- Full scale (600-line base, 2000 ops): storage and
+  interleaved traversals disagree (11156 / 15856 ms
+  naive Elisp), the interleaved again matching
+  canonical by coincidence of its processing order.
+
+Mechanism: the section 48 scan breaks on yr <= r-idx
+(v1 breaks on equality), a condition on which records
+are already placed and where — processing-order
+dependent by construction (that was section 50's
+finding in delivery-order application).  Restoring the
+prepare view by retreat/advance does not remove that
+dependence: the scan still sees different record sets
+and positions per traversal order.  In the reference
+rule the comparisons are functions of generation
+origins and op ids only (origin-left equality,
+right-parent order, (agent, seq) tie-break), which is
+what makes any topological order converge.  Convergence
+lives in the integrate rule, not the framework.  The
+hybrid option is closed.
+
+#### 65.1 Decision needed
+
+With option (3) of section 64.1 measured dead, the
+adoption choice is binary:
+
+1. Adopt paper semantics as canonical (section 64.1
+   option 1).  Rewire delivery to paper ops (pos +
+   parent versions), publish via the section 64 C
+   replay (134-182 ms per 2000 ops before diff
+   optimization), checks repoint to AyxqpB-family
+   results.  Sections 48-61 canonical ordering becomes
+   legacy comparison semantics.
+2. Keep section 48 canonical (section 64.1 option 2).
+   The section 61 C batch mechanism remains the
+   delivery path; sections 63-65 stand as a validated
+   alternative semantics with its substrate built but
+   not adopted.
+
+Execution stops here pending that choice.
+
+Files: `bench/worker_vm/egwalk_hybrid.el`,
+`bench/worker_vm/egwalk_hybrid_run.sh`.  No buffer.c
+change (probe is Elisp-only); buffer suite not re-run.
