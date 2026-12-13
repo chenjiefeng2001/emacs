@@ -8620,3 +8620,35 @@ cleanly with the earlier C changes.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 111. Keyed BLAKE3 node fingerprints (2026-12-14)
+
+The section 109 keyed mode gains its first consumer:
+rope leaf/node fingerprints honor the per-VM
+`crdt-node-hash-key` (DEFVAR_LISP, default nil).  A
+32-byte string value selects keyed BLAKE3 for
+`buffer-snapshot-leaf-hashes' and `crdt_node_hashes'
+(Merkle sync sizing); any other value (nil, wrong
+size, non-string) falls back to unkeyed, so default
+behavior is byte-identical to sections 108-109.
+`crdt--blake3' itself stays unkeyed by definition.
+
+`egwalk_b3key.el` verifies: keyed leaf hashes differ
+from unkeyed at every leaf (count unchanged); Merkle
+transfer and total counts are identical keyed vs
+unkeyed (transfer sizing is structural); a 31-byte key
+falls back to the exact unkeyed hashes; restoring nil
+restores them too.  All checks pass (bad=0).  The
+section 108 vector bench and section 85 remote bench
+pass unchanged; buffer suite green on a fresh direct
+run (444 tests, 0 unexpected, 1 skipped).
+
+Limits: the key is a single per-VM shared secret by
+setq convention, not a managed key store; changing it
+invalidates comparability with hashes computed under
+another key (by design -- fingerprints are only ever
+compared within one keying regime here).
+
+Files: `src/buffer.c` (`crdt_node_hash_hex', key DEFVAR,
+three hash sites), `bench/worker_vm/egwalk_b3key.el`,
+`bench/worker_vm/egwalk_b3key_run.sh`.

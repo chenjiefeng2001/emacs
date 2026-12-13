@@ -3704,10 +3704,8 @@ crdt_blake3 (const unsigned char *input, ptrdiff_t len,
 }
 
 static Lisp_Object
-crdt_blake3_hex (const unsigned char *data, ptrdiff_t len)
+crdt_b3_hex_encode (const unsigned char digest[32])
 {
-  unsigned char digest[32];
-  crdt_blake3 (data, len, digest);
   Lisp_Object s = make_uninit_string (64);
   unsigned char *dst = SDATA (s);
   static const char hexd[] = "0123456789abcdef";
@@ -3717,6 +3715,33 @@ crdt_blake3_hex (const unsigned char *data, ptrdiff_t len)
       dst[2 * i + 1] = hexd[digest[i] & 15];
     }
   return s;
+}
+
+static Lisp_Object
+crdt_blake3_hex (const unsigned char *data, ptrdiff_t len)
+{
+  unsigned char digest[32];
+  crdt_blake3 (data, len, digest);
+  return crdt_b3_hex_encode (digest);
+}
+
+/* Section 111: node fingerprints honor the optional
+   per-VM key (`crdt-node-hash-key', 32-byte string);
+   anything else falls back to unkeyed. */
+static Lisp_Object
+crdt_node_hash_hex (const unsigned char *data, ptrdiff_t len)
+{
+  Lisp_Object key = Vcrdt_node_hash_key;
+  if (STRINGP (key) && SBYTES (key) == 32)
+    {
+      uint32_t key_cv[8];
+      unsigned char digest[32];
+      for (int i = 0; i < 8; i++)
+	key_cv[i] = crdt_b3_load32 (SDATA (key) + 4 * i);
+      crdt_blake3_mode (data, len, key_cv, B3F_KEYED_HASH, digest, 32);
+      return crdt_b3_hex_encode (digest);
+    }
+  return crdt_blake3_hex (data, len);
 }
 
 DEFUN ("crdt--blake3", Fcrdt__blake3, Scrdt__blake3, 1, 1, 0,
@@ -3791,7 +3816,7 @@ sync handshakes compare (WORKER_VM.md section 55).  */)
   Lisp_Object result = Qnil;
   for (ptrdiff_t i = nla - 1; i >= 0; i--)
     {
-      Lisp_Object h = crdt_blake3_hex (SDATA (leaves[i]), SBYTES (leaves[i]));
+      Lisp_Object h = crdt_node_hash_hex (SDATA (leaves[i]), SBYTES (leaves[i]));
       result = Fcons (Fcons (h, make_fixnum (SCHARS (leaves[i]))), result);
     }
   xfree (leaves);
@@ -3825,7 +3850,7 @@ crdt_node_hashes (Lisp_Object root, Lisp_Object *root_hash_out)
   Lisp_Object map = CALLN (Fmake_hash_table, QCtest, Qeq);
   if (NILP (root))
     {
-      *root_hash_out = crdt_blake3_hex ((const unsigned char *) "", 0);
+      *root_hash_out = crdt_node_hash_hex ((const unsigned char *) "", 0);
       return map;
     }
   ptrdiff_t cap = 2 * rope_leaf_count (root) + 1;
@@ -3837,13 +3862,13 @@ crdt_node_hashes (Lisp_Object root, Lisp_Object *root_hash_out)
       Lisp_Object node = nodes[k];
       Lisp_Object h;
       if (STRINGP (node))
-	h = crdt_blake3_hex (SDATA (node), SBYTES (node));
+	h = crdt_node_hash_hex (SDATA (node), SBYTES (node));
       else
 	{
 	  Lisp_Object hl = Fgethash (AREF (node, ROPE_LEFT), map, Qnil);
 	  Lisp_Object hr = Fgethash (AREF (node, ROPE_RIGHT), map, Qnil);
 	  Lisp_Object both = CALLN (Fconcat, hl, hr);
-	  h = crdt_blake3_hex (SDATA (both), SBYTES (both));
+	  h = crdt_node_hash_hex (SDATA (both), SBYTES (both));
 	}
       Fputhash (node, h, map);
       if (k == nn - 1)
@@ -10482,6 +10507,12 @@ Positive fixnum overrides; anything else means the default 1024.
 Applies to ropes built or merged after the change; existing
 snapshots keep their leaf shapes.  See WORKER_VM.md section 100.  */);
   Vbuffer_snapshot_rope_leaf_chars = make_fixnum (1024);
+
+  DEFVAR_LISP ("crdt-node-hash-key", Vcrdt_node_hash_key,
+	       doc: /* Internal.  Optional 32-byte key for rope node fingerprints.
+Nil or any non-32-byte value means unkeyed BLAKE3 (the default).
+See WORKER_VM.md section 111.  */);
+  Vcrdt_node_hash_key = Qnil;
 
   DEFVAR_LISP ("crdt-vm-capabilities", Vcrdt_vm_capabilities,
 	       doc: /* Internal.  Per-VM capability whitelist for CRDT entry
