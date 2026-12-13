@@ -7086,3 +7086,47 @@ index hash).  Buffer suite re-run green (444 tests,
 Files: `src/buffer.c` (range diff in
 `crdt_egw_traverse`, per-agent slices in parse).  No
 bench change.
+
+### 71. Block counts and position fields in apply (2026-12-13)
+
+Apply's remaining per-op scans are gone.  Two changes
+to the replay context, both validated byte-equal
+against the section 63 Elisp port (smoke and full
+scale, both traversal orders):
+
+1. The item-index hash is replaced by a plain integer
+   `pos` field on each record, maintained over the
+   splice suffix with integer writes instead of hash
+   puts (which hashed every shifted record's id on
+   every insert).  Single storage-order replay:
+   43.23 -> 21.60 ms.
+2. `find_by_cur_pos` no longer scans items linearly:
+   a block index partitions the items array (blocks of
+   at most 512, split on insert) with per-block counts
+   of prepare-visible records, maintained on every cur
+   transition (advance/retreat/delete) and on splice
+   inserts.  Lookup walks blocks then scans one block.
+   Single replay: 21.60 -> 7.70 ms.
+
+Full-scale delivery (600 lines, 2000 ops; section 70
+values in parentheses): batch 200 drops from
+48.15-68.00 ms to 16.62-47.15 ms across seeds/runs;
+batch 1 from 49.85-64.34 ms to 27.61-47.38 ms.
+Buffered/maxdepth/effect-ops unchanged; final texts
+still equal the oneshot replay (`bad=0`).  Section 64
+bench at full scale (this run): C replay 6.27 ms
+storage / 150.50 ms interleaved, byte-equal to the
+Elisp port on both.  Buffer suite re-run green
+(444 tests, 1 skipped).
+
+What remains per op: integrate scans over concurrent
+(not-yet-inserted) records, rechash lookups on
+advance/retreat, the items memmove on splice, and the
+effect char-offset prefix sums.  All are now below the
+traverse/diff costs that dominated sections 66-70;
+further gains would need a different items structure
+(blocked list) rather than more index maintenance on
+the flat array.
+
+Files: `src/buffer.c` (record pos field, block index,
+block-count find_by_cur_pos).  No bench change.

@@ -3963,6 +3963,7 @@ struct egw_rec
   Lisp_Object text;
   ptrdiff_t oleft;		/* record index, -1 = none */
   ptrdiff_t rparent;		/* record index, -1 = none */
+  ptrdiff_t pos;		/* index in items array (section 71) */
   int cur, end;
 };
 
@@ -3985,8 +3986,9 @@ struct egw_ctx
   ptrdiff_t nrecs, recs_cap;
   ptrdiff_t *items;		/* record indices, document order */
   ptrdiff_t nitems, items_cap;
+  ptrdiff_t *blk_start, *blk_vis; /* cur-visible counts per block */
+  ptrdiff_t nblk, blk_cap;
   Lisp_Object rechash;		/* id -> rec index */
-  Lisp_Object idxh;		/* id -> item index */
   Lisp_Object deltargets;	/* op id -> target rec index */
   Lisp_Object effect_snap;	/* streaming output snapshot or nil */
   ptrdiff_t effect_ops;		/* effect ops emitted so far */
@@ -4016,26 +4018,112 @@ crdt_egw_lv_cmp (struct egw_ctx *ctx, ptrdiff_t a, ptrdiff_t b)
 static ptrdiff_t
 crdt_egw_item_idx (struct egw_ctx *ctx, ptrdiff_t recidx)
 {
-  Lisp_Object v = Fgethash (ctx->recs[recidx].id, ctx->idxh, Qnil);
-  if (NILP (v))
+  /* Section 71: position maintained as a plain integer field,
+     updated over the splice suffix (no per-splice hashing).  */
+  if (recidx < 0 || recidx >= ctx->nrecs)
     error ("crdt-egw: item missing from index");
-  return XFIXNUM (v);
+  return ctx->recs[recidx].pos;
 }
 
 static ptrdiff_t
 crdt_egw_find_by_cur_pos (struct egw_ctx *ctx, ptrdiff_t target)
 {
-  ptrdiff_t cur = 0;
-  for (ptrdiff_t i = 0; i < ctx->nitems; i++)
+  /* Section 71: block-count index (blocks partition the items
+     array; blk_vis[b] counts cur==0 records in block b).
+     Returns the first index with TARGET visible records before
+     it, as the former linear scan did.  */
+  if (target <= 0)
+    return 0;
+  ptrdiff_t t = target;
+  for (ptrdiff_t b = 0; b < ctx->nblk; b++)
     {
-      if (cur >= target)
-	return i;
-      if (ctx->recs[ctx->items[i]].cur == 0)
-	cur++;
+      if (t > ctx->blk_vis[b])
+	{
+	  t -= ctx->blk_vis[b];
+	  continue;
+	}
+      ptrdiff_t bend = (b + 1 < ctx->nblk) ? ctx->blk_start[b + 1]
+	: ctx->nitems;
+      for (ptrdiff_t i = ctx->blk_start[b]; i < bend; i++)
+	{
+	  if (t == 0)
+	    return i;
+	  if (ctx->recs[ctx->items[i]].cur == 0)
+	    t--;
+	  if (t == 0)
+	    return i + 1;
+	}
+      if (t == 0)
+	return bend;
     }
-  if (cur >= target)
+  if (t == 0)
     return ctx->nitems;
   error ("crdt-egw: document too short for pos");
+}
+
+static void
+crdt_egw_blk_add (struct egw_ctx *ctx, ptrdiff_t recidx, ptrdiff_t delta)
+{
+  if (delta == 0 || ctx->nblk == 0)
+    return;
+  ptrdiff_t pos = ctx->recs[recidx].pos;
+  ptrdiff_t b = 0;
+  while (b + 1 < ctx->nblk && ctx->blk_start[b + 1] <= pos)
+    b++;
+  ctx->blk_vis[b] += delta;
+}
+
+static void
+crdt_egw_blk_insert (struct egw_ctx *ctx, ptrdiff_t idx)
+{
+  /* Account for a new record (cur == 0) just spliced at IDX,
+     whose pos field and items array are already updated.  */
+  if (ctx->nblk == 0)
+    {
+      ctx->blk_cap = 8;
+      ctx->blk_start = xnmalloc (ctx->blk_cap, sizeof *ctx->blk_start);
+      ctx->blk_vis = xnmalloc (ctx->blk_cap, sizeof *ctx->blk_vis);
+      ctx->blk_start[0] = 0;
+      ctx->blk_vis[0] = 1;
+      ctx->nblk = 1;
+      return;
+    }
+  ptrdiff_t b = 0;
+  while (b + 1 < ctx->nblk && ctx->blk_start[b + 1] <= idx)
+    b++;
+  ctx->blk_vis[b] += 1;
+  for (ptrdiff_t j = b + 1; j < ctx->nblk; j++)
+    ctx->blk_start[j]++;
+  ptrdiff_t bend = (b + 1 < ctx->nblk) ? ctx->blk_start[b + 1]
+    : ctx->nitems;
+  ptrdiff_t blen = bend - ctx->blk_start[b];
+  if (blen > 512)
+    {
+      if (ctx->nblk >= ctx->blk_cap)
+	{
+	  ctx->blk_cap = ctx->blk_cap ? ctx->blk_cap * 2 : 16;
+	  ctx->blk_start = xrealloc (ctx->blk_start,
+				     ctx->blk_cap * sizeof *ctx->blk_start);
+	  ctx->blk_vis = xrealloc (ctx->blk_vis,
+				   ctx->blk_cap * sizeof *ctx->blk_vis);
+	}
+      memmove (&ctx->blk_start[b + 2], &ctx->blk_start[b + 1],
+	       (ctx->nblk - b - 1) * sizeof *ctx->blk_start);
+      memmove (&ctx->blk_vis[b + 2], &ctx->blk_vis[b + 1],
+	       (ctx->nblk - b - 1) * sizeof *ctx->blk_vis);
+      ptrdiff_t mid = ctx->blk_start[b] + blen / 2;
+      ctx->blk_start[b + 1] = mid;
+      ctx->nblk++;
+      ptrdiff_t v0 = 0, v1 = 0;
+      for (ptrdiff_t i = ctx->blk_start[b]; i < mid; i++)
+	if (ctx->recs[ctx->items[i]].cur == 0)
+	  v0++;
+      for (ptrdiff_t i = mid; i < bend; i++)
+	if (ctx->recs[ctx->items[i]].cur == 0)
+	  v1++;
+      ctx->blk_vis[b] = v0;
+      ctx->blk_vis[b + 1] = v1;
+    }
 }
 
 static void
@@ -4050,6 +4138,8 @@ crdt_egw_advance1 (struct egw_ctx *ctx, struct egw_op *op)
       ri = XFIXNUM (v);
       if (ctx->recs[ri].cur < 0)
 	error ("crdt-egw: advance del state");
+      if (ctx->recs[ri].cur == 0)
+	crdt_egw_blk_add (ctx, ri, -1);
       ctx->recs[ri].cur++;
     }
   else
@@ -4060,6 +4150,7 @@ crdt_egw_advance1 (struct egw_ctx *ctx, struct egw_op *op)
       ri = XFIXNUM (v);
       if (ctx->recs[ri].cur != -1)
 	error ("crdt-egw: advance ins state");
+      crdt_egw_blk_add (ctx, ri, 1);
       ctx->recs[ri].cur = 0;
     }
 }
@@ -4076,6 +4167,8 @@ crdt_egw_retreat1 (struct egw_ctx *ctx, struct egw_op *op)
       ri = XFIXNUM (v);
       if (ctx->recs[ri].cur < 1)
 	error ("crdt-egw: retreat del state");
+      if (ctx->recs[ri].cur == 1)
+	crdt_egw_blk_add (ctx, ri, 1);
       ctx->recs[ri].cur--;
     }
   else
@@ -4086,6 +4179,7 @@ crdt_egw_retreat1 (struct egw_ctx *ctx, struct egw_op *op)
       ri = XFIXNUM (v);
       if (ctx->recs[ri].cur != 0)
 	error ("crdt-egw: retreat ins state");
+      crdt_egw_blk_add (ctx, ri, -1);
       ctx->recs[ri].cur = -1;
     }
 }
@@ -4113,6 +4207,7 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
       if (idx >= ctx->nitems)
 	error ("crdt-egw: delete falls off end");
       ptrdiff_t ri = ctx->items[idx];
+      crdt_egw_blk_add (ctx, ri, -1);
       bool was_visible = ctx->recs[ri].end == 0;
       Lisp_Object victim_text = ctx->recs[ri].text;
       ctx->recs[ri].cur = 1;
@@ -4202,7 +4297,8 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
   ctx->items[idx] = newri;
   ctx->nitems++;
   for (ptrdiff_t j = idx; j < ctx->nitems; j++)
-    Fputhash (ctx->recs[ctx->items[j]].id, make_fixnum (j), ctx->idxh);
+    ctx->recs[ctx->items[j]].pos = j;
+  crdt_egw_blk_insert (ctx, idx);
   if (!NILP (ctx->effect_snap))
     {
       ptrdiff_t beg = crdt_egw_effect_char_off (ctx, idx);
@@ -4332,7 +4428,6 @@ crdt_egw_init_ctx (struct egw_ctx *ctx, Lisp_Object base)
   memset (ctx, 0, sizeof *ctx);
   ctx->effect_snap = Qnil;
   ctx->rechash = CALLN (Fmake_hash_table, QCtest, Qequal);
-  ctx->idxh = CALLN (Fmake_hash_table, QCtest, Qequal);
   ctx->deltargets = CALLN (Fmake_hash_table, QCtest, Qequal);
   ptrdiff_t nbase = 0;
   for (Lisp_Object tail = base; CONSP (tail); tail = XCDR (tail))
@@ -4350,13 +4445,31 @@ crdt_egw_init_ctx (struct egw_ctx *ctx, Lisp_Object base)
       rec->text = AREF (b, 1);
       rec->oleft = prev_rec;
       rec->rparent = -1;
+      rec->pos = ctx->nitems;
       rec->cur = 0;
       rec->end = 0;
       Fputhash (rec->id, make_fixnum (ctx->nrecs), ctx->rechash);
-      Fputhash (rec->id, make_fixnum (ctx->nitems), ctx->idxh);
       ctx->items[ctx->nitems++] = ctx->nrecs;
       prev_rec = ctx->nrecs;
       ctx->nrecs++;
+    }
+  /* Block index over items for find_by_cur_pos (section 71).  */
+  if (ctx->nitems > 0)
+    {
+      ctx->blk_cap = (ctx->nitems + 255) / 256 + 8;
+      ctx->blk_start = xnmalloc (ctx->blk_cap, sizeof *ctx->blk_start);
+      ctx->blk_vis = xnmalloc (ctx->blk_cap, sizeof *ctx->blk_vis);
+      for (ptrdiff_t s = 0; s < ctx->nitems; s += 256)
+	{
+	  ptrdiff_t e = s + 256 < ctx->nitems ? s + 256 : ctx->nitems;
+	  ptrdiff_t v = 0;
+	  for (ptrdiff_t i = s; i < e; i++)
+	    if (ctx->recs[ctx->items[i]].cur == 0)
+	      v++;
+	  ctx->blk_start[ctx->nblk] = s;
+	  ctx->blk_vis[ctx->nblk] = v;
+	  ctx->nblk++;
+	}
     }
 }
 
@@ -4441,6 +4554,8 @@ crdt_egw_free_ctx (struct egw_ctx *ctx)
 {
   xfree (ctx->recs);
   xfree (ctx->items);
+  xfree (ctx->blk_start);
+  xfree (ctx->blk_vis);
 }
 
 /* Section 66: version diffs by integer count arrays.  Agents
