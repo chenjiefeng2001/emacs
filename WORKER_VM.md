@@ -8376,3 +8376,29 @@ as measured: no publish-cost penalty detectable against
 
 Files: `bench/worker_vm/egwalk_pstream.el`
 (CRDT_LEAF_CHARS env hook; default unchanged).
+
+### 102. Leaf size vs snapshot-diff granularity (2026-12-14)
+
+Section 79 found `buffer-snapshot-diff-hunks' returning
+one hunk per round at both scales despite 68-80 record
+hunks, and sections 90/100 then reduced leaf size
+4096 -> 1024.  Does finer leafing fragment the diff?
+Full interact runs (2000 ops, 600 lines) at runtime
+leaf settings 4096 vs 1024 with the section 100
+variable say barely: at 4096 every round reports
+hunks=1; at 1024, 11 of 25 rounds report hunks=2 and
+the rest 1, with record-hunks and dirty-lines identical
+between settings.  Snapshot texts and marker checks are
+exact at both settings (bad=0).
+
+Conclusion: the one-hunk outcome is not leaf-size
+bound at these scales -- seam merging in the diff
+dominates whatever leaves exist.  The section 79/80
+prescription stands unchanged: consume effect-level
+(record) hunks for buffer updates, and treat
+snapshot-diff as a reconstruction check only.  The
+leaf-size win measured in sections 90/101 is confined
+to Merkle transfer granularity.
+
+Files: `bench/worker_vm/egwalk_interact.el`
+(CRDT_LEAF_CHARS env hook; default unchanged).
