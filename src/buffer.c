@@ -3572,6 +3572,12 @@ items plus OP are re-inserted in canonical order by the indexed
 scan.  Internal bench use (WORKER_VM.md section 59).  */)
   (Lisp_Object doc, Lisp_Object op)
 {
+#ifdef HAVE_MPS
+  /* Items/segment arrays hold Lisp_Objects in malloc memory;
+     park the arena so MPS cannot move them (see section 67).  */
+  specpdl_ref crdt_park_count = SPECPDL_INDEX ();
+  igc_park_arena ();
+#endif
   /* Flatten DOC into an array and build id -> index / id -> cell.  */
   ptrdiff_t n = 0;
   for (Lisp_Object cell = doc; CONSP (cell); cell = XCDR (cell))
@@ -3704,6 +3710,9 @@ scan.  Internal bench use (WORKER_VM.md section 59).  */)
     doc = hicell;
   xfree (items);
   xfree (seg);
+#ifdef HAVE_MPS
+  unbind_to (crdt_park_count, Qnil);
+#endif
   return doc;
 }
 
@@ -3719,6 +3728,12 @@ crdt_publish_batch_impl (Lisp_Object published_snap,
 			 Lisp_Object published_items,
 			 Lisp_Object base_items, Lisp_Object ops)
 {
+#ifdef HAVE_MPS
+  /* The sort array holds Lisp_Objects in malloc memory; park
+     the arena against MPS motion (see section 67).  */
+  specpdl_ref crdt_park_count = SPECPDL_INDEX ();
+  igc_park_arena ();
+#endif
   ptrdiff_t nops = 0;
   for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
     nops++;
@@ -3751,6 +3766,9 @@ crdt_publish_batch_impl (Lisp_Object published_snap,
   ASET (result, 0, cur);
   ASET (result, 1, make_fixnum (nruns));
   ASET (result, 2, merged);
+#ifdef HAVE_MPS
+  unbind_to (crdt_park_count, Qnil);
+#endif
   return result;
 }
 
@@ -3953,6 +3971,7 @@ struct egw_op
   Lisp_Object id;		/* cons (agent . seq) */
   Lisp_Object agent;
   ptrdiff_t agent_idx;		/* index into version-count arrays */
+  Lisp_Object vec;		/* original op vector (section 67) */
   ptrdiff_t seq;
   Lisp_Object parents;		/* alist (agent . count) */
   bool is_del;
@@ -4172,6 +4191,14 @@ static Lisp_Object
 crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
 			 Lisp_Object order, bool want_items)
 {
+#ifdef HAVE_MPS
+  /* Ops/records arrays hold Lisp_Objects in malloc memory, which
+     are not GC roots; MPS may move those objects and leave the
+     copies here stale.  Park the arena (no motion, no collection)
+     for the duration; released on return and on unwind.  */
+  specpdl_ref crdt_park_count = SPECPDL_INDEX ();
+  igc_park_arena ();
+#endif
   struct egw_ctx ctx;
   memset (&ctx, 0, sizeof ctx);
   ctx.rechash = CALLN (Fmake_hash_table, QCtest, Qequal);
@@ -4325,6 +4352,9 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   xfree (order_idx);
   xfree (ctx.recs);
   xfree (ctx.items);
+#ifdef HAVE_MPS
+  unbind_to (crdt_park_count, Qnil);
+#endif
   return result;
 }
 
@@ -4350,6 +4380,249 @@ Internal bench use (WORKER_VM.md section 66).  */)
   (Lisp_Object base, Lisp_Object storage, Lisp_Object order)
 {
   return crdt_egwalk_replay_impl (base, storage, order, true);
+}
+
+/* Section 67: paper-op delivery in C (bench egwalk_pdeliver_c.el).
+   Waiter-indexed causal buffering over parent-version counts:
+   a waiting op registers once per lagging agent under key
+   (agent . parent-count); when an agent's delivered prefix
+   reaches that count the bucket is woken and ops whose counts
+   are all met apply (recursively, C stack).  Batch publish
+   replays the delivered pool through the section 66 impl and
+   applies publish runs to the snapshot, as in section 61.  */
+
+struct crdt_pdeliver_ctx
+{
+  struct egw_op *ops;
+  ptrdiff_t nops, nagents, stride;
+  ptrdiff_t *par_counts;	/* nops x stride */
+  Lisp_Object *agents;		/* agent string by index */
+  ptrdiff_t *delivered_counts;
+  bool *applied;
+  Lisp_Object waiters;
+  Lisp_Object base_pairs;
+  Lisp_Object published_snap;
+  Lisp_Object published_items;
+  ptrdiff_t applied_count, buffered_once, pending, max_depth;
+  ptrdiff_t last_pub, runs_total, batch;
+};
+
+static bool
+crdt_pd_deps_met (struct crdt_pdeliver_ctx *ctx, ptrdiff_t oi)
+{
+  ptrdiff_t *par = &ctx->par_counts[oi * ctx->stride];
+  for (ptrdiff_t a = 0; a < ctx->nagents; a++)
+    if (ctx->delivered_counts[a] < par[a])
+      return false;
+  return true;
+}
+
+static void crdt_pd_apply (struct crdt_pdeliver_ctx *, ptrdiff_t);
+
+static void
+crdt_pd_apply (struct crdt_pdeliver_ctx *ctx, ptrdiff_t oi)
+{
+  if (ctx->applied[oi])
+    return;
+  ctx->applied[oi] = true;
+  ctx->applied_count++;
+  struct egw_op *op = &ctx->ops[oi];
+  ctx->delivered_counts[op->agent_idx] = op->seq + 1;
+  Lisp_Object key = Fcons (op->agent, make_fixnum (op->seq + 1));
+  Lisp_Object ws = Fgethash (key, ctx->waiters, Qnil);
+  if (!NILP (ws))
+    {
+      Fremhash (key, ctx->waiters);
+      for (Lisp_Object tail = ws; CONSP (tail); tail = XCDR (tail))
+	{
+	  ptrdiff_t wi = XFIXNUM (XCAR (tail));
+	  if (!ctx->applied[wi] && crdt_pd_deps_met (ctx, wi))
+	    {
+	      ctx->pending--;
+	      crdt_pd_apply (ctx, wi);
+	    }
+	}
+    }
+}
+
+static void
+crdt_pd_arrive (struct crdt_pdeliver_ctx *ctx, ptrdiff_t oi)
+{
+  if (crdt_pd_deps_met (ctx, oi))
+    {
+      crdt_pd_apply (ctx, oi);
+      return;
+    }
+  ctx->buffered_once++;
+  ctx->pending++;
+  if (ctx->pending > ctx->max_depth)
+    ctx->max_depth = ctx->pending;
+  ptrdiff_t *par = &ctx->par_counts[oi * ctx->stride];
+  for (ptrdiff_t a = 0; a < ctx->nagents; a++)
+    if (par[a] > ctx->delivered_counts[a])
+      {
+	Lisp_Object key = Fcons (ctx->agents[a], make_fixnum (par[a]));
+	Fputhash (key, Fcons (make_fixnum (oi),
+			      Fgethash (key, ctx->waiters, Qnil)),
+		  ctx->waiters);
+      }
+}
+
+static void
+crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
+{
+  Lisp_Object pool = Qnil;
+  for (ptrdiff_t i = ctx->nops - 1; i >= 0; i--)
+    if (ctx->applied[i])
+      pool = Fcons (ctx->ops[i].vec, pool);
+  Lisp_Object merged = crdt_egwalk_replay_impl (ctx->base_pairs, pool,
+						pool, true);
+  Lisp_Object mv = VECTORP (merged) ? merged : CALLN (Fvconcat, merged);
+  Lisp_Object runs = crdt_publish_runs (ctx->published_items, mv);
+  Lisp_Object cur = ctx->published_snap;
+  ptrdiff_t nruns = 0;
+  for (Lisp_Object tail = runs; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object run = XCAR (tail);
+      cur = crdt_snapshot_replace (cur, XFIXNUM (AREF (run, 0)),
+				   XFIXNUM (AREF (run, 1)),
+				   AREF (run, 2));
+      nruns++;
+    }
+  ctx->published_snap = cur;
+  ctx->published_items = mv;
+  ctx->runs_total += nruns;
+  ctx->last_pub = ctx->applied_count;
+}
+
+static ptrdiff_t
+crdt_pd_register_agent (Lisp_Object agent_map, Lisp_Object agent,
+			Lisp_Object **agents, ptrdiff_t *nagents,
+			ptrdiff_t *cap)
+{
+  Lisp_Object v = Fgethash (agent, agent_map, Qnil);
+  if (!NILP (v))
+    return XFIXNUM (v);
+  ptrdiff_t idx = *nagents;
+  Fputhash (agent, make_fixnum (idx), agent_map);
+  if (idx >= *cap)
+    {
+      *cap = *cap ? *cap * 2 : 8;
+      *agents = xrealloc (*agents, *cap * sizeof **agents);
+    }
+  (*agents)[idx] = agent;
+  *nagents = idx + 1;
+  return idx;
+}
+
+DEFUN ("crdt--pdeliver", Fcrdt__pdeliver, Scrdt__pdeliver, 5, 5, 0,
+       doc: /* Deliver paper OPS in arrival ORDER with batch publish.
+BASE-SNAP is the base snapshot BASE-PAIRS were taken from;
+STORAGE lists all ops in storage order, ORDER is the arrival
+permutation.  Every BATCH applied ops, publish by replay.
+Returns [APPLIED BUFFERED MAXDEPTH PENDING FINAL-TEXT RUNS].
+Internal bench use (WORKER_VM.md section 67).  */)
+  (Lisp_Object base_snap, Lisp_Object base_pairs,
+   Lisp_Object storage, Lisp_Object order, Lisp_Object batch)
+{
+#ifdef HAVE_MPS
+  specpdl_ref crdt_park_count = SPECPDL_INDEX ();
+  igc_park_arena ();
+#endif
+  struct crdt_pdeliver_ctx ctx;
+  memset (&ctx, 0, sizeof ctx);
+  ctx.base_pairs = base_pairs;
+  ctx.batch = XFIXNUM (batch);
+  Lisp_Object id_anchor = Qnil;
+  ptrdiff_t nops = 0;
+  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail))
+    nops++;
+  ctx.nops = nops;
+  ctx.ops = xnmalloc (nops + 1, sizeof *ctx.ops);
+  Lisp_Object opmap = CALLN (Fmake_hash_table, QCtest, Qeq);
+  Lisp_Object agent_map = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ptrdiff_t agents_cap = 0;
+  ptrdiff_t k = 0;
+  for (Lisp_Object tail = storage; CONSP (tail); tail = XCDR (tail), k++)
+    {
+      Lisp_Object ov = XCAR (tail);
+      struct egw_op *op = &ctx.ops[k];
+      op->vec = ov;
+      op->agent = AREF (ov, 0);
+      op->agent_idx = crdt_pd_register_agent (agent_map, op->agent,
+					      &ctx.agents,
+					      &ctx.nagents,
+					      &agents_cap);
+      op->seq = XFIXNUM (AREF (ov, 1));
+      op->id = Fcons (op->agent, make_fixnum (op->seq));
+      id_anchor = Fcons (op->id, id_anchor);
+      op->parents = AREF (ov, 2);
+      for (Lisp_Object cell = op->parents; CONSP (cell);
+	   cell = XCDR (cell))
+	{
+	  Lisp_Object pair = XCAR (cell);
+	  if (CONSP (pair))
+	    crdt_pd_register_agent (agent_map, XCAR (pair), &ctx.agents,
+				    &ctx.nagents, &agents_cap);
+	}
+      op->is_del = crdt_sym_eq (AREF (ov, 3), "del");
+      op->pos = XFIXNUM (AREF (ov, 4));
+      op->text = AREF (ov, 5);
+      Fputhash (ov, make_fixnum (k), opmap);
+    }
+  ctx.stride = ctx.nagents > 0 ? ctx.nagents : 1;
+  ctx.par_counts = xnmalloc ((nops + 1) * ctx.stride,
+			     sizeof *ctx.par_counts);
+  memset (ctx.par_counts, 0,
+	  (nops + 1) * ctx.stride * sizeof *ctx.par_counts);
+  for (ptrdiff_t i = 0; i < nops; i++)
+    for (Lisp_Object cell = ctx.ops[i].parents; CONSP (cell);
+	 cell = XCDR (cell))
+      {
+	Lisp_Object pair = XCAR (cell);
+	if (CONSP (pair))
+	  {
+	    Lisp_Object v = Fgethash (XCAR (pair), agent_map, Qnil);
+	    ctx.par_counts[i * ctx.stride + XFIXNUM (v)]
+	      = XFIXNUM (XCDR (pair));
+	  }
+      }
+  ctx.delivered_counts = xnmalloc (ctx.stride,
+				   sizeof *ctx.delivered_counts);
+  memset (ctx.delivered_counts, 0,
+	  ctx.stride * sizeof *ctx.delivered_counts);
+  ctx.applied = xnmalloc (nops + 1, sizeof *ctx.applied);
+  memset (ctx.applied, 0, (nops + 1) * sizeof *ctx.applied);
+  ctx.waiters = CALLN (Fmake_hash_table, QCtest, Qequal);
+  ctx.published_snap = Fbuffer_snapshot_fork (base_snap);
+  ctx.published_items = VECTORP (base_pairs)
+    ? base_pairs : CALLN (Fvconcat, base_pairs);
+  for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object v = Fgethash (XCAR (tail), opmap, Qnil);
+      if (NILP (v))
+	error ("crdt-pd: order op not in storage");
+      crdt_pd_arrive (&ctx, XFIXNUM (v));
+      if (ctx.batch > 0 && ctx.applied_count - ctx.last_pub >= ctx.batch)
+	crdt_pd_publish (&ctx);
+    }
+  crdt_pd_publish (&ctx);
+  Lisp_Object result = make_uninit_vector (6);
+  ASET (result, 0, make_fixnum (ctx.applied_count));
+  ASET (result, 1, make_fixnum (ctx.buffered_once));
+  ASET (result, 2, make_fixnum (ctx.max_depth));
+  ASET (result, 3, make_fixnum (ctx.pending));
+  ASET (result, 4, Fbuffer_snapshot_text (ctx.published_snap));
+  ASET (result, 5, make_fixnum (ctx.runs_total));
+  xfree (ctx.ops);
+  xfree (ctx.par_counts);
+  xfree (ctx.agents);
+  xfree (ctx.delivered_counts);
+  xfree (ctx.applied);
+#ifdef HAVE_MPS
+  unbind_to (crdt_park_count, Qnil);
+#endif
+  return result;
 }
 
 DEFUN ("buffer-snapshot-rope-rebuilds", Fbuffer_snapshot_rope_rebuilds,
@@ -8925,6 +9198,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__deliver);
   defsubr (&Scrdt__egwalk_replay);
   defsubr (&Scrdt__egwalk_replay_items);
+  defsubr (&Scrdt__pdeliver);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);

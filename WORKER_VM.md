@@ -6888,3 +6888,62 @@ Files: `src/buffer.c` (`crdt--egwalk-replay` optimized,
 `crdt--egwalk-replay-items`), `bench/worker_vm/egwalk_pdeliver.el`,
 `bench/worker_vm/egwalk_pdeliver_run.sh`.  Buffer suite
 re-run green (444 tests, 1 skipped).
+
+### 67. Paper delivery loop in C (2026-12-13)
+
+`crdt--pdeliver` (buffer.c) moves section 66's waiter
+loop into C, following section 61's pattern over paper
+ops.  Buffering is bucketed by parent-version counts: a
+waiting op registers once per lagging agent under key
+(agent . parent-count), so registration is O(agents)
+per op instead of O(missing seqs); applying an op wakes
+its count bucket, and ops whose counts are all met
+apply recursively.  Batch publish is section 66's
+replay of the delivered pool plus C publish-runs,
+inside the same call.  Returns [applied buffered
+maxdepth pending final-text runs].
+
+Full scale (600 lines, 2000 ops, batch 200; two runs):
+
+| seed | deliver ms (run1/run2) | buffered/maxdepth | runs |
+| --- | --- | --- | --- |
+| 111 | 220.98 / 239.72 | 1982/1942 | 1305 |
+| 222222 | 150.19 / 144.62 | 1987/1955 | 1011 |
+| 3333333 | 193.72 / 179.95 | 1983/1925 | 1216 |
+
+Counts are identical to the section 66 Elisp loop seed
+for seed; per-seed time drops from 13-17 s to
+145-240 ms.  Remaining cost is the cumulative-pool
+replays at publish (eleven replays over growing pools;
+one full replay is 45 ms), not the waiter loop.  For
+comparison the section 61 origin-form C delivery was
+47-81 ms — paper publish replays cost roughly 2-3x the
+origin-form walk publishes at this scale.  Buffer suite
+green (444 tests, 1 skipped); sections 59/60/64 benches
+re-run green at smoke scale.
+
+The section 66 segfault is explained and fixed.  This
+build uses MPS (IGC), which may move heap objects that
+are reachable only precisely; Lisp_Objects held in
+malloc arrays (replay records/ops, sort arrays) are not
+GC roots, so after a move the copies here are stale —
+traced in the crash: a base record's id cons kept its
+address in our array while its CAR changed under us
+(the string it pointed to had moved), and sxhash
+followed the stale contents during a hash-table growth
+rehash.  The four DEFUNs that hold Lisp_Objects in
+malloc arrays across allocations now park the arena
+for their duration (`igc_park_arena`, refcounted;
+released on return and by unwind on error — verified
+by an error-path probe): `crdt_egwalk_replay_impl`,
+`crdt--pdeliver`, `crdt_publish_batch_impl`, and
+`crdt--repair-insert`.  Stack-held objects elsewhere
+are ambiguous roots and were already pinned.  Section
+66's "unresolved flake" was this, not an environment
+artifact; it reproduced deterministically in the C
+loop above before the fix and has not recurred since
+(several full runs).
+
+Files: `src/buffer.c` (`crdt--pdeliver`, arena parking),
+`bench/worker_vm/egwalk_pdeliver_c.el`,
+`bench/worker_vm/egwalk_pdeliver_c_run.sh`.
