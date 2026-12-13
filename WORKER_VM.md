@@ -8537,3 +8537,37 @@ itself (nothing exists yet to free).
 
 Files: `src/buffer.c` (targs unwind registration in
 crdt_egwalk_replay_impl).
+
+### 108. BLAKE3 node fingerprints (2026-12-14)
+
+Replaces sha256 in the rope fingerprint paths
+(`buffer-snapshot-leaf-hashes' and `crdt_node_hashes'
+for Merkle sync sizing): unkeyed BLAKE3 implemented in
+buffer.c (1024-byte chunks, 64-byte blocks, binary
+parent tree over chaining values), output as the same
+64-char lowercase hex shape, so comparison logic and
+bench formats are unchanged; hash values themselves
+differ from sha256, and nothing in-tree persists them.
+
+Verification is three-way.  The C implementation
+matches the official BLAKE3 test vectors at 13 lengths
+(0, 1, 2, 3, 63, 64, 65, 1023, 1024, 1025, 2048, 4096,
+102400; first 32 output bytes, pattern input i%251) --
+i.e. empty, block edges, chunk edges, and multi-chunk
+trees.  An independent Python blake3 module reproduces
+all 13 bench expectations exactly.  The section 85
+remote bench passes unchanged (Merkle transfer counts
+are hash-function independent).  Buffer suite green on
+a fresh direct run (444 tests, 0 unexpected, 1 skipped).
+
+Development note: the first bench run failed only
+1023/1025 -- the implementation was right and two of
+my hand-transcribed expected strings were missing or
+misindexing their final hex digit; the independent
+implementation settled the dispute.  No separate
+hash-throughput timing is claimed.
+
+Files: `src/buffer.c` (BLAKE3 implementation, three
+hash sites, `crdt--blake3' DEFUN),
+`bench/worker_vm/egwalk_blake3.el`,
+`bench/worker_vm/egwalk_blake3_run.sh`.

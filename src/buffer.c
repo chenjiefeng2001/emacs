@@ -3425,10 +3425,285 @@ bench use.  */)
   return crdt_publish_runs (prev_items, new_items);
 }
 
+/* Section 108: BLAKE3 (unkeyed, 32-byte output) for rope
+   node fingerprints, replacing sha256 (sections 55-56).
+   Reference structure: 1024-byte chunks, 64-byte blocks,
+   binary parent tree over chunk chaining values.  */
+static const uint32_t crdt_b3_iv[8] =
+  { 0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au,
+    0x510E527Fu, 0x9B05688Cu, 0x1F83D9ABu, 0x5BE0CD19u };
+static const uint8_t crdt_b3_perm[16] =
+  { 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8 };
+enum
+{
+  B3F_CHUNK_START = 1, B3F_CHUNK_END = 2, B3F_PARENT = 4, B3F_ROOT = 8
+};
+
+static uint32_t
+crdt_b3_load32 (const unsigned char *p)
+{
+  return ((uint32_t) p[0] | (uint32_t) p[1] << 8
+	  | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24);
+}
+
+static void
+crdt_b3_store32 (unsigned char *p, uint32_t v)
+{
+  p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
+}
+
+static uint32_t
+crdt_b3_rotr (uint32_t x, int n)
+{
+  return (x >> n) | (x << (32 - n));
+}
+
+static void
+crdt_b3_g (uint32_t st[16], int a, int b, int c, int d,
+	   uint32_t mx, uint32_t my)
+{
+  st[a] = st[a] + st[b] + mx; st[d] = crdt_b3_rotr (st[d] ^ st[a], 16);
+  st[c] = st[c] + st[d];      st[b] = crdt_b3_rotr (st[b] ^ st[c], 12);
+  st[a] = st[a] + st[b] + my; st[d] = crdt_b3_rotr (st[d] ^ st[a], 8);
+  st[c] = st[c] + st[d];      st[b] = crdt_b3_rotr (st[b] ^ st[c], 7);
+}
+
+static void
+crdt_b3_round (uint32_t st[16], const uint32_t m[16])
+{
+  crdt_b3_g (st, 0, 4, 8, 12, m[0], m[1]);
+  crdt_b3_g (st, 1, 5, 9, 13, m[2], m[3]);
+  crdt_b3_g (st, 2, 6, 10, 14, m[4], m[5]);
+  crdt_b3_g (st, 3, 7, 11, 15, m[6], m[7]);
+  crdt_b3_g (st, 0, 5, 10, 15, m[8], m[9]);
+  crdt_b3_g (st, 1, 6, 11, 12, m[10], m[11]);
+  crdt_b3_g (st, 2, 7, 8, 13, m[12], m[13]);
+  crdt_b3_g (st, 3, 4, 9, 14, m[14], m[15]);
+}
+
+static void
+crdt_b3_compress (const uint32_t cv[8], const unsigned char block[64],
+		  uint64_t counter, uint32_t block_len, uint32_t flags,
+		  uint32_t out[16])
+{
+  uint32_t m[16], st[16];
+  for (int i = 0; i < 16; i++)
+    m[i] = crdt_b3_load32 (block + 4 * i);
+  memcpy (st, cv, 8 * sizeof (uint32_t));
+  st[8] = crdt_b3_iv[0]; st[9] = crdt_b3_iv[1];
+  st[10] = crdt_b3_iv[2]; st[11] = crdt_b3_iv[3];
+  st[12] = (uint32_t) counter; st[13] = (uint32_t) (counter >> 32);
+  st[14] = block_len; st[15] = flags;
+  for (int r = 0; r < 7; r++)
+    {
+      uint32_t tmp[16];
+      crdt_b3_round (st, m);
+      if (r < 6)
+	{
+	  for (int i = 0; i < 16; i++)
+	    tmp[i] = m[crdt_b3_perm[i]];
+	  memcpy (m, tmp, sizeof m);
+	}
+    }
+  for (int i = 0; i < 8; i++)
+    {
+      out[i] = st[i] ^ st[i + 8];
+      out[i + 8] = st[i + 8] ^ cv[i];
+    }
+}
+
+struct crdt_b3_output
+{
+  uint32_t input_cv[8];
+  unsigned char block[64];
+  uint64_t counter;
+  uint8_t block_len;
+  uint32_t flags;
+};
+
+static void
+crdt_b3_output_cv (const struct crdt_b3_output *o, uint32_t cv[8])
+{
+  uint32_t out[16];
+  crdt_b3_compress (o->input_cv, o->block, o->counter, o->block_len,
+		    o->flags, out);
+  memcpy (cv, out, 8 * sizeof (uint32_t));
+}
+
+static void
+crdt_b3_parent_output (const uint32_t left[8], const uint32_t right[8],
+		       struct crdt_b3_output *o)
+{
+  memcpy (o->input_cv, crdt_b3_iv, 8 * sizeof (uint32_t));
+  for (int i = 0; i < 8; i++)
+    {
+      crdt_b3_store32 (o->block + 4 * i, left[i]);
+      crdt_b3_store32 (o->block + 32 + 4 * i, right[i]);
+    }
+  o->counter = 0;
+  o->block_len = 64;
+  o->flags = B3F_PARENT;
+}
+
+struct crdt_b3_chunk
+{
+  uint32_t cv[8];
+  uint64_t counter;
+  unsigned char buf[64];
+  uint8_t buf_len;
+  uint8_t blocks;
+};
+
+static void
+crdt_b3_chunk_init (struct crdt_b3_chunk *c, uint64_t counter)
+{
+  memcpy (c->cv, crdt_b3_iv, 8 * sizeof (uint32_t));
+  c->counter = counter;
+  memset (c->buf, 0, sizeof c->buf);
+  c->buf_len = 0;
+  c->blocks = 0;
+}
+
+static ptrdiff_t
+crdt_b3_chunk_len (const struct crdt_b3_chunk *c)
+{
+  return (ptrdiff_t) c->blocks * 64 + c->buf_len;
+}
+
+static void
+crdt_b3_chunk_output (const struct crdt_b3_chunk *c,
+		      struct crdt_b3_output *o)
+{
+  memcpy (o->input_cv, c->cv, 8 * sizeof (uint32_t));
+  memset (o->block, 0, 64);
+  memcpy (o->block, c->buf, c->buf_len);
+  o->counter = c->counter;
+  o->block_len = c->buf_len;
+  o->flags = B3F_CHUNK_END | (c->blocks == 0 ? B3F_CHUNK_START : 0);
+}
+
+static void
+crdt_b3_chunk_update (struct crdt_b3_chunk *c,
+		      const unsigned char *input, ptrdiff_t len)
+{
+  while (len > 0)
+    {
+      if (c->buf_len == 64)
+	{
+	  uint32_t out[16];
+	  crdt_b3_compress (c->cv, c->buf, c->counter, 64,
+			    c->blocks == 0 ? B3F_CHUNK_START : 0, out);
+	  memcpy (c->cv, out, 8 * sizeof (uint32_t));
+	  c->blocks++;
+	  c->buf_len = 0;
+	}
+      ptrdiff_t want = 64 - c->buf_len;
+      if (want > len)
+	want = len;
+      memcpy (c->buf + c->buf_len, input, want);
+      c->buf_len += want;
+      input += want;
+      len -= want;
+    }
+}
+
+struct crdt_b3_hasher
+{
+  struct crdt_b3_chunk chunk;
+  uint32_t stack[54][8];
+  int stack_len;
+};
+
+static void
+crdt_b3_push_stack (struct crdt_b3_hasher *h, uint32_t cv[8],
+		    uint64_t total_chunks)
+{
+  while ((total_chunks & 1) == 0)
+    {
+      uint32_t left[8], out[16];
+      struct crdt_b3_output o;
+      h->stack_len--;
+      memcpy (left, h->stack[h->stack_len], 32);
+      crdt_b3_parent_output (left, cv, &o);
+      crdt_b3_compress (o.input_cv, o.block, 0, 64, B3F_PARENT, out);
+      memcpy (cv, out, 32);
+      total_chunks >>= 1;
+    }
+  memcpy (h->stack[h->stack_len++], cv, 32);
+}
+
+static void
+crdt_blake3 (const unsigned char *input, ptrdiff_t len,
+	     unsigned char out32[32])
+{
+  struct crdt_b3_hasher h;
+  crdt_b3_chunk_init (&h.chunk, 0);
+  h.stack_len = 0;
+  while (len > 0)
+    {
+      if (crdt_b3_chunk_len (&h.chunk) == 1024)
+	{
+	  struct crdt_b3_output o;
+	  uint32_t cv[8];
+	  crdt_b3_chunk_output (&h.chunk, &o);
+	  crdt_b3_output_cv (&o, cv);
+	  crdt_b3_chunk_init (&h.chunk, h.chunk.counter + 1);
+	  crdt_b3_push_stack (&h, cv, h.chunk.counter);
+	}
+      ptrdiff_t want = 1024 - crdt_b3_chunk_len (&h.chunk);
+      if (want > len)
+	want = len;
+      crdt_b3_chunk_update (&h.chunk, input, want);
+      input += want;
+      len -= want;
+    }
+  struct crdt_b3_output o;
+  crdt_b3_chunk_output (&h.chunk, &o);
+  while (h.stack_len > 0)
+    {
+      uint32_t cv[8];
+      struct crdt_b3_output parent;
+      crdt_b3_output_cv (&o, cv);
+      h.stack_len--;
+      crdt_b3_parent_output (h.stack[h.stack_len], cv, &parent);
+      o = parent;
+    }
+  uint32_t words[16];
+  crdt_b3_compress (o.input_cv, o.block, o.counter, o.block_len,
+		    o.flags | B3F_ROOT, words);
+  for (int i = 0; i < 8; i++)
+    crdt_b3_store32 (out32 + 4 * i, words[i]);
+}
+
+static Lisp_Object
+crdt_blake3_hex (const unsigned char *data, ptrdiff_t len)
+{
+  unsigned char digest[32];
+  crdt_blake3 (data, len, digest);
+  Lisp_Object s = make_uninit_string (64);
+  unsigned char *dst = SDATA (s);
+  static const char hexd[] = "0123456789abcdef";
+  for (int i = 0; i < 32; i++)
+    {
+      dst[2 * i] = hexd[digest[i] >> 4];
+      dst[2 * i + 1] = hexd[digest[i] & 15];
+    }
+  return s;
+}
+
+DEFUN ("crdt--blake3", Fcrdt__blake3, Scrdt__blake3, 1, 1, 0,
+       doc: /* Return the BLAKE3 hex digest (64 chars) of STRING's bytes.
+Internal bench use (WORKER_VM.md section 108).  */)
+  (Lisp_Object string)
+{
+  CHECK_STRING (string);
+  return crdt_blake3_hex (SDATA (string), SBYTES (string));
+}
+
 DEFUN ("buffer-snapshot-leaf-hashes", Fbuffer_snapshot_leaf_hashes,
        Sbuffer_snapshot_leaf_hashes, 1, 1, 0,
        doc: /* Return (HASH . CHARS) for each rope leaf of SNAPSHOT.
-HASH is the hex sha256 of the leaf's text and CHARS its character
+HASH is the hex BLAKE3 of the leaf's text and CHARS its character
 count, in leaf order.  Leaves shared by identity between two
 snapshots have equal hashes, which is what content-addressed
 sync handshakes compare (WORKER_VM.md section 55).  */)
@@ -3443,14 +3718,14 @@ sync handshakes compare (WORKER_VM.md section 55).  */)
   Lisp_Object result = Qnil;
   for (ptrdiff_t i = nla - 1; i >= 0; i--)
     {
-      Lisp_Object h = Fsecure_hash (Qsha256, leaves[i], Qnil, Qnil, Qnil);
+      Lisp_Object h = crdt_blake3_hex (SDATA (leaves[i]), SBYTES (leaves[i]));
       result = Fcons (Fcons (h, make_fixnum (SCHARS (leaves[i]))), result);
     }
   xfree (leaves);
   return result;
 }
 
-/* Section 56: subtree Merkle sync sizing.  Node hashes are sha256
+/* Section 56: subtree Merkle sync sizing.  Node hashes are BLAKE3
    over leaf text (leaves) or concatenated child hashes (internal
    nodes).  Transfer counts characters under new-tree nodes whose
    hash the old tree lacks, skipping shared subtrees wholesale.  */
@@ -3477,7 +3752,7 @@ crdt_node_hashes (Lisp_Object root, Lisp_Object *root_hash_out)
   Lisp_Object map = CALLN (Fmake_hash_table, QCtest, Qeq);
   if (NILP (root))
     {
-      *root_hash_out = Fsecure_hash (Qsha256, make_string ("", 0), Qnil, Qnil, Qnil);
+      *root_hash_out = crdt_blake3_hex ((const unsigned char *) "", 0);
       return map;
     }
   ptrdiff_t cap = 2 * rope_leaf_count (root) + 1;
@@ -3489,13 +3764,13 @@ crdt_node_hashes (Lisp_Object root, Lisp_Object *root_hash_out)
       Lisp_Object node = nodes[k];
       Lisp_Object h;
       if (STRINGP (node))
-	h = Fsecure_hash (Qsha256, node, Qnil, Qnil, Qnil);
+	h = crdt_blake3_hex (SDATA (node), SBYTES (node));
       else
 	{
 	  Lisp_Object hl = Fgethash (AREF (node, ROPE_LEFT), map, Qnil);
 	  Lisp_Object hr = Fgethash (AREF (node, ROPE_RIGHT), map, Qnil);
 	  Lisp_Object both = CALLN (Fconcat, hl, hr);
-	  h = Fsecure_hash (Qsha256, both, Qnil, Qnil, Qnil);
+	  h = crdt_blake3_hex (SDATA (both), SBYTES (both));
 	}
       Fputhash (node, h, map);
       if (k == nn - 1)
@@ -3532,7 +3807,7 @@ DEFUN ("buffer-snapshot-merkle-sync", Fbuffer_snapshot_merkle_sync,
        doc: /* Return sync sizing between snapshot OLD and NEW.
 Result is [TRANSFER TOTAL SAME-ROOT]: TOTAL is NEW's character
 count and TRANSFER the characters under NEW nodes whose Merkle
-hash (sha256 over leaf text or concatenated child hashes) does
+hash (BLAKE3 over leaf text or concatenated child hashes) does
 not occur in OLD, skipping shared subtrees wholesale.  Internal
 bench use (WORKER_VM.md section 56).  */)
   (Lisp_Object old, Lisp_Object new)
@@ -10075,6 +10350,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__pdeliver);
   defsubr (&Scrdt__test_set_quit);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
+  defsubr (&Scrdt__blake3);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
