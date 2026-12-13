@@ -7779,3 +7779,49 @@ No C change; buffer suite green at section 77
 
 Files: `bench/worker_vm/egwalk_scope.el`,
 `bench/worker_vm/egwalk_scope_run.sh`.
+
+### 85. Scene delta protocol, Merkle sync sizing (2026-12-14)
+
+Loopback accounting for the daemon direction; no
+network, SSH, or TRAMP replacement is implemented.
+`egwalk_remote.el` holds a server live buffer and a
+client holding only the last Display Scene (section 83
+format).  Frame 0 ships whole; each later frame ships a
+row-range patch (common prefix/suffix trim over scene
+rows) plus a fixed header.  The client applies each
+patch and is asserted byte-equal (rows, cursor,
+window-start) to the server scene at every frame.
+
+Measured over 7 frames (600 lines, 6 single-line edits):
+incremental shipping totals 286 bytes against 101661
+bytes for full-frame-per-edit (row texts plus a fixed
+span allowance on both sides), ratio 0.003.  The client
+stays exact throughout; key events in this simulation
+are the server edits themselves (the return path is
+accounted, not transported).
+
+Merkle sizing (`buffer-snapshot-merkle-sync`, section
+56) on the post-edit text (10302 chars): a fork shares
+the root (transfer 0, same-root t).  A one-line remote
+edit transfers 8173 chars (79%), ten scattered line
+edits 10342, a rename-all 10318 -- correct and strictly
+ordered, but the saving is small because rope leaves
+here are coarse (2 leaves over 10 KB end-to-end, even
+with a per-line replace-built lineage; a buffer
+snapshot is a single leaf and transfers whole).  The
+leaf-hash handshake payload is 128 bytes at this size,
+so hashes are not the bottleneck; leaf size is.  The
+section 55 subtree numbers (5.5% fork sync) came from
+per-record publish lineages with record-sized pieces;
+buffer/lineage ropes as built here do not reproduce
+them, which bounds what a Merkle remote sync over
+ordinary buffer snapshots would save.  Hashing is
+sha256 over leaf text / concatenated child hashes
+(sections 55-56); BLAKE3 fingerprints are not
+implemented.
+
+No C change; buffer suite green at section 77
+(444 tests).
+
+Files: `bench/worker_vm/egwalk_remote.el`,
+`bench/worker_vm/egwalk_remote_run.sh`.
