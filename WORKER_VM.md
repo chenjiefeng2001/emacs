@@ -7963,3 +7963,41 @@ Files: `src/buffer.h`, `src/alloc.c` (marking),
 `src/buffer.c` (init + accessors),
 `bench/worker_vm/egwalk_owner.el`,
 `bench/worker_vm/egwalk_owner_run.sh`.
+
+### 90. Rope leaf size 4096 -> 1024 (2026-12-14)
+
+Section 85 bounded Merkle sync by coarse rope leaves:
+merging is allowed up to twice the nominal leaf size
+(`ROPE_LEAF_CHARS' 4096, merge cap 8192), so a 10 KB
+snapshot had 2 leaves and a one-line remote edit
+transferred 79% of the text.  This section sweeps the
+constant on the same benches and adopts 1024.
+
+Measured (egwalk_remote Merkle section; egwalk_pstream
+delivery medians over 3 seeds, 4000 ops, same order):
+
+  leaf   leaves  t1 (1-line)  hash   pstream median
+  4096   2       8173 (79%)   128 B  ~25 ms
+   512   11       1002 (10%)   704 B  ~58 ms
+  1024   6       2028 (20%)   384 B  ~28 ms
+
+512 buys another 2x of transfer for ~2.3x publish
+cost; 1024 keeps publish cost within noise of 4096
+while cutting one-line transfer 4x.  Ten-line and
+rename-all transfers are leaf-size insensitive (they
+touch most leaves at any size).  At smoke scale the
+section 79 snapshot diff still reports 1 hunk (4 KB
+text spans a couple of leaves either way); finer
+leaves alone do not fragment seam-spanning diffs at
+small sizes, and the record-hunk path remains primary.
+
+The coalescing test's leaf bound hard-coded the old
+4096 nominal size; its divisor follows the constant
+(intent unchanged: leaves <= 2x nominal count).
+Buffer suite green on a fresh direct run (444 tests,
+0 unexpected, 1 skipped) after that update; the first
+run at 1024 failed exactly that one test, which is how
+the stale divisor was found.
+
+Files: `src/buffer.c` (ROPE_LEAF_CHARS),
+`test/src/buffer-tests.el` (leaf-limit divisor).

@@ -1712,7 +1712,7 @@ buffer as BUFFER.  */)
 
 /* Nominal leaf size, in characters.  Seam coalescing may make a leaf up
    to twice this size (see rope_leaves_mergeable_p).  */
-enum { ROPE_LEAF_CHARS = 4096 };
+enum { ROPE_LEAF_CHARS = 1024 };
 
 enum
 {

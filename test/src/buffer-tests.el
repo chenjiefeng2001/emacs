@@ -9088,7 +9088,7 @@ by the replacement length of the earlier ones."
           (should (equal (buffer-snapshot--apply-diff text diff) ctext))
           (setq prev cur
                 text ctext)))
-      (let ((limit (* 2 (1+ (/ (buffer-size) 4096)))))
+      (let ((limit (* 2 (1+ (/ (buffer-size) 1024)))))
         (should (<= (buffer-snapshot-rope-leaves prev) limit)))
       ;; Coalescing keeps the rope under its limit, so no fallback
       ;; rebuild is needed.
