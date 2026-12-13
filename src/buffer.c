@@ -3121,6 +3121,9 @@ crdt_snapshot_replace (Lisp_Object snapshot, ptrdiff_t b, ptrdiff_t e,
   return make_snapshot_from (snapshot, root);
 }
 
+/* Section 94: forward declaration (definition below).  */
+static void crdt_check_capability (const char *capname);
+
 DEFUN ("buffer-snapshot-replace", Fbuffer_snapshot_replace,
        Sbuffer_snapshot_replace, 4, 4, 0,
        doc: /* Return a branch of SNAPSHOT with one range replaced.
@@ -3135,6 +3138,7 @@ must be a string with the snapshot's multibyteness.  */)
   (Lisp_Object snapshot, Lisp_Object beg, Lisp_Object end,
    Lisp_Object replacement)
 {
+  crdt_check_capability ("publish");
   CHECK_BUFFER_SNAPSHOT (snapshot);
   CHECK_FIXNUM (beg);
   CHECK_FIXNUM (end);
@@ -5408,6 +5412,7 @@ Internal bench use (WORKER_VM.md section 89).  */)
   (Lisp_Object buffer, Lisp_Object snapshot)
 {
   CHECK_BUFFER (buffer);
+  crdt_check_capability ("publish");
   if (!NILP (snapshot))
     CHECK_BUFFER_SNAPSHOT (snapshot);
   XBUFFER (buffer)->published_snap_ = snapshot;

@@ -8155,3 +8155,38 @@ Files: `src/buffer.c` (`crdt-vm-capabilities` DEFVAR,
 `crdt_check_capability`, gates in publish-edits and
 pdeliver), `bench/worker_vm/egwalk_cap.el`,
 `bench/worker_vm/egwalk_cap_run.sh`.
+
+### 95. Capability gates on the raw publish paths (2026-12-14)
+
+Closes the bypass left in section 94: the raw root
+setter `set-buffer-published-snapshot' and the branch
+construction primitive `buffer-snapshot-replace' now
+also require the `publish' capability, checked in C at
+entry.  A VM whitelisted for `deliver' alone can no
+longer record or construct published roots by any
+Elisp-visible path; a `publish'-only VM can do both
+while `deliver' stays denied.  Nil capabilities keep
+every prior bench and code path unchanged (the gate
+is a no-op until a VM opts into restriction).
+
+`egwalk_cap2.el` verifies the full matrix: unrestricted
+setter/replace work; ((deliver . t)) denies setter,
+replace, and publish-edits (recorded root object
+unchanged) while pdeliver runs; ((publish . t)) allows
+setter/replace and denies pdeliver.  All checks pass
+(bad=0).  Buffer suite green on a fresh direct run
+(444 tests, 0 unexpected, 1 skipped); the section 82
+workspace and section 89 owner benches, which exercise
+replace/setter under nil capabilities, pass unchanged.
+
+Limits, as before: three gated entry points do not make
+a sandbox -- direct buffer editing, process, and
+network primitives remain ungated, and within a VM the
+mask is setq-discipline.  What changed is that the
+publish protocol's own primitives can no longer be
+used to bypass its gates.
+
+Files: `src/buffer.c` (gates in
+`set-buffer-published-snapshot' and
+`buffer-snapshot-replace'), `bench/worker_vm/egwalk_cap2.el`,
+`bench/worker_vm/egwalk_cap2_run.sh`.
