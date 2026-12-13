@@ -8402,3 +8402,26 @@ to Merkle transfer granularity.
 
 Files: `bench/worker_vm/egwalk_interact.el`
 (CRDT_LEAF_CHARS env hook; default unchanged).
+
+### 103. gc_cost thread-join abort: not reproducible (2026-12-14)
+
+Section 36 left a note (kept in gc_cost.el): a full
+collection after a joined thread aborted the process,
+so the thread phase ran last as a workaround.  This
+section chases it.  Minimal repros do not abort:
+join-then-collect with small churn, and both bench arms
+verbatim (32 MB JSON churn via join, then via yield-spin,
+each followed by explicit full collections) complete
+cleanly.  The full gc_cost bench itself now runs to
+GCC|done on current HEAD.
+
+So the abort is not reproducible on this build --
+whether an intervening MPS/thread change fixed it or
+it needed the section 36 heap state cannot be told
+without bisecting, which is not worth the cost for a
+bench-only workaround.  The stale comment in
+gc_cost.el is updated to say so; the phase ordering is
+harmless either way.  No code change beyond the bench
+comment; no new bench file (probes were one-off).
+
+Files: `bench/worker_vm/gc_cost.el` (comment).

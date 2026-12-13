@@ -148,8 +148,10 @@ SHAPE is `big' (8 KB vectors), `mid' (10-element lists) or `small'
 (defun gcc--phase-json-thread ()
   "Decode the same volume on a second Emacs thread.
 
-This runs last: a full collection after a thread has been joined
-aborts the process in this build, which is a bug to chase separately."
+This runs last historically: section 36 observed a full collection
+after a joined thread aborting the process.  Section 103 could not
+reproduce it on current HEAD (isolated repros and this full bench
+both complete), so the ordering is no longer load-bearing."
   (gcc--sync)
   (let ((th (make-thread (lambda () (gcc--churn-json 32)) "churn-join")))
     (thread-join th))
