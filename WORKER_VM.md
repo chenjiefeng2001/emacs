@@ -7726,3 +7726,56 @@ section 77 (444 tests).
 
 Files: `bench/worker_vm/egwalk_scene.el`,
 `bench/worker_vm/egwalk_scene_run.sh`.
+
+### 84. Structured concurrency, capability sandbox, patch contract (2026-12-14)
+
+All three contracts below are Elisp prototypes over the
+section 82 primitives.  Nothing is enforced in C: there
+are no bytecode fibers, no per-VM capability masks in
+the runtime, and no process/Wasm isolation for native
+extensions.  What is demonstrated is the discipline
+each layer would enforce, with its failure modes.
+
+Structured scopes (`egwalk_scope.el`): 8 real threads
+edit workspace branches in chunks under a root scope
+with a child scope (even files root, odd files child).
+Cancelling the root stops descendants cooperatively at
+chunk checkpoints: observed partial work (6-8 of 80
+hunks per scope across runs; counts are timing
+dependent), then no orphan progresses after join, no
+thread stays alive, and every base snapshot remains
+equal to its live buffer -- nothing publishes on cancel
+only the post-join commit path of section 82 does, and
+it never runs here.  Cancellation is cooperative only;
+non-checking code cannot be preempted (C loops poll via
+maybe_quit, section 75).
+
+Capability gate: per-context masks checked before ops.
+agent-ai may branch-write but is denied process-spawn,
+net, and file-write; ext-readonly may only read;
+trusted is allowed all -- 7 table checks pass.  This is
+a signaling gate in Elisp; a hostile extension inside
+the same runtime could bypass it, which is exactly why
+C enforcement on the per-VM context (section 43) is the
+remaining work, not done here.
+
+Module patch contract: patches are validated
+structurally (vector shape, integer bounds within the
+text, ascending non-overlapping order, hunk budget)
+before application.  A well-formed rename patch applies
+exactly (string-model equality asserted); five
+malformed patches (out-of-bounds, reversed range,
+overlap, non-string replacement, non-vector) are each
+rejected with the branch byte-identical, and an
+over-budget patch is rejected on budget.  Validation
+is structural only: a well-formed but semantically
+hostile patch within budget would pass -- semantic
+review and real isolation (separate process or Wasm
+component behind a read-only snapshot interface) are
+not implemented.
+
+No C change; buffer suite green at section 77
+(444 tests).
+
+Files: `bench/worker_vm/egwalk_scope.el`,
+`bench/worker_vm/egwalk_scope_run.sh`.
