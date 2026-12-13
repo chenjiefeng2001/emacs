@@ -7043,3 +7043,46 @@ range arithmetic, as in the reference causal graph).
 Files: `src/buffer.c` (effect emission in apply,
 streaming `crdt_pd_publish`), `bench/worker_vm/egwalk_pstream.el`,
 `bench/worker_vm/egwalk_pstream_run.sh`.
+
+### 70. Frontier/range diff in traverse (2026-12-13)
+
+The traverse diff no longer scans all ops per traversed
+op.  Version sets are per-agent prefixes, so retreat
+and advance sets are seq intervals per agent —
+[par, cur) and [cur, par) respectively.  Parse now
+builds per-agent op-index slices in storage order
+(seq-ascending, as storage is topological); traverse
+collects each interval by binary search in the slice,
+sorts by storage index, and applies retreats in
+reverse storage order and advances in storage order,
+exactly as the full scans did.  Work is proportional
+to the diff sizes plus sorting, not to nops.
+
+Validation: section 64 bench re-run at full scale —
+C replay (range diff) byte-equal to the Elisp port on
+storage (92.71 ms) and interleaved (242.77 ms) orders,
+`bad=0`; section 69 bench unchanged in counts.
+
+Full-scale delivery (600 lines, 2000 ops):
+
+| batch | section 69 ms | section 70 ms |
+| --- | --- | --- |
+| 200 | 71.99-95.77 | 48.15-68.00 |
+| 1 | 78.41-97.48 | 49.85-64.34 |
+
+(Ranges across seeds/runs; buffered/maxdepth/effect-ops
+identical to section 69.)  Single storage-order replay
+barely moves (44.93 -> 43.23 ms): there the diffs were
+already near-empty, and the remaining cost sits in
+apply — find-by-cur-pos scans O(items) per op, the
+item-index hash suffix updates on every splice, and
+integrate hash lookups.  Those are the next candidates
+(e.g. a Fenwick count over prepare-visible records in
+place of find-by-cur-pos, and an integrate formulation
+that compares record positions without a maintained
+index hash).  Buffer suite re-run green (444 tests,
+1 skipped).
+
+Files: `src/buffer.c` (range diff in
+`crdt_egw_traverse`, per-agent slices in parse).  No
+bench change.

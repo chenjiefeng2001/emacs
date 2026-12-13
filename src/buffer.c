@@ -4243,6 +4243,7 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
 		    ptrdiff_t *nops_out, Lisp_Object *opmap_out,
 		    Lisp_Object **agents_out, ptrdiff_t *nagents_out,
 		    ptrdiff_t **par_counts_out, ptrdiff_t *stride_out,
+		    ptrdiff_t **agent_ops_out, ptrdiff_t **agent_off_out,
 		    Lisp_Object *id_anchor_out)
 {
   ptrdiff_t nops = 0;
@@ -4296,6 +4297,23 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
 	    par_counts[i * stride + XFIXNUM (v)] = XFIXNUM (XCDR (pair));
 	  }
       }
+  /* Per-agent op-index slices in storage order (seq-ascending,
+     as storage is topological).  Section 70 range diffs look
+     up seq intervals in these slices.  */
+  ptrdiff_t *agent_off = xnmalloc (nagents + 1, sizeof *agent_off);
+  memset (agent_off, 0, (nagents + 1) * sizeof *agent_off);
+  for (ptrdiff_t i = 0; i < nops; i++)
+    agent_off[ops[i].agent_idx + 1]++;
+  for (ptrdiff_t a = 0; a < nagents; a++)
+    agent_off[a + 1] += agent_off[a];
+  ptrdiff_t *agent_ops = xnmalloc (nops + 1, sizeof *agent_ops);
+  {
+    ptrdiff_t *fill = xnmalloc (nagents + 1, sizeof *fill);
+    memcpy (fill, agent_off, (nagents + 1) * sizeof *fill);
+    for (ptrdiff_t i = 0; i < nops; i++)
+      agent_ops[fill[ops[i].agent_idx]++] = i;
+    xfree (fill);
+  }
   *ops_out = ops;
   *nops_out = nops;
   *opmap_out = opmap;
@@ -4303,6 +4321,8 @@ crdt_egw_parse_ops (Lisp_Object storage, struct egw_op **ops_out,
   *nagents_out = nagents;
   *par_counts_out = par_counts;
   *stride_out = stride;
+  *agent_ops_out = agent_ops;
+  *agent_off_out = agent_off;
   *id_anchor_out = id_anchor;
 }
 
@@ -4340,35 +4360,65 @@ crdt_egw_init_ctx (struct egw_ctx *ctx, Lisp_Object base)
     }
 }
 
+static int
+crdt_egw_idx_cmp (const void *pa, const void *pb)
+{
+  ptrdiff_t a = *(const ptrdiff_t *) pa, b = *(const ptrdiff_t *) pb;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 static void
 crdt_egw_traverse (struct egw_ctx *ctx, struct egw_op *ops,
 		   ptrdiff_t nops, ptrdiff_t *par_counts,
 		   ptrdiff_t stride, ptrdiff_t *cur_counts,
+		   ptrdiff_t *agent_ops, ptrdiff_t *agent_off,
+		   ptrdiff_t nagents,
 		   ptrdiff_t *indices, ptrdiff_t nindices)
 {
+  /* Frontier/range diff (section 70): per agent, retreat set is
+     seqs in [par, cur) and advance set is [cur, par).  Collect
+     from the per-agent storage slices (binary search by seq),
+     sort by storage index, retreat in reverse storage order
+     and advance in storage order, exactly as the full scans
+     did.  Work is proportional to the diff sizes, not nops.  */
+  ptrdiff_t *buf = xnmalloc (nops + 1, sizeof *buf);
   for (ptrdiff_t oi = 0; oi < nindices; oi++)
     {
       ptrdiff_t opi = indices[oi];
       struct egw_op *op = &ops[opi];
       ptrdiff_t *par = &par_counts[opi * stride];
-      for (ptrdiff_t i = nops - 1; i >= 0; i--)
+      for (int phase = 0; phase < 2; phase++)
 	{
-	  struct egw_op *o = &ops[i];
-	  if (o->seq < cur_counts[o->agent_idx]
-	      && !(o->seq < par[o->agent_idx]))
-	    crdt_egw_retreat1 (ctx, o);
-	}
-      for (ptrdiff_t i = 0; i < nops; i++)
-	{
-	  struct egw_op *o = &ops[i];
-	  if (!(o->seq < cur_counts[o->agent_idx])
-	      && o->seq < par[o->agent_idx])
-	    crdt_egw_advance1 (ctx, o);
+	  ptrdiff_t nbuf = 0;
+	  for (ptrdiff_t a = 0; a < nagents; a++)
+	    {
+	      ptrdiff_t lo = phase == 0 ? par[a] : cur_counts[a];
+	      ptrdiff_t hi = phase == 0 ? cur_counts[a] : par[a];
+	      if (hi <= lo)
+		continue;
+	      ptrdiff_t s = agent_off[a], e = agent_off[a + 1];
+	      while (s < e)
+		{
+		  ptrdiff_t m = (s + e) / 2;
+		  if (ops[agent_ops[m]].seq < lo) s = m + 1; else e = m;
+		}
+	      for (ptrdiff_t t = s; t < agent_off[a + 1]
+		     && ops[agent_ops[t]].seq < hi; t++)
+		buf[nbuf++] = agent_ops[t];
+	    }
+	  qsort (buf, nbuf, sizeof *buf, crdt_egw_idx_cmp);
+	  if (phase == 0)
+	    for (ptrdiff_t i = nbuf - 1; i >= 0; i--)
+	      crdt_egw_retreat1 (ctx, &ops[buf[i]]);
+	  else
+	    for (ptrdiff_t i = 0; i < nbuf; i++)
+	      crdt_egw_advance1 (ctx, &ops[buf[i]]);
 	}
       crdt_egw_apply1 (ctx, op);
       memcpy (cur_counts, par, stride * sizeof *cur_counts);
       cur_counts[op->agent_idx] = op->seq + 1;
     }
+  xfree (buf);
 }
 
 static Lisp_Object
@@ -4416,8 +4466,10 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   ptrdiff_t nops, nagents, stride;
   Lisp_Object *agents, opmap, id_anchor;
   ptrdiff_t *par_counts;
+  ptrdiff_t *agent_ops, *agent_off;
   crdt_egw_parse_ops (storage, &ops, &nops, &opmap, &agents, &nagents,
-		      &par_counts, &stride, &id_anchor);
+		      &par_counts, &stride, &agent_ops, &agent_off,
+		      &id_anchor);
   struct egw_ctx ctx;
   crdt_egw_init_ctx (&ctx, base);
   ptrdiff_t *order_idx = xnmalloc (nops + 1, sizeof *order_idx);
@@ -4432,7 +4484,7 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   ptrdiff_t *cur_counts = xnmalloc (stride, sizeof *cur_counts);
   memset (cur_counts, 0, stride * sizeof *cur_counts);
   crdt_egw_traverse (&ctx, ops, nops, par_counts, stride, cur_counts,
-		     order_idx, norder);
+		     agent_ops, agent_off, nagents, order_idx, norder);
   Lisp_Object result;
   if (want_items)
     result = crdt_egw_visible_items (&ctx);
@@ -4454,6 +4506,8 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
   xfree (cur_counts);
   xfree (ops);
   xfree (agents);
+  xfree (agent_ops);
+  xfree (agent_off);
   xfree (order_idx);
   crdt_egw_free_ctx (&ctx);
 #ifdef HAVE_MPS
@@ -4500,6 +4554,8 @@ struct crdt_pdeliver_ctx
   struct egw_op *ops;
   ptrdiff_t nops, nagents, stride;
   ptrdiff_t *par_counts;	/* nops x stride */
+  ptrdiff_t *agent_ops;		/* per-agent op indices by seq */
+  ptrdiff_t *agent_off;		/* per-agent slice offsets */
   Lisp_Object *agents;		/* agent string by index */
   ptrdiff_t *delivered_counts;
   bool *applied;
@@ -4592,7 +4648,9 @@ crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
       delta[ndelta++] = i;
   ctx->rctx.effect_snap = ctx->published_snap;
   crdt_egw_traverse (&ctx->rctx, ctx->ops, ctx->nops, ctx->par_counts,
-		     ctx->stride, ctx->replay_cur, delta, ndelta);
+		     ctx->stride, ctx->replay_cur,
+		     ctx->agent_ops, ctx->agent_off, ctx->nagents,
+		     delta, ndelta);
   for (ptrdiff_t i = 0; i < ndelta; i++)
     ctx->in_replay[delta[i]] = true;
   xfree (delta);
@@ -4626,7 +4684,8 @@ Internal bench use (WORKER_VM.md section 67).  */)
   Lisp_Object opmap, id_anchor;
   crdt_egw_parse_ops (storage, &ctx.ops, &ctx.nops, &opmap,
 		      &ctx.agents, &ctx.nagents, &ctx.par_counts,
-		      &ctx.stride, &id_anchor);
+		      &ctx.stride, &ctx.agent_ops, &ctx.agent_off,
+		      &id_anchor);
   ptrdiff_t nops = ctx.nops;
   (void) id_anchor;
   /* Persistent replay context for incremental publishes.  */
@@ -4662,6 +4721,8 @@ Internal bench use (WORKER_VM.md section 67).  */)
   ASET (result, 5, make_fixnum (ctx.runs_total));
   xfree (ctx.ops);
   xfree (ctx.par_counts);
+  xfree (ctx.agent_ops);
+  xfree (ctx.agent_off);
   xfree (ctx.agents);
   xfree (ctx.delivered_counts);
   xfree (ctx.applied);
