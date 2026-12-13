@@ -7889,3 +7889,37 @@ the probe aborting on the first call and removed.
 Files: `src/buffer.c` (cleanup handlers in pdeliver and
 replay impl), `bench/worker_vm/egwalk_leak.el`,
 `bench/worker_vm/egwalk_leak_run.sh`.
+
+### 88. Sibling CRDT entry points: unwind-cleanup audit (2026-12-14)
+
+Completes the section 87 audit over the remaining
+`crdt--*' entry points in buffer.c.  Findings by entry:
+
+- `crdt--walk-merge-sorted', `crdt--publish-runs', and
+  `crdt--deliver': clean.  They hold no malloc arrays
+  across fallible calls (hash tables and lists are
+  GC-managed Lisp objects), so error/quit exits leak
+  nothing at this layer.
+- `crdt--publish-batch' impl: the sort array is freed
+  before the fallible merge/publish calls, leaving only
+  the sorted-list build window.  It now registers an
+  `xfree' unwind handler discarded right after the
+  manual free.
+- `crdt--repair-insert': the flattened items array
+  leaked on the origin-missing error path, and both
+  items and segment arrays on any later signal.  Both
+  are now registered and discarded after the manual
+  frees, following the section 87 pattern (`items` has
+  no realloc after allocation; `seg` is likewise
+  stable).
+
+Verification: the section 59 repair bench and section
+60 publish-batch bench both pass (bad=0, inc-equal=t);
+the section 80 stream bench is unchanged; buffer suite
+green on a fresh direct run (444 tests, 0 unexpected,
+1 skipped).  The residual windows documented in
+section 87 (parse-internal allocations in pdeliver and
+replay) are unchanged by this section.
+
+Files: `src/buffer.c` (repair-insert, publish-batch
+impl unwind handlers).

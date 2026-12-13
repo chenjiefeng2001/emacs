@@ -3579,10 +3579,12 @@ scan.  Internal bench use (WORKER_VM.md section 59).  */)
   igc_park_arena ();
 #endif
   /* Flatten DOC into an array and build id -> index / id -> cell.  */
+  specpdl_ref crdt_count = SPECPDL_INDEX ();
   ptrdiff_t n = 0;
   for (Lisp_Object cell = doc; CONSP (cell); cell = XCDR (cell))
     n++;
   Lisp_Object *items = xnmalloc (n + 1, sizeof *items);
+  record_unwind_protect_ptr (xfree, items);
   Lisp_Object pos = CALLN (Fmake_hash_table, QCtest, Qequal);
   Lisp_Object cellmap = CALLN (Fmake_hash_table, QCtest, Qequal);
   ptrdiff_t k = 0;
@@ -3631,6 +3633,7 @@ scan.  Internal bench use (WORKER_VM.md section 59).  */)
   Lisp_Object hicell = hi < n ? Fgethash (AREF (items[hi], 0), cellmap, Qnil) : Qnil;
   ptrdiff_t nseg = hi - lo - 1;
   Lisp_Object *seg = xnmalloc (nseg + 1, sizeof *seg);
+  record_unwind_protect_ptr (xfree, seg);
   for (ptrdiff_t t = 0; t < nseg; t++)
     seg[t] = items[lo + 1 + t];
   seg[nseg] = op;
@@ -3710,6 +3713,7 @@ scan.  Internal bench use (WORKER_VM.md section 59).  */)
     doc = hicell;
   xfree (items);
   xfree (seg);
+  unbind_discard_to (crdt_count);
 #ifdef HAVE_MPS
   unbind_to (crdt_park_count, Qnil);
 #endif
@@ -3737,7 +3741,9 @@ crdt_publish_batch_impl (Lisp_Object published_snap,
   ptrdiff_t nops = 0;
   for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
     nops++;
+  specpdl_ref crdt_count = SPECPDL_INDEX ();
   Lisp_Object *arr = xnmalloc (nops + 1, sizeof *arr);
+  record_unwind_protect_ptr (xfree, arr);
   ptrdiff_t k = 0;
   for (Lisp_Object tail = ops; CONSP (tail); tail = XCDR (tail))
     arr[k++] = XCAR (tail);
@@ -3746,6 +3752,7 @@ crdt_publish_batch_impl (Lisp_Object published_snap,
   for (ptrdiff_t t = nops - 1; t >= 0; t--)
     sorted = Fcons (arr[t], sorted);
   xfree (arr);
+  unbind_discard_to (crdt_count);
   Lisp_Object merged = crdt_walk_merge (base_items, sorted);
   Lisp_Object pv = VECTORP (published_items)
     ? published_items : CALLN (Fvconcat, published_items);
