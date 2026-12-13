@@ -4668,7 +4668,8 @@ crdt_egw_traverse (struct egw_ctx *ctx, struct egw_op *ops,
 		     && ops[agent_ops[t]].seq < hi; t++)
 		buf[nbuf++] = agent_ops[t];
 	    }
-	  qsort (buf, nbuf, sizeof *buf, crdt_egw_idx_cmp);
+	  if (nbuf > 1)
+	    qsort (buf, nbuf, sizeof *buf, crdt_egw_idx_cmp);
 	  if (phase == 0)
 	    for (ptrdiff_t i = nbuf - 1; i >= 0; i--)
 	      crdt_egw_retreat1 (ctx, &ops[buf[i]]);

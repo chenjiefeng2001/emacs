@@ -7314,3 +7314,53 @@ Buffer suite re-run green (444 tests, 1 skipped).
 Files: `src/buffer.c` (`crdt--test-set-quit`),
 `bench/worker_vm/egwalk_cancel.el`,
 `bench/worker_vm/egwalk_cancel_run.sh`.
+
+### 76. Per-character burst baseline; RLE merging assessed (2026-12-13)
+
+The RLE candidate from section 73: on typing-like
+traces most events are consecutive single-character
+inserts by one author, which a run-length record
+representation merges into one record per burst.
+Before deciding to build that, this section measures
+the unmerged baseline on a burst workload and prices
+what merging could buy.
+
+`egwalk_burst.el` is the section 69 bench with the
+generator changed to bursts: each insert step emits
+1-8 single-character ops at consecutive positions
+(own-chain parents, as in section 63).  Smoke (50
+steps/replica, 378 char ops, 60-line base) and full
+scale (750 steps/replica, 5846 char ops, 600-line
+base) both converge (`bad=0`); exported ops are
+byte-identical under the TypeScript reference at both
+scales (per-char pushOps).  Full-scale delivery:
+133.10-172.38 ms for 5846 ops (~26 us/op, against
+~42 us/op for section 69's line-ops at 2000 ops — the
+doc is larger but each record is one character).
+
+RLE merging is not implemented, for a concrete
+reason beyond cost: merging constituents with
+different causal histories makes prepare-boundary
+crossings split runs, and every split must remap
+other records' origin-left/right-parent references to
+the correct half — a storage redesign whose
+correctness oracle is only final-text equality
+(the TS reference is itself per-op; run merging in
+diamond-types is a persistence/memory optimization,
+not an ordering semantic).  The prize is bounded by
+the record-count reduction on typing-like loads
+(here ~5846 char records vs ~1800 merged records,
+a ~3x cut in record-driven apply work, worth tens of
+ms at this scale and growing with doc size).  If a
+typing-trace workload becomes the target, that is
+the project; on current line-oriented workloads
+records already are the runs.
+
+Also included: skip the traverse qsort when the
+collected diff has fewer than two elements (the
+common case per op).  Buffer suite re-run green
+(444 tests, 1 skipped); section 64 bench green.
+
+Files: `bench/worker_vm/egwalk_burst.el`,
+`bench/worker_vm/egwalk_burst_run.sh`, `src/buffer.c`
+(qsort skip).
