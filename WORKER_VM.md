@@ -7364,3 +7364,49 @@ common case per op).  Buffer suite re-run green
 Files: `bench/worker_vm/egwalk_burst.el`,
 `bench/worker_vm/egwalk_burst_run.sh`, `src/buffer.c`
 (qsort skip).
+
+### 77. RLE merging attempted and reverted (2026-12-13)
+
+Section 76 priced run merging and deferred it; this
+section builds it, measures it, and reverts it on
+evidence.  Implementation, all in the C replay:
+records gained nops_merged (constituent single-char
+ops by one author, consecutive seqs); block vis counts
+became constituent units; find_by_cur_pos and the
+traverse range diffs split runs at unit/diff
+boundaries (split_record_at with origin-reference
+remapping: oleft references move to the right part,
+rparent references stay with the left); deletes split
+out their victim unit; inserts merged into a
+predecessor run or absorbed a successor run when
+seqs were consecutive, same author, all-single-char,
+and both views' states matched.
+
+On the section 76 burst workload merging is fast
+and wrong at scale: smoke (378 ops) and 1910 ops
+converge, but at 3044 ops final texts diverge from
+the oneshot replay on 2 of 3 seeds, and at 5846 ops
+on all seeds (also against the TS reference).
+Disabling successor merging alone still diverges;
+disabling predecessor merging too passes everywhere.
+Root cause: a merged record keeps only its first
+constituent's origin-left/right-parent, but integrate
+comparisons for later constituents (when the merged
+record is scanned as a concurrent `other`, or is
+another record's origin) need their own origins —
+information the merge destroys.  Per-constituent
+origin tracking is exactly the per-op record model
+merging was meant to replace, so there is no cheap
+correct subset: even predecessor-only merging loses
+the absorbed op's origins the same way.
+
+Merge blocks are removed; the unit-aware find/diff
+and split helpers remain but are inert
+(nops_merged is always 1, every split call a no-op),
+verified by the full regression set below at burst
+scale (5846 ops, 52-64 ms delivery this run, bun
+byte-identical) and line workloads.  Buffer suite
+green (444 tests, 1 skipped); section 64 bench green.
+
+Files: `src/buffer.c` (unit-aware find/diff, split
+helpers retained inert; merge blocks removed).

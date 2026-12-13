@@ -3973,6 +3973,7 @@ struct egw_rec
   int32_t rparent;		/* record index, -1 = none */
   struct egw_block *blk;	/* containing block */
   uint16_t slot;		/* slot within blk */
+  int32_t nops_merged;		/* constituent ops in this record */
   int cur, end;
 };
 
@@ -4008,6 +4009,10 @@ struct egw_ctx
   ptrdiff_t nrecs, recs_cap;
   struct egw_block **blocks;
   ptrdiff_t nblk, blk_cap;
+  struct egw_op *ops;		/* parsed ops (for split remaps) */
+  ptrdiff_t *agent_ops, *agent_off;
+  Lisp_Object *agents;
+  ptrdiff_t nagents;
   Lisp_Object effect_snap;	/* streaming output snapshot or nil */
   ptrdiff_t effect_ops;		/* effect ops emitted so far */
 };
@@ -4046,13 +4051,18 @@ crdt_egw_pos_cmp (struct egw_ctx *ctx, int32_t a, int32_t b)
   return ctx->recs[a].slot < ctx->recs[b].slot ? -1 : 1;
 }
 
+static int32_t crdt_egw_split_record_at (struct egw_ctx *, int32_t,
+					 ptrdiff_t);
+
 static void
 crdt_egw_find_by_cur_pos (struct egw_ctx *ctx, ptrdiff_t target,
 			  struct egw_block **blk_out, ptrdiff_t *dir_out,
 			  ptrdiff_t *slot_out)
 {
-  /* First position with TARGET prepare-visible records before
-     it, as the former linear scan defined.  */
+  /* First position with TARGET prepare-visible units before it
+     (units are constituent ops; merged records count by
+     nops_merged).  Landing inside a merged record splits it at
+     the unit boundary (section 77).  */
   if (target <= 0)
     {
       *blk_out = ctx->nblk ? ctx->blocks[0] : NULL;
@@ -4071,13 +4081,24 @@ crdt_egw_find_by_cur_pos (struct egw_ctx *ctx, ptrdiff_t target,
 	}
       for (ptrdiff_t s = 0; s < blk->len; s++)
 	{
+	  int32_t ri = (int32_t) blk->ids[s];
+	  struct egw_rec *r = &ctx->recs[ri];
+	  if (r->cur != 0)
+	    continue;
 	  if (t == 0)
 	    {
 	      *blk_out = blk; *dir_out = b; *slot_out = s;
 	      return;
 	    }
-	  if (ctx->recs[blk->ids[s]].cur == 0)
-	    t--;
+	  if (t < r->nops_merged)
+	    {
+	      int32_t right = crdt_egw_split_record_at (ctx, ri, t);
+	      struct egw_rec *nr = &ctx->recs[right];
+	      *blk_out = nr->blk; *dir_out = nr->blk->dir_idx;
+	      *slot_out = nr->slot;
+	      return;
+	    }
+	  t -= r->nops_merged;
 	  if (t == 0)
 	    {
 	      *blk_out = blk; *dir_out = b; *slot_out = s + 1;
@@ -4130,19 +4151,169 @@ crdt_egw_blk_split (struct egw_ctx *ctx, ptrdiff_t dir)
   for (ptrdiff_t s = 0; s < b->len; s++)
     {
       struct egw_rec *r = &ctx->recs[b->ids[s]];
-      if (r->cur == 0) pv_b++;
-      if (r->end == 0) { ev_b++; ec_b += SCHARS (r->text); }
+      if (r->cur == 0) pv_b += r->nops_merged;
+      if (r->end == 0) { ev_b += r->nops_merged; ec_b += SCHARS (r->text); }
     }
   for (ptrdiff_t s = 0; s < nb->len; s++)
     {
       struct egw_rec *r = &ctx->recs[nb->ids[s]];
       r->blk = nb;
       r->slot = (uint16_t) s;
-      if (r->cur == 0) pv_n++;
-      if (r->end == 0) { ev_n++; ec_n += SCHARS (r->text); }
+      if (r->cur == 0) pv_n += r->nops_merged;
+      if (r->end == 0) { ev_n += r->nops_merged; ec_n += SCHARS (r->text); }
     }
   b->prepare_vis = pv_b; b->effect_vis = ev_b; b->effect_chars = ec_b;
   nb->prepare_vis = pv_n; nb->effect_vis = ev_n; nb->effect_chars = ec_n;
+}
+
+
+/* Section 77: unit-aware find/diff helpers (run merging was
+   attempted and reverted: merging constituents with different
+   causal histories loses per-constituent origin-left/right-
+   parent references that integrate comparisons need, and
+   diverges at scale -- see WORKER_VM.md section 77.  The
+   split machinery below is retained but inert: nops_merged
+   is always 1, so every split call is a no-op.  Block vis
+   counts are in constituent units.  */
+
+static void
+crdt_egw_blk_add_vis (struct egw_ctx *ctx, int32_t recidx)
+{
+  struct egw_rec *r = &ctx->recs[recidx];
+  if (!r->blk)
+    return;
+  if (r->cur == 0)
+    r->blk->prepare_vis += r->nops_merged;
+  if (r->end == 0)
+    {
+      r->blk->effect_vis += r->nops_merged;
+      r->blk->effect_chars += SCHARS (r->text);
+    }
+}
+
+static void
+crdt_egw_blk_sub_vis (struct egw_ctx *ctx, int32_t recidx)
+{
+  struct egw_rec *r = &ctx->recs[recidx];
+  if (!r->blk)
+    return;
+  if (r->cur == 0)
+    r->blk->prepare_vis -= r->nops_merged;
+  if (r->end == 0)
+    {
+      r->blk->effect_vis -= r->nops_merged;
+      r->blk->effect_chars -= SCHARS (r->text);
+    }
+}
+
+static void
+crdt_egw_blk_insert_at (struct egw_ctx *ctx, struct egw_block *blk,
+			ptrdiff_t dir, ptrdiff_t slot, int32_t recidx)
+{
+  if (blk->len >= 512)
+    {
+      crdt_egw_blk_split (ctx, dir);
+      ptrdiff_t left_len = ctx->blocks[dir]->len;
+      if (slot > left_len)
+	{
+	  dir++;
+	  blk = ctx->blocks[dir];
+	  slot -= left_len;
+	}
+      else
+	blk = ctx->blocks[dir];
+    }
+  memmove (&blk->ids[slot + 1], &blk->ids[slot],
+	   (blk->len - slot) * sizeof *blk->ids);
+  blk->ids[slot] = (uint32_t) recidx;
+  blk->len++;
+  for (ptrdiff_t s = slot; s < blk->len; s++)
+    {
+      ctx->recs[blk->ids[s]].blk = blk;
+      ctx->recs[blk->ids[s]].slot = (uint16_t) s;
+    }
+}
+
+static int32_t
+crdt_egw_split_record_at (struct egw_ctx *ctx, int32_t recidx, ptrdiff_t off)
+{
+  struct egw_rec *rec = &ctx->recs[recidx];
+  if (off <= 0 || off >= rec->nops_merged)
+    return recidx;
+  struct egw_block *blk = rec->blk;
+  ptrdiff_t dir = blk->dir_idx, slot = rec->slot;
+  int32_t orig_nops = rec->nops_merged;
+  int32_t first_seq = (int32_t) XFIXNUM (XCDR (rec->id));
+  Lisp_Object agent = XCAR (rec->id);
+  crdt_egw_blk_sub_vis (ctx, recidx);
+  if (ctx->nrecs >= ctx->recs_cap)
+    {
+      ctx->recs_cap = ctx->recs_cap ? ctx->recs_cap * 2 : 64;
+      ctx->recs = xrealloc (ctx->recs,
+			    ctx->recs_cap * sizeof *ctx->recs);
+      rec = &ctx->recs[recidx];
+    }
+  int32_t right = (int32_t) ctx->nrecs++;
+  struct egw_rec *nr = &ctx->recs[right];
+  nr->text = Fsubstring (rec->text, make_fixnum (off), Qnil);
+  nr->oleft = recidx;
+  nr->rparent = rec->rparent;
+  nr->blk = NULL;
+  nr->slot = 0;
+  nr->nops_merged = orig_nops - (int32_t) off;
+  nr->cur = rec->cur;
+  nr->end = rec->end;
+  /* Right part id = constituent op's id at first_seq+off.  */
+  {
+    ptrdiff_t aidx = -1;
+    for (ptrdiff_t a = 0; a < ctx->nagents; a++)
+      if (crdt_equal (ctx->agents[a], agent))
+	{ aidx = a; break; }
+    ptrdiff_t s = ctx->agent_off[aidx], e = ctx->agent_off[aidx + 1];
+    ptrdiff_t want = first_seq + off;
+    while (s < e)
+      {
+	ptrdiff_t m = (s + e) / 2;
+	if (ctx->ops[ctx->agent_ops[m]].seq < want) s = m + 1; else e = m;
+      }
+    nr->id = ctx->ops[ctx->agent_ops[s]].id;
+    /* Remap constituent ops of the right part to the new record. */
+    for (ptrdiff_t t = s; t < ctx->agent_off[aidx + 1]
+	   && ctx->ops[ctx->agent_ops[t]].seq < first_seq + orig_nops; t++)
+      ctx->ops[ctx->agent_ops[t]].recidx = right;
+  }
+  rec->text = Fsubstring (rec->text, make_fixnum (0), make_fixnum (off));
+  rec->nops_merged = (int32_t) off;
+  crdt_egw_blk_insert_at (ctx, blk, dir, slot + 1, right);
+  crdt_egw_blk_add_vis (ctx, recidx);
+  crdt_egw_blk_add_vis (ctx, right);
+  for (ptrdiff_t q = 0; q < ctx->nrecs; q++)
+    if (q != right && ctx->recs[q].oleft == recidx)
+      ctx->recs[q].oleft = right;
+  return right;
+}
+
+static void
+crdt_egw_split_at_seq (struct egw_ctx *ctx, ptrdiff_t aidx, ptrdiff_t seq)
+{
+  if (seq <= 0 || aidx < 0)
+    return;
+  ptrdiff_t s = ctx->agent_off[aidx], e = ctx->agent_off[aidx + 1];
+  while (s < e)
+    {
+      ptrdiff_t m = (s + e) / 2;
+      if (ctx->ops[ctx->agent_ops[m]].seq < seq) s = m + 1; else e = m;
+    }
+  if (s >= ctx->agent_off[aidx + 1]
+      || ctx->ops[ctx->agent_ops[s]].seq != seq)
+    return;
+  int32_t ri = ctx->ops[ctx->agent_ops[s]].recidx;
+  if (ri < 0)
+    return;
+  struct egw_rec *rec = &ctx->recs[ri];
+  ptrdiff_t off = seq - (ptrdiff_t) XFIXNUM (XCDR (rec->id));
+  if (off > 0 && off < rec->nops_merged)
+    crdt_egw_split_record_at (ctx, ri, off);
 }
 
 static void
@@ -4157,7 +4328,7 @@ crdt_egw_advance1 (struct egw_ctx *ctx, struct egw_op *op)
       if (ctx->recs[ri].cur < 0)
 	error ("crdt-egw: advance del state");
       if (ctx->recs[ri].cur == 0)
-	ctx->recs[ri].blk->prepare_vis--;
+	ctx->recs[ri].blk->prepare_vis -= ctx->recs[ri].nops_merged;
       ctx->recs[ri].cur++;
     }
   else
@@ -4165,10 +4336,15 @@ crdt_egw_advance1 (struct egw_ctx *ctx, struct egw_op *op)
       ri = op->recidx;
       if (ri < 0)
 	error ("crdt-egw: advance ins without record");
-      if (ctx->recs[ri].cur != -1)
+      if (ctx->recs[ri].cur == -1)
+	{
+	  ctx->recs[ri].blk->prepare_vis += ctx->recs[ri].nops_merged;
+	  ctx->recs[ri].cur = 0;
+	}
+      else if (ctx->recs[ri].cur != 0)
 	error ("crdt-egw: advance ins state");
-      ctx->recs[ri].blk->prepare_vis++;
-      ctx->recs[ri].cur = 0;
+      /* cur == 0: sibling constituent already advanced this
+	 merged record in the same range; nothing to do.  */
     }
 }
 
@@ -4184,7 +4360,7 @@ crdt_egw_retreat1 (struct egw_ctx *ctx, struct egw_op *op)
       if (ctx->recs[ri].cur < 1)
 	error ("crdt-egw: retreat del state");
       if (ctx->recs[ri].cur == 1)
-	ctx->recs[ri].blk->prepare_vis++;
+	ctx->recs[ri].blk->prepare_vis += ctx->recs[ri].nops_merged;
       ctx->recs[ri].cur--;
     }
   else
@@ -4192,10 +4368,15 @@ crdt_egw_retreat1 (struct egw_ctx *ctx, struct egw_op *op)
       ri = op->recidx;
       if (ri < 0)
 	error ("crdt-egw: retreat ins without record");
-      if (ctx->recs[ri].cur != 0)
+      if (ctx->recs[ri].cur == 0)
+	{
+	  ctx->recs[ri].blk->prepare_vis -= ctx->recs[ri].nops_merged;
+	  ctx->recs[ri].cur = -1;
+	}
+      else if (ctx->recs[ri].cur != -1)
 	error ("crdt-egw: retreat ins state");
-      ctx->recs[ri].blk->prepare_vis--;
-      ctx->recs[ri].cur = -1;
+      /* cur == -1: sibling constituent already retreated this
+	 merged record in the same range; nothing to do.  */
     }
 }
 
@@ -4234,6 +4415,13 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
 	  int32_t ri = (int32_t) cblk->ids[cslot];
 	  if (ctx->recs[ri].cur == 0)
 	    {
+	      if (ctx->recs[ri].nops_merged > 1)
+		{
+		  crdt_egw_split_record_at (ctx, ri, 1);
+		  cblk = ctx->recs[ri].blk;
+		  cdir = cblk->dir_idx;
+		  cslot = ctx->recs[ri].slot;
+		}
 	      bool was_visible = ctx->recs[ri].end == 0;
 	      Lisp_Object victim_text = ctx->recs[ri].text;
 	      ptrdiff_t beg = -1;
@@ -4320,6 +4508,7 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
   rec->rparent = rparent;
   rec->blk = NULL;
   rec->slot = 0;
+  rec->nops_merged = 1;
   rec->cur = 0;
   rec->end = 0;
   /* Normalize a cursor sitting at a block end (slot == len) to
@@ -4436,9 +4625,7 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
       ctx->recs[cblk->ids[s]].blk = cblk;
       ctx->recs[cblk->ids[s]].slot = (uint16_t) s;
     }
-  cblk->prepare_vis++;
-  cblk->effect_vis++;
-  cblk->effect_chars += SCHARS (op->text);
+  crdt_egw_blk_add_vis (ctx, newri);
   if (cblk->len > 512)
     crdt_egw_blk_split (ctx, cdir);
   if (!NILP (ctx->effect_snap))
@@ -4587,6 +4774,7 @@ crdt_egw_init_ctx (struct egw_ctx *ctx, Lisp_Object base)
       rec->rparent = -1;
       rec->blk = NULL;
       rec->slot = 0;
+      rec->nops_merged = 1;
       rec->cur = 0;
       rec->end = 0;
       prev_rec = (int32_t) ctx->nrecs;
@@ -4651,6 +4839,16 @@ crdt_egw_traverse (struct egw_ctx *ctx, struct egw_op *ops,
       ptrdiff_t *par = &par_counts[opi * stride];
       for (int phase = 0; phase < 2; phase++)
 	{
+	  for (ptrdiff_t a = 0; a < nagents; a++)
+	    {
+	      ptrdiff_t lo_b = phase == 0 ? par[a] : cur_counts[a];
+	      ptrdiff_t hi_b = phase == 0 ? cur_counts[a] : par[a];
+	      if (hi_b > lo_b)
+		{
+		  crdt_egw_split_at_seq (ctx, a, lo_b);
+		  crdt_egw_split_at_seq (ctx, a, hi_b);
+		}
+	    }
 	  ptrdiff_t nbuf = 0;
 	  for (ptrdiff_t a = 0; a < nagents; a++)
 	    {
@@ -4744,6 +4942,11 @@ crdt_egwalk_replay_impl (Lisp_Object base, Lisp_Object storage,
 		      &id_anchor);
   struct egw_ctx ctx;
   crdt_egw_init_ctx (&ctx, base);
+  ctx.ops = ops;
+  ctx.agent_ops = agent_ops;
+  ctx.agent_off = agent_off;
+  ctx.agents = agents;
+  ctx.nagents = nagents;
   ptrdiff_t *order_idx = xnmalloc (nops + 1, sizeof *order_idx);
   ptrdiff_t norder = 0;
   for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
@@ -4964,6 +5167,11 @@ Internal bench use (WORKER_VM.md section 67).  */)
   (void) id_anchor;
   /* Persistent replay context for incremental publishes.  */
   crdt_egw_init_ctx (&ctx.rctx, base_pairs);
+  ctx.rctx.ops = ctx.ops;
+  ctx.rctx.agent_ops = ctx.agent_ops;
+  ctx.rctx.agent_off = ctx.agent_off;
+  ctx.rctx.agents = ctx.agents;
+  ctx.rctx.nagents = ctx.nagents;
   ctx.replay_cur = xnmalloc (ctx.stride, sizeof *ctx.replay_cur);
   memset (ctx.replay_cur, 0, ctx.stride * sizeof *ctx.replay_cur);
   ctx.in_replay = xnmalloc (nops + 1, sizeof *ctx.in_replay);
