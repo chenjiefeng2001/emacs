@@ -8001,3 +8001,40 @@ the stale divisor was found.
 
 Files: `src/buffer.c` (ROPE_LEAF_CHARS),
 `test/src/buffer-tests.el` (leaf-limit divisor).
+
+### 91. Published root in the snapshot path (2026-12-14)
+
+First consumption point for the section 89 fields:
+`buffer-snapshot' now returns a fork of the buffer's
+recorded `published_snap_' when one is set, and the
+live-text snapshot otherwise.  The check is opt-in by
+construction (the field starts nil and nothing in-tree
+sets it outside benches today), so default behavior is
+unchanged; the fork keeps callers from mutating the
+recorded root object while the rope stays immutable.
+
+`egwalk_pubroot.el` verifies: with no root recorded,
+snapshots track live text; after recording a worker
+branch (rename edits diverging from live text),
+`buffer-snapshot' returns the branch text as a distinct
+fork object (not eq to the recorded root), valid by
+`buffer-snapshot-valid-p'; an indirect buffer, whose own
+field is nil, falls back to live text despite its base
+having a root (per-object fields, known limitation);
+clearing the root restores live behavior.  All checks
+pass (bad=0).  Buffer suite green on a fresh direct run
+(444 tests, 0 unexpected, 1 skipped); the section 89
+owner bench is unchanged.
+
+Limits: this is a read-path switch only.  Nothing
+publishes automatically (recording a root remains an
+explicit setter call), writers are still serialized by
+the global lock, and there is no atomic publish
+protocol or focus handshake in C.  The next increment
+on this line is a publish helper that forks, applies a
+validated branch, and swaps the root under one call
+boundary.
+
+Files: `src/buffer.c` (Fbuffer_snapshot published-root
+branch), `bench/worker_vm/egwalk_pubroot.el`,
+`bench/worker_vm/egwalk_pubroot_run.sh`.

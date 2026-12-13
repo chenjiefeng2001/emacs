@@ -2804,6 +2804,9 @@ rope_diff_hunks (Lisp_Object ra, Lisp_Object rb, bool same_mb, bool mb,
   return Fnreverse (result);
 }
 
+/* Section 91: forward declaration (definition below).  */
+extern Lisp_Object Fbuffer_snapshot_fork (Lisp_Object);
+
 DEFUN ("buffer-snapshot", Fbuffer_snapshot, Sbuffer_snapshot, 0, 1, 0,
        doc: /* Return an immutable snapshot of BUFFER's text.
 BUFFER defaults to the current buffer.  The snapshot is an opaque
@@ -2814,7 +2817,9 @@ BUFFER defaults to the current buffer.  The snapshot is an opaque
 properties, `buffer-snapshot-diff' or `buffer-snapshot-diff-hunks' for
 the change to another snapshot, and `buffer-snapshot-valid-p' to test
 optimistic validity.
-The snapshot ignores narrowing.
+The snapshot ignores narrowing.  If BUFFER has a published
+snapshot root recorded (see `set-buffer-published-snapshot'),
+a fork of that root is returned instead of the live text.
 
 Taking the snapshot is O(1) once the buffer's rope exists (the first
 snapshot after a change that bypassed the modification hooks rebuilds
@@ -2822,6 +2827,8 @@ it).  */)
   (Lisp_Object buffer)
 {
   struct buffer *b = decode_buffer (buffer);
+  if (!NILP (b->published_snap_))
+    return Fbuffer_snapshot_fork (b->published_snap_);
   Lisp_Object root = buffer_rope_sync (b);
   struct Lisp_Buffer_Snapshot *snap
     = ALLOCATE_PSEUDOVECTOR (struct Lisp_Buffer_Snapshot, newlines,
