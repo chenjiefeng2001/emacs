@@ -8687,3 +8687,40 @@ parallelism, only determinism.
 
 Files: `bench/worker_vm/egwalk_fiber.el`,
 `bench/worker_vm/egwalk_fiber_run.sh`.
+
+### 113. Subprocess-isolated patch validation (2026-12-14)
+
+The section 84 patch contract, enforced by a process
+boundary instead of trust: `egwalk_isolate.el` spawns a
+separate Emacs process per patch (async make-process).
+The child reads a data-only patch file (printed sexp,
+never eval'd as code), applies the section 84
+structural validator (shape/bounds/order/budget),
+applies valid patches, and writes a verdict (OK +
+sha256 of the result text, or REJECT reason).
+
+Checks: a valid rename patch validates with the exact
+result hash (spawn-to-verdict 0.52 s in this
+environment -- isolation costs a process startup per
+patch); an out-of-bounds patch is REJECT bounds with
+clean child exit; a runaway producer (infinite loop in
+the child) is killed by the parent watchdog at the
+0.5 s deadline (observed 0.505 s) and the parent stays
+responsive -- the next valid patch validates normally.
+All checks pass (bad=0).
+
+Limits: this is process isolation for validation
+computation only.  The child is still Emacs Lisp with
+full runtime access (it can read the patch file's
+directory, connect out, etc.); containing that needs
+the capability gates of sections 94-96 applied inside
+the child at its own startup, and containing native
+crashes needs the capability to restart the child
+without parent state loss -- the watchdog kill shows
+the restart half is trivially satisfiable, the
+containment half is the remaining work.  Spawn latency
+(~0.5 s) also rules this out per-keystroke; it fits
+batch validation of untrusted patch producers.
+
+Files: `bench/worker_vm/egwalk_isolate.el`,
+`bench/worker_vm/egwalk_isolate_run.sh`.
