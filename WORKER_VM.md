@@ -8079,3 +8079,38 @@ writer, no focus handshake, and no automatic publishing
 Files: `src/buffer.c` (`buffer-publish-edits`),
 `bench/worker_vm/egwalk_pubedit.el`,
 `bench/worker_vm/egwalk_pubedit_run.sh`.
+
+### 93. Optimistic publish via expected-root check (2026-12-14)
+
+`buffer-publish-edits' gains an optional EXPECTED
+argument: when non-nil it must be a snapshot eq to the
+currently recorded published root, checked before any
+validation or application; a mismatch errors as stale
+and changes nothing (root and owner both intact).  This
+is the compare-and-swap step of section 82's handoff
+protocol, in C: two writers holding the same base root
+cannot both publish from it -- the second is rejected
+and must re-read and retry against the winner's root.
+Omitting EXPECTED keeps section 92 behavior, so
+existing callers are unaffected.
+
+`egwalk_pubopt.el` verifies: publish from live base;
+publish against the current root chains; a stale-root
+publish (worker still holding the previous root) is
+rejected with root text and owner unchanged; retry
+against the winner's root succeeds and records the new
+owner.  All checks pass (bad=0).  The section 92 bench
+(3-argument calls) passes unchanged on the new binary.
+Buffer suite green on a fresh direct run (444 tests,
+0 unexpected, 1 skipped).
+
+Limits: the check is identity (eq) on the root object,
+meaningful only within the single-threaded global-lock
+discipline -- there is no concurrent writer for it to
+race in this build, so it is a protocol guard for
+sequenced publishers, not a lock-free CAS.  It also
+does not stop a writer that simply omits EXPECTED.
+
+Files: `src/buffer.c` (`buffer-publish-edits` EXPECTED
+arg), `bench/worker_vm/egwalk_pubopt.el`,
+`bench/worker_vm/egwalk_pubopt_run.sh`.

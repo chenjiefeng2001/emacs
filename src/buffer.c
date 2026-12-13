@@ -5402,7 +5402,7 @@ Internal bench use (WORKER_VM.md section 89).  */)
 /* Section 92: validated publish of a hunk list onto the
    buffer's published root, swapped in one call.  */
 DEFUN ("buffer-publish-edits", Fbuffer_publish_edits,
-       Sbuffer_publish_edits, 2, 3, 0,
+       Sbuffer_publish_edits, 2, 4, 0,
        doc: /* Apply ascending HUNKS [BEG END REPLACEMENT] to BUFFER's
 published root (or its live snapshot when none is recorded),
 then record the result as the new published root.  Hunks are
@@ -5411,12 +5411,22 @@ ascending and non-overlapping; all are validated before any
 is applied, so a bad list leaves the recorded root unchanged.
 Replacement strings must match the base snapshot's
 multibyteness.  OWNER, when non-nil, becomes the buffer's
-recorded write owner.  Return the new root.
-Internal bench use (WORKER_VM.md section 92).  */)
-  (Lisp_Object buffer, Lisp_Object hunks, Lisp_Object owner)
+recorded write owner.  EXPECTED, when non-nil, must be eq to
+the currently recorded published root, else the publish is
+rejected as stale and nothing changes (section 93).
+Return the new root.
+Internal bench use (WORKER_VM.md sections 92-93).  */)
+  (Lisp_Object buffer, Lisp_Object hunks, Lisp_Object owner,
+   Lisp_Object expected)
 {
   CHECK_BUFFER (buffer);
   struct buffer *b = XBUFFER (buffer);
+  if (!NILP (expected))
+    {
+      CHECK_BUFFER_SNAPSHOT (expected);
+      if (!EQ (expected, b->published_snap_))
+	error ("buffer-publish-edits: stale published root");
+    }
   if (list_length (hunks) < 0)
     error ("buffer-publish-edits: hunks must be a proper list");
   Lisp_Object base = NILP (b->published_snap_)
