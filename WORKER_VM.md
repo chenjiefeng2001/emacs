@@ -7410,3 +7410,46 @@ green (444 tests, 1 skipped); section 64 bench green.
 
 Files: `src/buffer.c` (unit-aware find/diff, split
 helpers retained inert; merge blocks removed).
+
+### 78. Watermark pruning of causal history (2026-12-13)
+
+`egwalk_watermark.el` replays the section 74 dual-peer
+simulation (full exchange each round) with stable-
+frontier pruning every five rounds.  The watermark is
+the componentwise minimum of both peers' delivered
+version vectors, then clamped to the largest prefix
+that is safe to fold: every live op not itself folded
+must have parent counts covering the folded prefix in
+all agents (a fixpoint over live ops' parents).
+Folded ops are replayed into a new base (pairs plus
+snapshot); remaining ops keep original seqs and ids,
+and only at replay/delivery call boundaries are seqs,
+parent counts, and base record ids uniformly
+renumbered by the cumulative folded counts — seqs,
+parents, and ids must share one scale, or lv_cmp
+order against folded base records breaks (found the
+hard way: renumbering seqs without base ids, and
+adjusting parents without seqs, both diverge).
+
+Results: per-round rope closures pass against the
+pruned base throughout; final views equal the oneshot
+replay; exported shadow oplog is byte-identical under
+the TS reference at smoke and full scale (the pruned
+oneshot equals the full-history checkout).  Live oplog
+resets to 0 at every prune (full exchange makes the
+whole delivered prefix foldable), so steady-state live
+history is bounded by ops since the last prune —
+400 at full scale (2000 total, all pruned by the final
+round; conservation live + pruned = total checked) —
+instead of growing with total history.  With partial
+exchange the safe watermark can stall at zero while
+ancient concurrent ops live; that is the real
+condition, and the fixpoint computes exactly the
+foldable prefix in that case too.
+
+No C change (bench-level simulation over the section
+72-74 mechanisms); buffer suite green at section 77
+(444 tests).
+
+Files: `bench/worker_vm/egwalk_watermark.el`,
+`bench/worker_vm/egwalk_watermark_run.sh`.
