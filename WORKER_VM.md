@@ -8038,3 +8038,44 @@ boundary.
 Files: `src/buffer.c` (Fbuffer_snapshot published-root
 branch), `bench/worker_vm/egwalk_pubroot.el`,
 `bench/worker_vm/egwalk_pubroot_run.sh`.
+
+### 92. Validated publish helper in C (2026-12-14)
+
+`buffer-publish-edits' (buffer.c) is the one-call
+publish boundary the section 91 read-path switch was
+waiting for: it takes ascending [BEG END REPLACEMENT]
+hunks in the base root's coordinates (the recorded
+published root, or a live snapshot when none is
+recorded), validates the whole list first (proper list,
+vector shape, integer bounds within the root, ascending
+non-overlapping), applies it via `crdt_snapshot_replace',
+then swaps the recorded root and optionally the owner.
+A bad list errors before any application, leaving the
+recorded root unchanged.  Replacement strings must
+match the base snapshot's multibyteness, as with the
+internal replace users.
+
+`egwalk_pubedit.el` verifies: first publish from the
+live base and a chained publish from the recorded root
+both land exactly (snapshot text via the section 91
+path, owner recorded each time); the live buffer text
+is untouched throughout -- publishing never writes the
+gap buffer; five malformed lists (out-of-bounds,
+reversed range, overlap, non-string replacement,
+non-vector) are each rejected with the root
+byte-identical; the root survives GC.  All checks pass
+(bad=0).  Buffer suite green on a fresh direct run
+(444 tests, 0 unexpected, 1 skipped); section 89/91
+benches unchanged.
+
+Limits: validation is structural (bounds/order/shape),
+not semantic -- a well-formed but wrong edit publishes
+fine, as with the section 84 patch contract.  The swap
+is atomic only in the single-threaded sense (one call
+under the global lock); there is still no concurrent
+writer, no focus handshake, and no automatic publishing
+(triggering remains the caller's decision).
+
+Files: `src/buffer.c` (`buffer-publish-edits`),
+`bench/worker_vm/egwalk_pubedit.el`,
+`bench/worker_vm/egwalk_pubedit_run.sh`.

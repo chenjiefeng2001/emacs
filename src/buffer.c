@@ -5398,6 +5398,60 @@ Internal bench use (WORKER_VM.md section 89).  */)
   XBUFFER (buffer)->published_snap_ = snapshot;
   return snapshot;
 }
+
+/* Section 92: validated publish of a hunk list onto the
+   buffer's published root, swapped in one call.  */
+DEFUN ("buffer-publish-edits", Fbuffer_publish_edits,
+       Sbuffer_publish_edits, 2, 3, 0,
+       doc: /* Apply ascending HUNKS [BEG END REPLACEMENT] to BUFFER's
+published root (or its live snapshot when none is recorded),
+then record the result as the new published root.  Hunks are
+in the base root's character coordinates and must be
+ascending and non-overlapping; all are validated before any
+is applied, so a bad list leaves the recorded root unchanged.
+Replacement strings must match the base snapshot's
+multibyteness.  OWNER, when non-nil, becomes the buffer's
+recorded write owner.  Return the new root.
+Internal bench use (WORKER_VM.md section 92).  */)
+  (Lisp_Object buffer, Lisp_Object hunks, Lisp_Object owner)
+{
+  CHECK_BUFFER (buffer);
+  struct buffer *b = XBUFFER (buffer);
+  if (list_length (hunks) < 0)
+    error ("buffer-publish-edits: hunks must be a proper list");
+  Lisp_Object base = NILP (b->published_snap_)
+    ? Fbuffer_snapshot (buffer) : b->published_snap_;
+  ptrdiff_t total = rope_chars (XBUFFER_SNAPSHOT (base)->rope);
+  ptrdiff_t prev_end = 0;
+  for (Lisp_Object tail = hunks; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object h = XCAR (tail);
+      if (!VECTORP (h) || ASIZE (h) != 3
+	  || !FIXNUMP (AREF (h, 0)) || !FIXNUMP (AREF (h, 1))
+	  || !STRINGP (AREF (h, 2)))
+	error ("buffer-publish-edits: malformed hunk");
+      ptrdiff_t beg = XFIXNUM (AREF (h, 0));
+      ptrdiff_t end = XFIXNUM (AREF (h, 1));
+      if (beg < prev_end || beg > end || end > total)
+	error ("buffer-publish-edits: hunk out of order or bounds");
+      prev_end = end;
+    }
+  Lisp_Object cur = base;
+  ptrdiff_t delta = 0;
+  for (Lisp_Object tail = hunks; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object h = XCAR (tail);
+      ptrdiff_t beg = XFIXNUM (AREF (h, 0));
+      ptrdiff_t end = XFIXNUM (AREF (h, 1));
+      cur = crdt_snapshot_replace (cur, beg + delta, end + delta,
+				   AREF (h, 2));
+      delta += SCHARS (AREF (h, 2)) - (end - beg);
+    }
+  b->published_snap_ = cur;
+  if (!NILP (owner))
+    b->owner_vm_ = owner;
+  return cur;
+}
 
 DEFUN ("rename-buffer", Frename_buffer, Srename_buffer, 1, 2,
        "(list (read-string \"Rename buffer (to new name): \" \
@@ -9939,6 +9993,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sset_buffer_owner_vm);
   defsubr (&Sbuffer_published_snapshot);
   defsubr (&Sset_buffer_published_snapshot);
+  defsubr (&Sbuffer_publish_edits);
   defsubr (&Srename_buffer);
   defsubr (&Sother_buffer);
   defsubr (&Sbuffer_enable_undo);
