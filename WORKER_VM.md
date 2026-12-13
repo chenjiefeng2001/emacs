@@ -8300,3 +8300,25 @@ Files: `src/buffer.c` (parse cleanup table + handler,
 replay ctx arming order),
 `bench/worker_vm/egwalk_parseleak.el`,
 `bench/worker_vm/egwalk_parseleak_run.sh`.
+
+### 99. CHECK_STRUCTS build verification (2026-12-14)
+
+Closes the section 43.3 todo: the WSL build now also
+passes with `--enable-checking' (CHECK_STRUCTS and
+related assertions on), configured identically otherwise
+(--without-x --with-threads --with-mps -O2).  The plain
+build tree was preserved and restored afterwards, so
+bench timings elsewhere in this document remain from
+the unchecked build.
+
+On the checking build: full rebuild succeeds with no
+errors; the buffer suite passes fresh (444 tests,
+0 unexpected, 1 skipped), including the snapshot/rope
+tests around the section 89 struct-buffer fields and
+the section 90 leaf-size change; the section 89 owner,
+section 92 publish, and section 93 optimistic-publish
+benches all pass (bad=0).  No struct-layout or assertion
+fallout from sections 86-98 was found.
+
+Files: none (build-configuration verification only;
+`WORKER_VM.md` records the result).
