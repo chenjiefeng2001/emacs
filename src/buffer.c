@@ -4322,6 +4322,15 @@ crdt_egw_apply1 (struct egw_ctx *ctx, struct egw_op *op)
   rec->slot = 0;
   rec->cur = 0;
   rec->end = 0;
+  /* Normalize a cursor sitting at a block end (slot == len) to
+     the next block's start, so the integrate guard below sees
+     the record actually at the cursor (section 74).  */
+  while (cblk && cslot >= cblk->len)
+    {
+      cdir++;
+      cblk = cdir < ctx->nblk ? ctx->blocks[cdir] : NULL;
+      cslot = 0;
+    }
   /* Fugue integrate: scan concurrent (cur == -1) records.  */
   if (cblk && cslot < cblk->len
       && ctx->recs[cblk->ids[cslot]].cur == -1)
@@ -4636,6 +4645,7 @@ crdt_egw_traverse (struct egw_ctx *ctx, struct egw_op *ops,
   ptrdiff_t *buf = xnmalloc (nops + 1, sizeof *buf);
   for (ptrdiff_t oi = 0; oi < nindices; oi++)
     {
+      maybe_quit ();
       ptrdiff_t opi = indices[oi];
       struct egw_op *op = &ops[opi];
       ptrdiff_t *par = &par_counts[opi * stride];
@@ -4967,6 +4977,7 @@ Internal bench use (WORKER_VM.md section 67).  */)
   ctx.published_snap = Fbuffer_snapshot_fork (base_snap);
   for (Lisp_Object tail = order; CONSP (tail); tail = XCDR (tail))
     {
+      maybe_quit ();
       Lisp_Object v = Fgethash (XCAR (tail), opmap, Qnil);
       if (NILP (v))
 	error ("crdt-pd: order op not in storage");

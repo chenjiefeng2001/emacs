@@ -7229,3 +7229,55 @@ Files: `bench/worker_vm/egwalk_xcausal.el`,
 `bench/worker_vm/egwalk_xcausal_run.sh`,
 `bench/worker_vm/egwalk_bun_ref.ts`.  No C change;
 buffer suite green at section 72 (444 tests).
+
+### 74. Dual-peer exchange simulation (2026-12-13)
+
+`egwalk_dualpeer.el` simulates two peers over 25 rounds:
+each edits from its own delivered view (replayed from
+its known ops), ops go to the other peer's outbox, and
+each round exchanges a random half of pending ops
+(draining causally-ready ones into the delivered
+version vector).  After every round, each peer's rope
+snapshot — produced by `crdt--pdeliver` over its known
+ops in shuffled arrival order — is checked byte-equal
+against the replay text of the same known set: the
+CRDT-to-rope closure at intermediate states, not only
+at the end.  Cross-parent share: smoke 86/100 ops with
+both parents nonzero; full scale 1720/2000 (960 A-ops
+with a B parent, 760 B-ops with an A parent) — lower
+than section 73's sync-heavy generator because peers
+here usually edit on stale delivered views.
+
+Results: all round closures pass; final delivery over
+the full oplog converges on all seeds (`bad=0`);
+full-scale deliver 34.28-43.61 ms this run (host load
+was elevated; treat as a band).  The exported oplog
+is byte-identical under the TypeScript reference
+checkout at smoke and full scale, as in section 73.
+Bench wall time at full scale (35 s) is dominated by
+generation-side replays (one per edit for the acting
+peer's view, plus per-round closure deliveries), not
+the timed delivery calls.
+
+The dual-peer workload exposed a second block-end
+cursor bug, distinct from section 72's delete-search
+one: when `find_by_cur_pos` lands exactly at a block
+end (slot == len), the integrate guard
+`slot < len && cur == -1` skipped the concurrent scan
+entirely, placing the insert before records the
+reference algorithm scans past (first divergence at
+line 799 in a 2000-op replay, B:398; bisected against
+the Elisp port).  Fixed by normalizing the cursor to
+the next block start before the integrate guard; the
+delete search has the same normalization.  Also added
+`maybe_quit` polling to the traverse and delivery
+loops (section 67's park unwind covers quit longjmps
+by construction; a deterministic live-fire cancel
+test from batch mode is not included).
+
+Buffer suite re-run green (444 tests, 1 skipped);
+sections 64 and 69 benches re-run green.
+
+Files: `bench/worker_vm/egwalk_dualpeer.el`,
+`bench/worker_vm/egwalk_dualpeer_run.sh`, `src/buffer.c`
+(cursor normalization, maybe_quit polling).
