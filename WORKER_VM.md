@@ -7453,3 +7453,71 @@ No C change (bench-level simulation over the section
 
 Files: `bench/worker_vm/egwalk_watermark.el`,
 `bench/worker_vm/egwalk_watermark_run.sh`.
+
+### 79. Interaction semantics: point, undo, dirty ranges (2026-12-14)
+
+`egwalk_interact.el` puts a live UI buffer on the
+section 74/78 simulation and checks the three
+interaction contracts.  Native semantics were probed
+first: point and t-markers move on insert-at-point,
+nil markers stay; window-start shifts like a nil
+marker on insert-before; markers inside deleted text
+clamp to the region start.  Design: cursor and
+window-start anchor as nil markers, point is restored
+from the cursor marker after remote hunks are applied
+(undo-inhibited), and positions map through hunks by
+nil rules (at/before start unchanged, strictly after
+end shifts by the length delta, inside or exactly at
+the end clamps to the start -- the end-boundary rule
+matches native delete-then-insert application).
+
+Deterministic cases (insert/delete before, at, after,
+covering, ending at, and at zero; t-marker contrast in
+the insert cases) pass against native marker movement
+as an independent oracle.  Undo isolation: remote
+hunks applied under `buffer-undo-list' = t never enter
+the undo list, and `undo' after interleaved local
+edits removes only the last local edit.  Per-origin
+undo stacks (undoing only one's own ops amid remote
+ones) are NOT implemented; recording inhibition is the
+whole mechanism, and standard undo remains linear.
+
+Per round, peer A's view is folded into a snapshot
+lineage with `buffer-snapshot-replace' (the section 69
+primitive); record-level hunks (text-keyed alignment:
+folded record ids are generation-renumbered across
+prunes, section 78, so ids cannot key the alignment --
+production effect streaming needs no alignment) are
+applied to the UI buffer.  Every round asserts: lineage
+text, diff-hunks reconstruction, and live buffer text
+all equal the view; cursor/window/early/late nil
+markers sit exactly at map-pos positions (native Emacs
+movement vs the Elisp map -- two implementations);
+native window-start equals the window marker; dirty
+intervals (hunks expanded to lines, merged) cover the
+hunks and are sorted, disjoint, in bounds.
+
+Granularity finding: `buffer-snapshot-diff-hunks'
+returns one hunk at both scales (68-80 record hunks
+per round at full scale are merged into a single
+first-to-last-change span), so buffer updates must
+consume effect-level replaces (section 69 streaming),
+not a re-diff of snapshots; the diff is kept here as a
+reconstruction check only.  Full scale (2000 ops, 600
+lines): all checks pass (bad=0), dirty ranges total
+1954 lines over 25 rounds (~78/round of ~600 lines,
+vs whole-buffer refontification), exported shadow
+oplog byte-identical under the TS reference; point's
+offset shifts every round (edits before the cursor)
+while its character identity is preserved, which is
+the no-jitter property.  Smoke scale: dirty exactly
+4 lines/round.  Two sign errors in the bench map
+(delta updates) were caught by the native-marker
+oracle during development.
+
+No C change (bench-level over sections 69/78
+mechanisms); buffer suite green at section 77
+(444 tests).
+
+Files: `bench/worker_vm/egwalk_interact.el`,
+`bench/worker_vm/egwalk_interact_run.sh`.
