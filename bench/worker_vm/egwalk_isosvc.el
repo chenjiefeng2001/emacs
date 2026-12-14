@@ -60,7 +60,7 @@
             (setq consumed total)
             (dolist (line (split-string fresh \"\\n\" t))
               (cond
-               ((equal line \"CRASH\") (with-temp-file out-file (insert (mapconcat #'identity (reverse verdicts) \"\\n\")) (when verdicts (insert \"\\n\"))) (kill-emacs 1))
+               ((equal line \"CRASH\") (with-temp-file (concat out-file \".tmp\") (insert (mapconcat #'identity (reverse verdicts) \"\\n\")) (when verdicts (insert \"\\n\"))) (rename-file (concat out-file \".tmp\") out-file t) (kill-emacs 1))
                ((string-prefix-p \"PATCH \" line)
                 (let* ((data (with-temp-buffer
                                (insert-file-contents (substring line 6))
@@ -73,15 +73,17 @@
                                                         (iso--apply text hunks)))
                           (format \"REJECT %s\" verdict))
                         verdicts))))))
-          (with-temp-file out-file
+          (with-temp-file (concat out-file \".tmp\")
             (insert (mapconcat #'identity (reverse verdicts) \"\\n\"))
-            (when verdicts (insert \"\\n\"))))))))
-")
+            (when verdicts (insert \"\\n\"))) (rename-file (concat out-file \".tmp\") out-file t)))))
+)")
 
 (defun isosvc--write-lines (path lines)
-  (with-temp-file path
+  ;; Atomic via temp+rename: readers never see a torn file.
+  (with-temp-file (concat path ".tmp")
     (insert (mapconcat #'identity lines "\n"))
-    (when lines (insert "\n"))))
+    (when lines (insert "\n")))
+  (rename-file (concat path ".tmp") path t))
 
 (defvar isosvc--spawns 0)
 

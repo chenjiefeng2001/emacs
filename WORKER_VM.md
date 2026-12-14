@@ -8865,3 +8865,30 @@ before declaring died.
 Files: `bench/worker_vm/egwalk_isosvc.el` (await settle,
 crash-flush in worker, recovery scenario, proc3 cleanup
 fix from section 117).
+
+### 119. Atomic verdict/request writes via temp+rename (2026-12-14)
+
+The section 116/118 file protocol had a torn-read window
+on both sides: the child rewrites the verdict file in
+place (truncate, then write), and the parent rewrites
+the request file the same way, so a reader polling at
+the wrong moment sees an empty or partial file --
+section 118's await originally misread exactly that
+window as child death.  Both writers now go through a
+sibling temp file plus rename (`<path>.tmp' ->
+`<path>', rename-file with okay-if-exists): rename is
+atomic on POSIX, so readers only ever see complete
+old or complete new contents.  Applies to the parent's
+request writes and both child verdict writes (normal
+and crash-flush paths).
+
+Bench unchanged otherwise: sequential batch, pipelined
+batch, reject, crash/respawn, and mid-batch recovery
+all pass (bad=0); batch phases measure 0.29 s /
+0.06 s this run.  The await settle+re-read from section
+118 stays (it also covers the death-detection race,
+which rename does not remove).
+
+Files: `bench/worker_vm/egwalk_isosvc.el` (atomic
+write-lines parent-side; worker verdict writes via
+temp+rename at both sites).
