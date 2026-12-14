@@ -10419,3 +10419,19 @@ Files: `src/lisp.h` (vmcaches_capacity field),
 `src/data.c` (append helper, both call sites),
 `src/pdumper.c` (capacity cleared on dump; BLV hash),
 `src/igc.c` (BLV hash).
+
+### 170. Full sweep after capacity doubling (2026-12-14)
+
+Capstone pass on current HEAD (after section 169): all
+63 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 62 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 167 and green: egwalk_spawnscale
+(168) at its post-doubling costs (169).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
