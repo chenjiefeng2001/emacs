@@ -12005,3 +12005,19 @@ Main segment state healthy after every error.
 
 Files: `bench/worker_vm/egwalk_bfiberschedval.el`,
 `bench/worker_vm/egwalk_bfiberschedval_run.sh` (new).
+
+### 231. Full sweep after bfiberschedval (2026-12-15)
+
+Capstone pass on current HEAD (after section 230): all
+84 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 83 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 229 and green: egwalk_bfiberschedval
+(230), bench-only; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
