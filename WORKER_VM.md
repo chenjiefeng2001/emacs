@@ -11763,3 +11763,20 @@ on creation, both acceptable at this scale.
 
 Files: `src/bytecode.c` (CRDT_BFIBER_MAX 512),
 `bench/worker_vm/egwalk_bfibercap.el` (tiers to 512).
+
+### 220. Full sweep after cap raise (2026-12-15)
+
+Capstone pass on current HEAD (after section 219): all
+79 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 78 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 217 and green: egwalk_bfibercap at
+512 (219); registry macro rides in every bfiber path
+with no regressions observed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
