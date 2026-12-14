@@ -60,7 +60,7 @@
             (setq consumed total)
             (dolist (line (split-string fresh \"\\n\" t))
               (cond
-               ((equal line \"CRASH\") (kill-emacs 1))
+               ((equal line \"CRASH\") (with-temp-file out-file (insert (mapconcat #'identity (reverse verdicts) \"\\n\")) (when verdicts (insert \"\\n\"))) (kill-emacs 1))
                ((string-prefix-p \"PATCH \" line)
                 (let* ((data (with-temp-buffer
                                (insert-file-contents (substring line 6))
@@ -112,9 +112,14 @@
             (setq result (cons (nth seen lines) (1+ seen)))
           (if (process-live-p proc)
               (sleep-for 0.01)
-            (setq result 'died))))
-      (when (and (null result) (not (process-live-p proc)))
-        (setq result 'died)))
+            ;; Dead: settle briefly and re-read once -- the
+            ;; child's final flush may land after a truncated
+            ;; sighting of the verdict file.
+            (sleep-for 0.05)
+            (let ((lines2 (isosvc--out-lines out-file)))
+              (setq result (if (> (length lines2) seen)
+                               (cons (nth seen lines2) (1+ seen))
+                             'died)))))))
     (or result 'timeout)))
 
 (let* ((dir (make-temp-file "isosvc" t))
@@ -213,7 +218,69 @@
         (egr--check "isosvc-pipe-ok" t ok)
         (princ (format "CRDT|isosvc-pipe|patches=20|sec=%.3f\n"
                        (- (float-time) t0))))
-      (process-send-string proc3 "CRASH\n")
-      (sleep-for 0.3))))
+      (send-line "CRASH")
+      (sleep-for 0.3)
+      (egr--check "isosvc-pipe-child-died" nil (process-live-p proc3)))
+    ;; Crash mid-batch: 5 verdicts land, CRASH line kills the
+    ;; child, parent respawns and resubmits only the rest.
+    (let ((proc4 (isosvc--spawn worker req-file out-file)))
+      (setq seen 0
+            req-lines nil)
+      (isosvc--write-lines req-file nil)
+      (isosvc--write-lines out-file nil)
+      (dotimes (k 5)
+        (setq req-lines
+              (append req-lines
+                      (list (format "PATCH %s"
+                                    (expand-file-name
+                                     (format "patch%d.el" k) dir))))))
+      (setq req-lines (append req-lines (list "CRASH")))
+      (dotimes (k 15)
+        (setq req-lines
+              (append req-lines
+                      (list (format "PATCH %s"
+                                    (expand-file-name
+                                     (format "patch%d.el" (+ k 5)) dir))))))
+      (isosvc--write-lines req-file req-lines)
+      (let ((ok t))
+        (dotimes (k 5)
+          (let* ((exp-text (replace-regexp-in-string
+                            "old_func_name"
+                            (format "new%d_func_name" k) text))
+                 (v (next-verdict proc4)))
+            (unless (equal v (format "OK %s"
+                                     (secure-hash 'sha256 exp-text)))
+              (setq ok nil)
+              (princ (format "CRDT|FAIL|isosvc-rec-%d|got=%S\n" k v)))))
+        (egr--check "isosvc-recovery-first5" t ok))
+      (let ((t0 (float-time)))
+        (while (and (process-live-p proc4) (< (- (float-time) t0) 5))
+          (sleep-for 0.01))
+        (egr--check "isosvc-recovery-died" nil (process-live-p proc4)))
+      (let ((proc5 (isosvc--spawn worker req-file out-file)))
+        (setq seen 0
+              req-lines nil)
+        (isosvc--write-lines req-file nil)
+        (isosvc--write-lines out-file nil)
+        (dotimes (k 15)
+          (setq req-lines
+                (append req-lines
+                        (list (format "PATCH %s"
+                                      (expand-file-name
+                                       (format "patch%d.el" (+ k 5)) dir))))))
+        (isosvc--write-lines req-file req-lines)
+        (let ((ok t))
+          (dotimes (k 15)
+            (let* ((exp-text (replace-regexp-in-string
+                              "old_func_name"
+                              (format "new%d_func_name" (+ k 5)) text))
+                   (v (next-verdict proc5)))
+              (unless (equal v (format "OK %s"
+                                       (secure-hash 'sha256 exp-text)))
+                (setq ok nil)
+                (princ (format "CRDT|FAIL|isosvc-rec2-%d|got=%S\n" k v)))))
+          (egr--check "isosvc-recovery-rest" t ok))
+        (send-line "CRASH")
+        (sleep-for 0.3)))))
     (delete-directory dir t)
     (princ (format "CRDT|done|bad=%d\n" egr--bad))))

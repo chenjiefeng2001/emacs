@@ -8836,3 +8836,32 @@ the CRASH line at the end as before).
 
 Files: `bench/worker_vm/egwalk_isosvc.el` (pipelined
 scenario appended).
+
+### 118. Crash mid-batch, resubmit only the remainder (2026-12-14)
+
+Extends section 116's service with mid-batch crash
+recovery, and fixes a cleanup bug the attempt exposed
+in section 117's bench (its pipelined child was sent
+CRASH on stdin -- a channel the file-protocol worker
+never reads -- so that child leaked, still polling a
+deleted directory; it now gets the CRASH line properly
+and a died-check).
+
+New scenario on the section 116 protocol: 20 distinct
+patches are queued with a CRASH line after the fifth.
+The child flushes the first five verdicts (its CRASH
+branch now writes pending verdicts before exiting --
+without that flush they would be lost), dies, and the
+parent detects death, respawns with a truncated
+request file, and resubmits only patches 6-20; all 20
+verdicts land exact and in order across the two spawns
+(bad=0).  A first run failed recovery-first5 with a
+spurious 'died: the parent's await read the verdict
+file inside the child's truncate window exactly as the
+child exited, and concluded death before the flush
+landed; await now settles 50 ms and re-reads once
+before declaring died.
+
+Files: `bench/worker_vm/egwalk_isosvc.el` (await settle,
+crash-flush in worker, recovery scenario, proc3 cleanup
+fix from section 117).
