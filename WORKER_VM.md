@@ -8781,3 +8781,38 @@ future work stated in section 114).
 
 Files: `bench/worker_vm/egwalk_isolate.el` (crash mode +
 supervised-restart scenario).
+
+### 116. Persistent patch-validation service (2026-12-14)
+
+Section 113 spawned a fresh Emacs per patch (~0.5 s
+startup each).  This section keeps one child alive over
+a file protocol: the parent appends "PATCH <file>"
+lines to a request file; the child polls it, validates
+(section 84 contract, data-only input), and rewrites a
+verdict file (one line per patch, in order); a "CRASH"
+line kills the child, which the parent detects and
+respawns once with a truncated request file.  (Batch
+children do not read pipe stdin via read-char in this
+build -- measured directly -- hence files, not pipes.)
+
+Measured: 20 patches over one spawn complete in
+0.29 s of batch time after startup (vs ~10 s cold-spawned
+at section 113's ~0.5 s each); a malformed patch on the
+same child rejects bounds; after CRASH + respawn the
+next patch validates normally (spawns=2).  All checks
+pass (bad=0).  Two bench bugs were found and fixed en
+route: the worker's in-place `nreverse' of its verdict
+list silently dropped the oldest verdict each round
+(the count froze at 2 -- replaced with non-destructive
+`reverse'), and the parent's await closure captured
+the first child process variable, so the respawned
+child was never awaited (now parameterized).
+
+Limits: the protocol is polling files (10 ms tick both
+sides in the bench; verdict visibility latency is
+poll-bound, not computed here), single outstanding
+patch at a time from the parent, and the same
+containment caveats as sections 113-114.  Bench only.
+
+Files: `bench/worker_vm/egwalk_isosvc.el`,
+`bench/worker_vm/egwalk_isosvc_run.sh`.
