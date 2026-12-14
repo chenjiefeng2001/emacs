@@ -9902,3 +9902,34 @@ default 10 ms in the sweep).
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 150. Isolation spawn costs: thread vs VM vs subprocess (2026-12-14)
+
+Startup cost of the roadmap's three isolation units,
+each running a trivial body and joining (200 spawns
+per thread kind, 20 subprocesses, two runs):
+
+  plain thread:      p50 59-64 us, p95 101-156 us
+  isolated-VM thread: p50 471-478 us, p95 681-856 us
+  subprocess Emacs:  p50 13.9-14.7 ms (trivial --eval child)
+
+Ratios: isolated VM creation costs ~8x a plain thread
+(globals struct copy in vm_create_isolated, the
+sections 106/132 capability spine copies, MPS root
+registration, per-VM BLV cache inheritance), and a
+subprocess costs ~30x an isolated VM (~250x a plain
+thread) even before loading any worker code (section
+113 measured ~0.5 s for the full validation worker
+spawn, startup plus load).  All spawns completed
+(status exit for subprocesses), bad=0 both runs.
+
+Reading for the roadmap: per-task isolation should
+default to isolated-VM threads (~0.5 ms) with
+subprocesses reserved for long-lived boundary workers
+(sections 113-117), where the spawn cost amortizes.
+An isolated worker pool of, say, 32 VMs costs ~15 ms
+of creation time total -- three orders below one
+subprocess spawn.
+
+Files: `bench/worker_vm/egwalk_spawncost.el`,
+`bench/worker_vm/egwalk_spawncost_run.sh` (new).
