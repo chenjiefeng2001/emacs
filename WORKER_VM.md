@@ -11156,3 +11156,19 @@ Bench-only slice (egwalk_bfibercancel); no C changes.
 
 Files: `bench/worker_vm/egwalk_bfibercancel.el`,
 `bench/worker_vm/egwalk_bfibercancel_run.sh` (new).
+
+### 196. Full sweep after bfiber cancel bound (2026-12-15)
+
+Capstone pass on current HEAD (after section 195): all
+72 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 71 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 194 and green: egwalk_bfibercancel
+(195), bench-only; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
