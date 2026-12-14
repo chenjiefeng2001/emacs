@@ -503,10 +503,14 @@ valid_sp (struct bc_thread_state *bc, Lisp_Object *sp)
    staticpro'd roots vector.  Section 182 swaps
    handler/specpdl segments with the fiber, so yields
    inside unwind-protect bodies work; yielding inside a
-   condition-case/catch body is still refused (its
-   setjmp buffer belongs to the suspending exec frame,
-   section 182), and uncaught fiber errors propagate
-   without restoring resumer segments.  */
+	   inside unwind-protect bodies work; yielding inside a
+	   condition-case/catch body suspends with the handler
+	   chain saved, and on resume the saved chain is spliced
+	   above the live catch-all with jmp buffers refreshed by
+	   a loop-head setjmp whose landing emulates the
+	   pushhandler landing (section 201); uncaught fiber
+	   errors restore resumer segments before propagating
+	   (section 193).  */
 struct crdt_bfiber
 {
   struct bc_thread_state *bc;
@@ -532,6 +536,7 @@ struct crdt_bfiber
 	struct bc_thread_state *res_bc;
 	struct crdt_bfiber *res_cur;
   struct handler *segentry_handlerlist;
+	struct handler *susp_segentry;
 };
 static struct crdt_bfiber *crdt_bfiber_registry[64];
 static struct crdt_bfiber *crdt_bfiber_current;
@@ -570,6 +575,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
   int volatile this_op = 0;
 #endif
   unsigned char quitcounter = 1;
+	bool bfiber_resumed_entry = false;
   struct bc_thread_state *bc = current_thread->bc;
 
   /* Values used for the first stack record when called from C.  */
@@ -604,6 +610,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
       top = crdt_bfiber_current->saved_top;
       pc = crdt_bfiber_current->saved_pc;
       bytestr_data = SDATA (bytestr);
+	      bfiber_resumed_entry = true;
       goto bfiber_loop;
     }
   Lisp_Object *frame_base = bc->fp->next_stack;
@@ -647,6 +654,46 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
       PUSH (Qnil);
 
  bfiber_loop:
+	/* Section 201: on resume with saved handlers spliced
+	   above the catch-all, refresh their jmp buffers from
+	   one setjmp in this (live) exec frame -- the originals
+	   point into the suspending frame.  A longjmp to any of
+	   them lands here; handlerlist is the chosen node (see
+	   unwind_to_catch), so emulate the pushhandler landing:
+	   pop it, restore top/pc/val, dispatch at its dest.  A
+	   signal matching no saved handler longjmps to the
+	   live catch-all below instead (section 193).  */
+	if (bfiber_resumed_entry && crdt_bfiber_current
+	    && handlerlist != crdt_bfiber_current->segentry_handlerlist)
+	  {
+	    sys_jmp_buf replay_jmp;
+	    if (sys_setjmp (replay_jmp))
+	      {
+	        quitcounter = (unsigned char) -1;
+	        struct handler *c = handlerlist;
+	        handlerlist = c->next;
+	        top = c->bytecode_top;
+	        bc = current_thread->bc;
+	        struct bc_frame *fp = bc->fp;
+	        Lisp_Object fun = fp->fun;
+	        Lisp_Object bytestr = AREF (fun, CLOSURE_CODE);
+	        Lisp_Object vector = AREF (fun, CLOSURE_CONSTANTS);
+	        bytestr_data = SDATA (bytestr);
+	        vectorp = XVECTOR (vector)->contents;
+	        if (BYTE_CODE_SAFE)
+	          {
+	            const_length = ASIZE (vector);
+	            bytestr_length = SCHARS (bytestr);
+	          }
+	        pc = bytestr_data + c->bytecode_dest;
+	        PUSH (c->val);
+	        goto bfiber_dispatch;
+	      }
+	    for (struct handler *h = handlerlist;
+	         h && h != crdt_bfiber_current->segentry_handlerlist;
+	         h = h->next)
+	      memcpy (&h->jmp, &replay_jmp, sizeof replay_jmp);
+	  }
   while (true)
     {
       if (crdt_bfiber_current && crdt_bfiber_current->yield_requested)
@@ -659,9 +706,11 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 	  crdt_bfiber_current->f_specpdl_end = specpdl_end;
 	  crdt_bfiber_current->f_specpdl_ptr = specpdl_ptr;
 	  crdt_bfiber_current->f_handlerlist = handlerlist == crdt_bfiber_current->segentry_handlerlist ? crdt_bfiber_current->segentry_handlerlist->next : handlerlist;
+	  crdt_bfiber_current->susp_segentry = crdt_bfiber_current->segentry_handlerlist;
 	  crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel;
 	  return Qnil;
 	}
+      bfiber_dispatch: ;
       ptrdiff_t op;
       ptrdiff_t arg;
       enum handlertype type;
@@ -699,6 +748,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
       crdt_bfiber_current->f_specpdl_end = specpdl_end; \
       crdt_bfiber_current->f_specpdl_ptr = specpdl_ptr; \
       crdt_bfiber_current->f_handlerlist = handlerlist == crdt_bfiber_current->segentry_handlerlist ? crdt_bfiber_current->segentry_handlerlist->next : handlerlist; \
+      crdt_bfiber_current->susp_segentry = crdt_bfiber_current->segentry_handlerlist; \
       crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel; \
       return Qnil; } \
     goto *(targets[op = FETCH]); } while (0)
@@ -1997,8 +2047,9 @@ DEFUN ("crdt--bfiber-yield", Fcrdt__bfiber_yield, Scrdt__bfiber_yield, 1, 1, 0,
 {
   if (!crdt_bfiber_current)
     error ("bfiber yield outside fiber");
-  if (handlerlist != crdt_bfiber_current->segentry_handlerlist)
-    error ("bfiber yield inside condition-case/catch unsupported");
+	/* Section 201: no fence check -- handlers active at a
+	   yield are saved with the segment and refreshed on
+	   resume (loop-head setjmp in exec_byte_code).  */
   crdt_bfiber_current->yield_value = value;
   crdt_bfiber_current->yield_requested = true;
   return Qnil;
@@ -2049,6 +2100,23 @@ crdt_bfiber_exec_wrapper (Lisp_Object fun)
 	   the sentinel node and left handlerlist unchanged,
 	   masking the mismatch.  */
 	crdt_bfiber_current->segentry_handlerlist = handlerlist;
+	/* Section 201: splice handlers saved across a suspend
+	   (chain tail = the dead catch-all node recorded in
+	   susp_segentry) above the live catch-all, replacing
+	   the dead tail, so saved condition-case/catch handlers
+	   are consulted before the catch-all again.  */
+	if (crdt_bfiber_current->susp_segentry)
+	  {
+	    struct handler *n = crdt_bfiber_current->f_handlerlist;
+	    while (n && n->next != crdt_bfiber_current->susp_segentry)
+	      n = n->next;
+	    if (n)
+	      {
+	        n->next = handlerlist;
+	        handlerlist = crdt_bfiber_current->f_handlerlist;
+	      }
+	    crdt_bfiber_current->susp_segentry = NULL;
+	  }
 	Lisp_Object tmpl = AREF (fun, CLOSURE_ARGLIST);
 	return exec_byte_code (fun, XFIXNUM (tmpl), 0, NULL);
 }

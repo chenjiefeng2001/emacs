@@ -1,6 +1,6 @@
 #!/bin/bash
-# Section 197: bfiber yield-guard behavior matrix
-# (plain / unwind-protect / condition-case / catch).
+# Section 201: yield inside condition-case/catch with
+# handler replay (splice + jmp refresh + landing).
 # Env: WVM_EMACS (default ~/emacs-worker/src/emacs).
 set -u
 
@@ -13,4 +13,4 @@ if ! test -x "$EMACS"; then
 fi
 
 taskset -c 4 "$EMACS" -Q --batch \
-  -l "$HERE/egwalk_bfiberguard.el" 2>/dev/null
+  -l "$HERE/egwalk_bfiberreplay.el" 2>/dev/null

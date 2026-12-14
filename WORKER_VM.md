@@ -11281,3 +11281,53 @@ catch signals an ordinary error instead of suspending.
 
 Files: none (reverted experiment; `WORKER_VM.md`
 records the result).
+
+### 201. Handler replay: yield inside condition-case/catch (2026-12-15)
+
+Section 200's three requirements implemented, so
+yielding inside condition-case/catch suspends legally
+instead of signaling the section 197 guard error
+(guard removed):
+
+  * Suspend saves the whole handler chain plus
+    susp_segentry (the catch-all node of that segment
+    run).
+  * On resume the exec wrapper splices the saved chain
+    above the live catch-all, replacing the dead
+    catch-all tail, so saved handlers are consulted
+    first again.
+  * At the exec loop head on resume entry only (new
+    bfiber_resumed_entry flag set at the resume goto),
+    one setjmp is taken in the live frame and its
+    buffer copied into each saved node above the
+    catch-all.  A longjmp to any of them lands there;
+    handlerlist is the chosen node (unwind_to_catch),
+    so the landing emulates pushhandler: pop it,
+    top=bytecode_top, pc=bytestr+bytecode_dest,
+    PUSH val, dispatch.  Signals matching no saved
+    handler longjmp to the live catch-all below
+    (section 193 path).
+
+Bug found en route: the refresh initially ran on
+every exec entry reaching the label, including nested
+cleanup execs during unwind, overwriting a node's jmp
+with a buffer from a frame that then returned --
+glibc fortify abort "longjmp causes uninitialized
+stack frame" (gdb-confirmed, S6 scenario).  The
+entry flag confines refresh to genuine resumes.
+
+Bench (egwalk_bfiberreplay, replacing the deleted
+egwalk_bfiberguard): S1 signal caught in-fiber after
+resume; S2 yield in condition-case without signal;
+S3 yield in catch + throw lands; S4 nested
+condition-cases catch inner then outer; S5 unmatched
+signal falls to catch-all/main and fiber is done; S6
+unwind-protect inside condition-case cleans up on
+replayed landing.  Exact throughout, twice.  All
+bfiber benches + suites buffer 444/0/1, thread 58/0.
+
+Files: `src/bytecode.c` (susp_segentry, splice,
+loop-head refresh/landing, entry flag, guard
+removed), `bench/worker_vm/egwalk_bfiberreplay.el`,
+`bench/worker_vm/egwalk_bfiberreplay_run.sh` (new;
+egwalk_bfiberguard.* deleted).
