@@ -8816,3 +8816,23 @@ containment caveats as sections 113-114.  Bench only.
 
 Files: `bench/worker_vm/egwalk_isosvc.el`,
 `bench/worker_vm/egwalk_isosvc_run.sh`.
+
+### 117. Pipelined batch submission (2026-12-14)
+
+Section 116's service, submitted pipelined: 20 distinct
+patches (per-patch files, per-patch replacement words so
+verdicts are order-distinguishable) are written to the
+request file in one rewrite on a fresh spawn; the child
+processes them sequentially and the parent awaits the
+20 verdicts in order, each hash-checked.  All 20 land
+exact and in order (bad=0); the pipelined batch phase
+takes 0.095 s against the request-response batch's
+0.303 s in the same run -- the sequential parent's
+per-patch poll latency (10 ms tick both sides) dominates
+request-response, pipelining removes most of it.
+Spawn count and crash/respawn behavior are unchanged
+from section 116 (the pipelined child is crashed via
+the CRASH line at the end as before).
+
+Files: `bench/worker_vm/egwalk_isosvc.el` (pipelined
+scenario appended).

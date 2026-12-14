@@ -178,6 +178,42 @@
                     (next-verdict proc2))
         (egr--check "isosvc-spawns" 2 isosvc--spawns)
         (process-send-string proc2 "")
-        (delete-process proc2)))
+        (delete-process proc2)
+      ;; Pipelined batch: 20 distinct patches submitted at once
+    ;; on a fresh spawn, verdicts awaited in order.
+    (let ((proc3 (isosvc--spawn worker req-file out-file)))
+      (setq seen 0
+            req-lines nil)
+      (isosvc--write-lines req-file nil)
+      (isosvc--write-lines out-file nil)
+      (dotimes (k 20)
+        (with-temp-file (expand-file-name (format "patch%d.el" k) dir)
+          (insert (format "%S"
+                          (list text
+                                (list (vector 6 19 (format "new%d_func_name" k))
+                                      (vector 26 39
+                                              (format "new%d_func_name" k))))))))
+      (let ((t0 (float-time)) (ok t))
+        (dotimes (k 20)
+          (setq req-lines
+                (append req-lines
+                        (list (format "PATCH %s"
+                                      (expand-file-name
+                                       (format "patch%d.el" k) dir))))))
+        (isosvc--write-lines req-file req-lines)
+        (dotimes (k 20)
+          (let* ((exp-text (replace-regexp-in-string
+                            "old_func_name"
+                            (format "new%d_func_name" k) text))
+                 (v (next-verdict proc3)))
+            (unless (equal v (format "OK %s"
+                                     (secure-hash 'sha256 exp-text)))
+              (setq ok nil)
+              (princ (format "CRDT|FAIL|isosvc-pipe-%d|got=%S\n" k v)))))
+        (egr--check "isosvc-pipe-ok" t ok)
+        (princ (format "CRDT|isosvc-pipe|patches=20|sec=%.3f\n"
+                       (- (float-time) t0))))
+      (process-send-string proc3 "CRASH\n")
+      (sleep-for 0.3))))
     (delete-directory dir t)
     (princ (format "CRDT|done|bad=%d\n" egr--bad))))
