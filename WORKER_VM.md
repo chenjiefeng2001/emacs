@@ -11116,3 +11116,21 @@ Files: `src/bytecode.c` (error handler, exec wrapper,
 res_bc/res_cur fields, cur-var guard),
 `bench/worker_vm/egwalk_bfibererr.el`,
 `bench/worker_vm/egwalk_bfibererr_run.sh` (new).
+
+### 194. Full sweep after bfiber error recovery (2026-12-15)
+
+Capstone pass on current HEAD (after section 193): all
+71 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 70 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 192 and green: egwalk_bfibererr
+(193); the catch-all exec wrapper rides in every
+bfiber resume/schedule path with no regressions
+observed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
