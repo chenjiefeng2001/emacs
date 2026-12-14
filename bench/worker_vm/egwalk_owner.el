@@ -75,7 +75,8 @@
                   (buffer-snapshot-text (buffer-published-snapshot buf)))
       ;; Reclaim: main owner again, base root restored.
       (set-buffer-owner-vm buf 'main)
-      (set-buffer-published-snapshot buf base-snap)
+      (set-buffer-published-snapshot buf base-snap
+                                     (buffer-published-snapshot buf))
       (egr--check "reclaim-owner" 'main (buffer-owner-vm buf))
       (egr--check "reclaim-root" base-text
                   (buffer-snapshot-text (buffer-published-snapshot buf)))

@@ -5855,15 +5855,30 @@ Internal bench use (WORKER_VM.md section 89).  */)
 }
 
 DEFUN ("set-buffer-published-snapshot", Fset_buffer_published_snapshot,
-       Sset_buffer_published_snapshot, 2, 2, 0,
+       Sset_buffer_published_snapshot, 2, 3, 0,
        doc: /* Record SNAPSHOT as BUFFER's published root (nil clears); return it.
-Internal bench use (WORKER_VM.md section 89).  */)
-  (Lisp_Object buffer, Lisp_Object snapshot)
+EXPECTED, when non-nil, must be eq to the currently recorded
+published root, else the update is rejected as stale and nothing
+changes; once a root is recorded, omitting EXPECTED is likewise
+rejected (section 128, mirroring section 97 for
+`buffer-publish-edits'), so the raw setter cannot bypass the
+compare-and-swap discipline.  Clearing a recorded root also
+requires naming it.  Internal bench use (WORKER_VM.md
+sections 89/128).  */)
+  (Lisp_Object buffer, Lisp_Object snapshot, Lisp_Object expected)
 {
   CHECK_BUFFER (buffer);
   crdt_check_capability ("publish");
   if (!NILP (snapshot))
     CHECK_BUFFER_SNAPSHOT (snapshot);
+  if (!NILP (expected))
+    {
+      CHECK_BUFFER_SNAPSHOT (expected);
+      if (!EQ (expected, XBUFFER (buffer)->published_snap_))
+	error ("set-buffer-published-snapshot: stale published root");
+    }
+  else if (!NILP (XBUFFER (buffer)->published_snap_))
+    error ("set-buffer-published-snapshot: expected root required");
   XBUFFER (buffer)->published_snap_ = snapshot;
   return snapshot;
 }

@@ -61,7 +61,8 @@
     (setq crdt-vm-capabilities '((publish . t)))
     (egr--check "cap2-setter-allowed" 'ok
                 (cap2--try (lambda ()
-                             (set-buffer-published-snapshot buf snap))))
+                             (set-buffer-published-snapshot
+                              buf snap (buffer-published-snapshot buf)))))
     (egr--check "cap2-replace-allowed" 'ok
                 (cap2--try (lambda ()
                              (buffer-snapshot-replace branch 0 0 "z\n"))))

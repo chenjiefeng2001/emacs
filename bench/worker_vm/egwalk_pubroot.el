@@ -71,9 +71,46 @@
       (egr--check "pubroot-indirect-fallback" live-text
                   (buffer-snapshot-text (buffer-snapshot ind)))
       (kill-buffer ind))
-    ;; Clear the root: live behavior restored.
-    (set-buffer-published-snapshot buf nil)
+    ;; Clear the root: live behavior restored.  Section 128:
+    ;; clearing a recorded root requires naming it.
+    (set-buffer-published-snapshot buf nil (buffer-published-snapshot buf))
     (egr--check "pubroot-cleared-live" live-text
                 (buffer-snapshot-text (buffer-snapshot buf)))
+    ;; Section 128: CAS discipline on the raw setter.
+    (set-buffer-published-snapshot buf branch)
+    (egr--check "pubcas-omitted" 'error
+                (condition-case nil
+                    (progn (set-buffer-published-snapshot buf base-snap)
+                           'no-error)
+                  (error 'error)))
+    (egr--check "pubcas-omitted-intact" t
+                (eq branch (buffer-published-snapshot buf)))
+    (egr--check "pubcas-stale" 'error
+                (condition-case nil
+                    (progn (set-buffer-published-snapshot
+                            buf base-snap base-snap)
+                           'no-error)
+                  (error 'error)))
+    (egr--check "pubcas-stale-intact" t
+                (eq branch (buffer-published-snapshot buf)))
+    (egr--check "pubcas-ok" t
+                (eq base-snap
+                    (set-buffer-published-snapshot
+                     buf base-snap (buffer-published-snapshot buf))))
+    (egr--check "pubcas-clear-omitted" 'error
+                (condition-case nil
+                    (progn (set-buffer-published-snapshot buf nil)
+                           'no-error)
+                  (error 'error)))
+    (egr--check "pubcas-clear" nil
+                (set-buffer-published-snapshot
+                 buf nil (buffer-published-snapshot buf)))
+    (egr--check "pubcas-cleared" nil (buffer-published-snapshot buf))
+    (egr--check "pubcas-expected-on-nil" 'error
+                (condition-case nil
+                    (progn (set-buffer-published-snapshot
+                            buf branch branch)
+                           'no-error)
+                  (error 'error)))
     (princ (format "CRDT|pubroot|lines=%d|bad=%d\n" egr--lines egr--bad)))
   (princ (format "CRDT|done|bad=%d\n" egr--bad)))

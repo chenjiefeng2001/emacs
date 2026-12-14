@@ -9209,3 +9209,45 @@ fragmentation drop, and the defensive mismatch drops.
 Files: `src/xdisp.c` (manual rope hooks in
 `message_dolog`), `bench/worker_vm/egwalk_ropebare.el`
 (messages expectation 1 -> 0).
+
+### 128. CAS discipline on the raw root setter (2026-12-14)
+
+Section 97 made `buffer-publish-edits` reject publishes
+that omit the expected root once one is recorded, but
+the raw setter `set-buffer-published-snapshot` (section
+89) still replaced the recorded root unconditionally --
+a publish-capable caller could clobber the CAS chain
+without naming the current root.  It now takes an
+optional EXPECTED argument with the same discipline:
+non-nil EXPECTED must be eq to the recorded root (else
+"stale published root", nothing changes); once a root
+is recorded, omitting EXPECTED is rejected ("expected
+root required"), including for clearing (nil snapshot).
+First-ever set on a rootless buffer still works with
+two arguments.  Arity 2..3 keeps existing two-argument
+callers source-compatible where no root is recorded;
+the capability gate still fires first.
+
+Bench updates for the three callers that replace a
+recorded root: egwalk_cap2's publish-phase set and
+egwalk_owner's reclaim now pass
+`(buffer-published-snapshot buf)` as EXPECTED;
+egwalk_pubroot's clear does the same, and gains a
+pubcas section asserting: omitted-expected set rejected
+with root intact; stale expected rejected with root
+intact; correct expected swaps; omitted-expected clear
+rejected; correct clear empties; non-nil EXPECTED
+against a nil root rejected as stale.
+
+Results: pubroot / cap2 / owner / pubedit / pubopt /
+vmflow all bad=0; buffer suite 444/0/1 skipped.  With
+this, both write paths to the published root (validated
+publish and raw setter) enforce the same compare-and-
+swap discipline; the only remaining discipline-free
+writer is C itself inside `buffer-publish-edits`.
+
+Files: `src/buffer.c` (EXPECTED argument + checks in
+`Fset_buffer_published_snapshot`),
+`bench/worker_vm/egwalk_pubroot.el` (pubcas section,
+clear passes EXPECTED), `bench/worker_vm/egwalk_cap2.el`,
+`bench/worker_vm/egwalk_owner.el` (pass EXPECTED).
