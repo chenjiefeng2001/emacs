@@ -10350,3 +10350,40 @@ New since section 165 and green: egwalk_fiberempty
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 168. Registry scaling: ~1 us per registered symbol (2026-12-14)
+
+Section 160 traded the obarray walk for a registry of
+loaded BLV symbols.  Measure spawn cost vs registry
+size: force loads of 500 then 2000 distinct
+buffer-local variables (make-variable-buffer-local +
+setq-local each), spawn loop (200 isolated) at each
+stage, two runs:
+
+  fresh (registry ~startup set): p50 133-171 us
+  +500 loaded symbols:           p50 419-465 us
+  +2000 more (2500 total):       p50 2173-2672 us
+
+Per-registered-symbol cost is ~1 us (delta between
+stages is consistent): inherit_one does a peek, an
+xrealloc of that symbol's vmcaches array, and a struct
+copy per symbol, and the array grows by one entry per
+VM ever created.  At 2500 registered symbols spawn
+(~2.4 ms) is WORSE than the pre-registry obarray walk
+(section 159: ~0.9 ms).  Realistic sessions load a few
+hundred distinct buffer-locals, so typical spawn stays
+in the 76-500 us band measured in sections 150/160,
+but the registry fix has a scaling ceiling the
+obarray walk did not (obarray size is session-fixed;
+registry grows with every distinct local ever loaded).
+
+Follow-up candidate (next slice): lazy cloning --
+record creator serial in the new VM ctx; clone the
+creator entry on first blv_vm_cache_for access in the
+new VM instead of at creation.  All slot reads/writes
+go through blv_vm_cache_for first, so the slot
+invariant (data.c) is preserved at every observation
+point, and creation becomes O(1) in registry size.
+
+Files: `bench/worker_vm/egwalk_spawnscale.el`,
+`bench/worker_vm/egwalk_spawnscale_run.sh` (new).
