@@ -2228,6 +2228,13 @@ DEFUN ("crdt--bfiber-free", Fcrdt__bfiber_free, Scrdt__bfiber_free, 1, 1, 0,
   if (i >= 0 && i < CRDT_BFIBER_MAX && crdt_bfiber_registry[i])
     {
       struct crdt_bfiber *f = crdt_bfiber_registry[i];
+	      /* Section 228: freeing any fiber on the live resume
+		 chain (self, or an outer fiber from an inner body)
+		 would leave resume_one touching freed memory.
+		 Walk res_cur links and refuse.  */
+	      for (struct crdt_bfiber *p = crdt_bfiber_current; p; p = p->res_cur)
+		if (p == f)
+		  error ("cannot free running bfiber");
 #ifdef HAVE_MPS
       igc_destroy_root_with_start (f->bc->stack);
       igc_destroy_root_with_start (f->f_specpdl - 1);

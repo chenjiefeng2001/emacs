@@ -11934,3 +11934,32 @@ creation path with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 228. Refuse freeing running-chain fibers (2026-12-15)
+
+Probe first: a fiber body freeing itself by index
+segfaulted on resume (scratch process died after
+r1=(yield first)): free destroyed the roots and
+struct while resume_one still owned it.  Freeing an
+*outer* fiber from an inner body was equally unsafe
+(res_cur restored to freed memory).
+
+Fix: Fcrdt__bfiber_free walks the live resume chain
+(crdt_bfiber_current through res_cur links) and
+signals "cannot free running bfiber" if the target
+is on it -- self or any outer resumer.  The error
+inside the body takes the section 193 path (fiber
+marked done, segments restored), so main catches it
+and can free the fiber normally afterwards.
+
+Bench (egwalk_bfiberselfree): self-free attempt
+refused with the running message, fiber done,
+second resume signals already-done, main frees it;
+nested case inner tries to free outer -- refused,
+error propagates inner->outer->main, both fibers
+intact and freeable from main, main state healthy.
+Exact twice; suites buffer 444/0/1, thread 58/0.
+
+Files: `src/bytecode.c` (free chain check),
+`bench/worker_vm/egwalk_bfiberselfree.el`,
+`bench/worker_vm/egwalk_bfiberselfree_run.sh` (new).
