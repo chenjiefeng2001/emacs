@@ -10,7 +10,7 @@
 ;; for comparison with section 147's CPS numbers.
 ;; Limitations (by design, section 179): MPS only;
 ;; no handler/specpdl segment swap yet -- do not yield
-;; inside condition-case/unwind-protect bodies.
+;; inside condition-case/catch bodies (section 182).
 
 (require 'cl-lib)
 
@@ -55,6 +55,32 @@
       (crdt--bfiber-free f1)
       (crdt--bfiber-free f2)))
 
+;; Segment swap (section 182): yield inside
+;; unwind-protect (specpdl only) across suspend;
+;; condition-case entered after resume catches in-fiber.
+(define-error 'bfiber-err "bfiber test error")
+(let* ((f3 (crdt--bfiber-new
+            (byte-compile
+             (lambda ()
+               (let ((cleaned nil)
+                     (caught nil))
+                 (unwind-protect
+                     (progn
+                       (crdt--bfiber-yield 'first)
+                       (condition-case nil
+                           (signal 'bfiber-err nil)
+                         (bfiber-err (setq caught 'caught-in-fiber))))
+                   (setq cleaned t))
+                 (crdt--bfiber-yield (list 'mid cleaned caught))
+                 cleaned)))))
+       (r1 (crdt--bfiber-resume f3)))
+  (egr--check "bfiber-seg-yield1" '(yield first) r1)
+  (let ((r2 (crdt--bfiber-resume f3)))
+    (egr--check "bfiber-seg-cleanup-ran" '(yield (mid t caught-in-fiber)) r2))
+  (let ((r3 (crdt--bfiber-resume f3)))
+    (egr--check "bfiber-seg-done" '(done t) r3))
+  (garbage-collect)
+  (crdt--bfiber-free f3))
 ;; Step cost: empty-ish yields through a byte-compiled body.
 (let* ((f (crdt--bfiber-new
            (byte-compile

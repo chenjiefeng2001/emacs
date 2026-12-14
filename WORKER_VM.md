@@ -10774,3 +10774,44 @@ condition-case/unwind-protect bodies.
 
 Files: none (reverted experiment; `WORKER_VM.md`
 records the result).
+
+### 182. Segment swap done right: yield guards + specpdl swap (2026-12-14)
+
+Section 181's crash root-caused (gdb + tracing): a
+condition-case handler's jmp_buf belongs to the
+exec_byte_code frame that pushed it.  Suspending by
+RETURNING from exec_byte_code kills that frame, so a
+later signal longjmps into a dead frame (stack
+smashing on the second fiber generation in bench
+context; lucky survival in the single-fiber scratch
+probe).  Unwind-protect has no jmp_buf (specpdl entry
+only), so it can cross suspends if specpdl is swapped.
+
+Implemented: per-fiber specpdl array (51 entries,
+igc-rooted) + own handler sentinel; suspend saves
+specpdl/handlerlist fields, resume swaps fiber
+segments in and resumer segments back out around exec
+(saved/restored per resume).  Yield guard: the entry
+handlerlist depth is recorded at resume (`segentry');
+`crdt--bfiber-yield' errors if handlerlist has moved
+since (i.e. inside condition-case/catch) -- those
+yields remain unsupported by design until handlers can
+be re-pushed on resume.  Fiber struct registered as
+an igc root so handler-chain heads stay reachable
+while suspended; destroyed at free along with arena
+and specpdl roots.
+
+Bench segment scenario now: yield inside
+unwind-protect across suspend, condition-case+signal
+entirely in resume 2 -- cleanup observed, caught
+in-fiber, done value correct, GC survives, bad=0.
+Suites: buffer 444/0/1, thread 58/0; fiber benches
+green.  §180's no-yield-inside-condition-case
+limitation narrows to: no yield while a
+condition-case/catch handler pushed during the
+segment is active; uncaught fiber errors still
+propagate without restoring resumer segments.
+
+Files: `src/bytecode.c` (segment fields + swap in
+resume, yield guard, rooting),
+`bench/worker_vm/egwalk_bfiber.el` (segment scenario).

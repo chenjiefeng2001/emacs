@@ -500,9 +500,13 @@ valid_sp (struct bc_thread_state *bc, Lisp_Object *sp)
    and jumps straight back into the loop.  MPS only: fiber
    arenas are registered as GC roots like VM contexts
    (section 132 pattern), and fun/yield values are kept in a
-   staticpro'd roots vector.  Handler/specpdl segments are
-   NOT yet swapped (section 179 step 2): fibers must not be
-   suspended inside condition-case/unwind-protect bodies.  */
+   staticpro'd roots vector.  Section 182 swaps
+   handler/specpdl segments with the fiber, so yields
+   inside unwind-protect bodies work; yielding inside a
+   condition-case/catch body is still refused (its
+   setjmp buffer belongs to the suspending exec frame,
+   section 182), and uncaught fiber errors propagate
+   without restoring resumer segments.  */
 struct crdt_bfiber
 {
   struct bc_thread_state *bc;
@@ -514,6 +518,18 @@ struct crdt_bfiber
   bool suspended;
   bool started;
   bool done;
+  /* Section 182 scratch: swapped per-fiber segments.  */
+  union specbinding *f_specpdl;
+  union specbinding *f_specpdl_end;
+  union specbinding *f_specpdl_ptr;
+  struct handler *f_handlerlist;
+  struct handler *f_handlerlist_sentinel;
+  union specbinding *res_specpdl;
+  union specbinding *res_specpdl_end;
+  union specbinding *res_specpdl_ptr;
+  struct handler *res_handlerlist;
+  struct handler *res_handlerlist_sentinel;
+  struct handler *segentry_handlerlist;
 };
 static struct crdt_bfiber *crdt_bfiber_registry[64];
 static struct crdt_bfiber *crdt_bfiber_current;
@@ -613,6 +629,11 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 	  crdt_bfiber_current->saved_pc = pc;
 	  crdt_bfiber_current->yield_requested = false;
 	  crdt_bfiber_current->suspended = true;
+	  crdt_bfiber_current->f_specpdl = specpdl;
+	  crdt_bfiber_current->f_specpdl_end = specpdl_end;
+	  crdt_bfiber_current->f_specpdl_ptr = specpdl_ptr;
+	  crdt_bfiber_current->f_handlerlist = handlerlist;
+	  crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel;
 	  return Qnil;
 	}
       ptrdiff_t op;
@@ -648,6 +669,11 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
       crdt_bfiber_current->saved_pc = pc; \
       crdt_bfiber_current->yield_requested = false; \
       crdt_bfiber_current->suspended = true; \
+      crdt_bfiber_current->f_specpdl = specpdl; \
+      crdt_bfiber_current->f_specpdl_end = specpdl_end; \
+      crdt_bfiber_current->f_specpdl_ptr = specpdl_ptr; \
+      crdt_bfiber_current->f_handlerlist = handlerlist; \
+      crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel; \
       return Qnil; } \
     goto *(targets[op = FETCH]); } while (0)
       /* FIRST is like NEXT, but is only used at the start of the
@@ -1906,7 +1932,20 @@ DEFUN ("crdt--bfiber-new", Fcrdt__bfiber_new, Scrdt__bfiber_new, 1, 1, 0,
 	f->bc = xzalloc (sizeof *f->bc);
 	init_bc_thread (f->bc);
 	igc_register_vm_root (f->bc->stack, BC_STACK_SIZE, "bfiber");
+	{
+	  union specbinding *pdlvec = xzalloc (51 * sizeof *pdlvec);
+	  f->f_specpdl = pdlvec + 1;
+	  f->f_specpdl_end = pdlvec + 1 + 50;
+	  f->f_specpdl_ptr = f->f_specpdl;
+	  igc_register_vm_root (pdlvec, 51 * sizeof *pdlvec, "bfiber-specpdl");
+	  f->f_handlerlist_sentinel = igc_alloc_handler ();
+	  f->f_handlerlist = f->f_handlerlist_sentinel->nextfree
+	    = f->f_handlerlist_sentinel;
+	}
 	f->fun = fun;
+	/* Root the fiber struct so its segment pointers stay
+	   reachable while suspended (section 182).  */
+	igc_register_vm_root (f, sizeof *f, "bfiber-struct");
 	ASET (crdt_bfiber_roots, 2 * i, fun);
 	crdt_bfiber_registry[i] = f;
 	return make_fixnum (i);
@@ -1921,6 +1960,8 @@ DEFUN ("crdt--bfiber-yield", Fcrdt__bfiber_yield, Scrdt__bfiber_yield, 1, 1, 0,
 {
   if (!crdt_bfiber_current)
     error ("bfiber yield outside fiber");
+  if (handlerlist != crdt_bfiber_current->segentry_handlerlist)
+    error ("bfiber yield inside condition-case/catch unsupported");
   crdt_bfiber_current->yield_value = value;
   crdt_bfiber_current->yield_requested = true;
   return Qnil;
@@ -1944,12 +1985,28 @@ DEFUN ("crdt--bfiber-resume", Fcrdt__bfiber_resume, Scrdt__bfiber_resume, 1, 1, 
   struct crdt_bfiber *saved_cur = crdt_bfiber_current;
   current_thread->bc = f->bc;
   crdt_bfiber_current = f;
-  f->started = true;
+  f->res_specpdl = specpdl;
+  f->res_specpdl_end = specpdl_end;
+  f->res_specpdl_ptr = specpdl_ptr;
+  f->res_handlerlist = handlerlist;
+  f->res_handlerlist_sentinel = handlerlist_sentinel;
+  specpdl = f->f_specpdl;
+  specpdl_end = f->f_specpdl_end;
+  specpdl_ptr = f->f_specpdl_ptr;
+  handlerlist = f->f_handlerlist;
+  handlerlist_sentinel = f->f_handlerlist_sentinel;
+  f->segentry_handlerlist = handlerlist;
+    f->started = true;
   f->suspended = false;
   Lisp_Object tmpl = AREF (f->fun, CLOSURE_ARGLIST);
   Lisp_Object r = exec_byte_code (f->fun, XFIXNUM (tmpl), 0, NULL);
   crdt_bfiber_current = saved_cur;
   current_thread->bc = saved_bc;
+  specpdl = f->res_specpdl;
+  specpdl_end = f->res_specpdl_end;
+  specpdl_ptr = f->res_specpdl_ptr;
+  handlerlist = f->res_handlerlist;
+  handlerlist_sentinel = f->res_handlerlist_sentinel;
   if (f->suspended)
     {
       ASET (crdt_bfiber_roots, 2 * i + 1, f->yield_value);
@@ -1971,7 +2028,10 @@ DEFUN ("crdt--bfiber-free", Fcrdt__bfiber_free, Scrdt__bfiber_free, 1, 1, 0,
       struct crdt_bfiber *f = crdt_bfiber_registry[i];
 #ifdef HAVE_MPS
       igc_destroy_root_with_start (f->bc->stack);
+      igc_destroy_root_with_start (f->f_specpdl - 1);
+      igc_destroy_root_with_start (f);
 #endif
+      xfree (f->f_specpdl - 1);
       free_bc_thread (f->bc); /* frees bc struct under MPS too */
       xfree (f);
       crdt_bfiber_registry[i] = NULL;
