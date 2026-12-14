@@ -9465,3 +9465,31 @@ benches (gc_cost, leak, parseleak, owner).
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 136. Non-MPS build smoke; isolated-VM tests skip cleanly (2026-12-14)
+
+Portability pass over sections 121-135's changes on a
+scratch tree configured without `--with-mps` (default
+collector; removed after).  Build succeeds
+(`HAVE_MPS` undefined); buffer suite 444/0/1 skipped;
+main-VM benches ropeinc / ropebare / pubroot / owner /
+cap3 all bad=0 under the non-MPS binary; creating an
+isolated thread errors cleanly with "Isolated VMs
+require the MPS garbage collector", as designed.
+
+One real finding: thread-tests had 18 unexpected
+failures, all branch-added tests (isolated-vm-*,
+worker-vm-service-*, snapshot-parse-in-isolated-vm,
+channel-wakes-select, ui-priority-handoff).  They gate
+on `(fboundp 'vm-main-p)` / make-thread, which exist in
+every build -- only isolated-VM creation is MPS-only --
+so on non-MPS they errored instead of skipping.  Fix:
+a `threads-test--mps-p` helper checking for the "MPS"
+token in `system-configuration-features`, and a
+matching `(skip-unless (threads-test--mps-p))` line in
+each of the 18 tests.  Verified both ways: non-MPS
+40 passed + 18 skipped, 0 unexpected; MPS build
+unchanged at 58/58.
+
+Files: `test/src/thread-tests.el` (helper + 18 skip
+lines).  No C changes.

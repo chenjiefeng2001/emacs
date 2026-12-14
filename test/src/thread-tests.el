@@ -59,6 +59,12 @@
 (declare-function channelp "thread.c" (object))
 (defvar main-thread)
 
+(defun threads-test--mps-p ()
+  "Non-nil when this Emacs was built with the MPS collector.
+Isolated-VM threads require MPS (see `make-thread'); the
+worker-VM tests below skip themselves without it."
+  (member "MPS" (split-string system-configuration-features)))
+
 (ert-deftest threads-is-one ()
   "Test for existence of a thread."
   (skip-unless (featurep 'threads))
@@ -511,6 +517,7 @@
 (ert-deftest threads-test-isolated-vm-globals ()
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (threads-test--mps-p))
   ;; NOT let-bound: a let binding on a forwarded variable is re-applied
   ;; by the thread switch on resume and would mask the worker's write.
   (let ((saved print-length)
@@ -565,6 +572,7 @@
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'make-channel))
+  (skip-unless (threads-test--mps-p))
   (let ((inside (make-channel))
         (resume (make-channel))
         (a (get-buffer-create "threads-blv-A"))
@@ -643,6 +651,7 @@
 (ert-deftest threads-test-channel-wakes-select ()
   (skip-unless (fboundp 'make-channel))
   (skip-unless (fboundp 'make-thread))
+  (skip-unless (threads-test--mps-p))
   (let* ((ch (make-channel))
          (timer-fired nil)
          (start (float-time))
@@ -665,6 +674,7 @@
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'buffer-snapshot-text))
+  (skip-unless (threads-test--mps-p))
   (require 'syntax)
   (with-temp-buffer
     (emacs-lisp-mode)
@@ -973,6 +983,7 @@ of the earlier ones."
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'buffer-snapshot))
+  (skip-unless (threads-test--mps-p))
   (require 'syntax)
   (with-temp-buffer
     (emacs-lisp-mode)
@@ -996,6 +1007,7 @@ of the earlier ones."
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'buffer-snapshot))
+  (skip-unless (threads-test--mps-p))
   (require 'syntax)
   (with-temp-buffer
     (emacs-lisp-mode)
@@ -1032,6 +1044,7 @@ of the earlier ones."
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'buffer-snapshot-diff))
+  (skip-unless (threads-test--mps-p))
   (require 'syntax)
   (with-temp-buffer
     (emacs-lisp-mode)
@@ -1062,6 +1075,7 @@ of the earlier ones."
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'buffer-snapshot-diff))
   (skip-unless (fboundp 'buffer-snapshot-diff-hunks))
+  (skip-unless (threads-test--mps-p))
   (require 'syntax)
   (with-temp-buffer
     (emacs-lisp-mode)
@@ -1098,6 +1112,7 @@ of the earlier ones."
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'buffer-snapshot))
+  (skip-unless (threads-test--mps-p))
   (require 'syntax)
   (with-temp-buffer
     (emacs-lisp-mode)
@@ -1116,6 +1131,7 @@ of the earlier ones."
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'buffer-snapshot))
+  (skip-unless (threads-test--mps-p))
   (require 'syntax)
   (with-temp-buffer
     (emacs-lisp-mode)
@@ -1146,6 +1162,7 @@ of the earlier ones."
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'buffer-snapshot))
+  (skip-unless (threads-test--mps-p))
   (require 'syntax)
   (with-temp-buffer
     (emacs-lisp-mode)
@@ -1178,6 +1195,7 @@ of the earlier ones."
 (ert-deftest threads-test-isolated-vm-plain-symbol ()
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (threads-test--mps-p))
   (let ((saved threads-test--plain))
     (unwind-protect
         (progn
@@ -1212,6 +1230,7 @@ of the earlier ones."
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'worker-vm-switch-skips))
+  (skip-unless (threads-test--mps-p))
   (let ((saved threads-test--plain)
         (before (worker-vm-switch-skips))
         ;; Two one-way channels: a single channel would race, because a
@@ -1252,6 +1271,7 @@ of the earlier ones."
 (ert-deftest threads-test-isolated-vm-makunbound ()
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (threads-test--mps-p))
   (let ((saved threads-test--plain))
     (unwind-protect
         (progn
@@ -1277,6 +1297,7 @@ of the earlier ones."
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
   (skip-unless (fboundp 'worker-vm-switch-skips))
+  (skip-unless (threads-test--mps-p))
   (let ((saved print-length)
         (before (worker-vm-switch-skips))
         (ready (make-channel))
@@ -1308,6 +1329,7 @@ of the earlier ones."
 (ert-deftest threads-test-isolated-vm-bytecode ()
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (threads-test--mps-p))
   (require 'bytecomp)
   (let ((saved threads-test--plain)
         (reader (byte-compile '(lambda () threads-test--plain)))
@@ -1336,6 +1358,7 @@ of the earlier ones."
 (ert-deftest threads-test-isolated-vm-nested-inherit ()
   (skip-unless (fboundp 'make-thread))
   (skip-unless (fboundp 'vm-main-p))
+  (skip-unless (threads-test--mps-p))
   (let ((saved threads-test--plain))
     (unwind-protect
         (progn
@@ -1361,6 +1384,7 @@ of the earlier ones."
 ;; yields; at least one yield has to observe the UI waiting.
 (ert-deftest threads-test-ui-priority-handoff ()
   (skip-unless (featurep 'threads))
+  (skip-unless (threads-test--mps-p))
   (let ((before (worker-ui-handoffs))
         (waits-before (worker-ui-lock-waits))
         (wait-us-before (worker-ui-lock-wait-us))
