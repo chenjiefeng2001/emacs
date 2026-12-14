@@ -10573,3 +10573,28 @@ compilation).
 
 Files: none (measurement over a byte-compiled copy in
 /tmp; `WORKER_VM.md` records the result).
+
+### 176. Compiled fiber cancel latency (2026-12-14)
+
+Section 175's caveat quantified: byte-compile
+egwalk_fiberlat.el and re-run the section 122/138
+cancel-latency bench (30 rounds each):
+
+  N=8 compiled:  p50 0.0105 ms, p95 0.0238, max 0.055
+    (interpreted sec 122: p50 0.043, max 0.15)
+  N=64 compiled: p50 0.0632 ms, p95 0.125, max 0.165
+    (interpreted paired same-session: p50 0.238,
+     p95 0.645)
+
+Compiled fibers cancel ~4x faster at both sizes;
+per-position slope drops from ~6-9 us (interpreted)
+to ~1.4-1.9 us.  Production (byte-compiled) cancel
+latency at 64 fibers is thus ~0.06 ms p50 -- still
+two orders below section 137's thread p50 (7.6 ms,
+itself interpreted-mode; compiled threads would also
+speed up, by the section 175 thread factor ~1.5x).
+Semantics unchanged (one extra step to notice, frozen
+branches, bad=0).
+
+Files: none (measurement over a byte-compiled copy in
+/tmp; `WORKER_VM.md` records the result).
