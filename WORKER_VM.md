@@ -11829,3 +11829,20 @@ New since section 220 and green: egwalk_bfiberrss
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 223. Switch-interpreter + BYTE_CODE_SAFE build smoke (2026-12-15)
+
+All bfiber work so far ran the threaded interpreter.
+Independent copy (since deleted) built with
+CFLAGS=-DBYTE_CODE_SAFE=1, which disables
+BYTE_CODE_THREADED (switch dispatch) and enables the
+SAFE checks -- including the landing/resume SAFE
+branches added at sections 201/216 that the threaded
+build never executes.  Full build clean; bfiber,
+bfibernest, bfiberreplay, bfiberreplay2, bfibererr,
+bfiberevaldepth, bfibersched, bfibercancel all green
+against the copy's binary; buffer suite 444/0/1
+skipped.  Main tree untouched; no repo changes.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
