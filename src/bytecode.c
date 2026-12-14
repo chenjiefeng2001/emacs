@@ -2018,6 +2018,12 @@ DEFUN ("crdt--bfiber-new", Fcrdt__bfiber_new, Scrdt__bfiber_new, 1, 1, 0,
 #ifndef HAVE_MPS
   error ("bfibers require the MPS garbage collector");
 #else
+	/* Section 226: exec_byte_code reads closure slots
+	   unchecked; an interpreted lambda (a cons) or other
+	   non-closure used to create a fiber whose resume ran
+	   garbage slots.  Require a byte-code closure here.  */
+	if (!CLOSUREP (fun) || !STRINGP (AREF (fun, CLOSURE_CODE)))
+	  error ("bfiber requires a byte-code function");
   if (!crdt_bfiber_roots_init)
     {
       crdt_bfiber_roots = make_vector (2 * CRDT_BFIBER_MAX, Qnil);

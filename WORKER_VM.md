@@ -11892,3 +11892,28 @@ New since section 222 and green: egwalk_bfiberinterp
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 226. Bfiber-new validates byte-code closures (2026-12-15)
+
+Probe first: `crdt--bfiber-new' accepted an
+interpreted lambda (a cons) without complaint, and
+resume then misread closure slots -- in the probe it
+died with a garbage-dependent "Bytecode stack
+overflow" (other non-closure inputs could do worse).
+exec_byte_code reads CLOSURE_* slots unchecked, so
+validation belongs at creation.
+
+Fix: bfiber-new now requires CLOSUREP(fun) and a
+string code slot (STRINGP(AREF(fun, CLOSURE_CODE))),
+signaling "bfiber requires a byte-code function"
+otherwise; native functions (non-string code) are
+rejected by the same check.  Bench
+(egwalk_bfibernewval): interpreted lambda, subr,
+symbol, string and nil inputs all rejected with the
+byte-code message; a compiled closure still runs end
+to end.  Exact twice; suites buffer 444/0/1, thread
+58/0 green.
+
+Files: `src/bytecode.c` (creation validation),
+`bench/worker_vm/egwalk_bfibernewval.el`,
+`bench/worker_vm/egwalk_bfibernewval_run.sh` (new).
