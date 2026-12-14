@@ -10073,3 +10073,36 @@ and egwalk_vmedit (155).
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 157. CPS atom cost slope: ~1.3 us per atom (2026-12-14)
+
+Section 147 attributed work-bearing fiber overhead to
+CPS state transitions per atom between yields.  Test
+the slope directly: generators with K trivial
+`(setq x (1+ x))' atoms per yield segment
+(K=0/1/2/4/8/16, 20000 steps each, two runs):
+
+  K=0:  9.8-11.2 us/step     K=8:  21.9-27.3 us/step
+  K=1: 11.8-14.7 us/step     K=16: 29.5-32.7 us/step
+  K=2: 10.2-17.4 us/step
+  K=4: 15.4-19.0 us/step
+
+Slope is ~1.2-1.4 us per additional CPS atom,
+consistent across both runs; the intercept varies
+with generator shape (this bench's dotimes-based
+k=0 baseline is ~10 us/step vs section 147's
+while-based empty loop at 2.2 us -- dotimes in CPS
+form carries more per-iteration state).  Final
+counter values exact (K x steps), bad=0.
+
+Back-of-envelope for section 140's body: ~10 atoms
+per hunk step at ~1.3 us = ~13 us of CPS transitions,
+plus heavier atoms (aref, a function call to
+cc--apply-one) -- same order as the measured ~39 us
+overhead.  The per-atom multiplier is real and
+linear; bytecode fibers (one switch cost per yield,
+ordinary bytecode between) remain the fix that
+removes it.
+
+Files: `bench/worker_vm/egwalk_fiberatoms.el`,
+`bench/worker_vm/egwalk_fiberatoms_run.sh` (new).
