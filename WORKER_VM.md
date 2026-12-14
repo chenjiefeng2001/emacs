@@ -11134,3 +11134,25 @@ observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 195. Bfiber scheduler cancel step bound (2026-12-15)
+
+Deterministic companion to section 191's cancel test
+(no timing involved): bodies count their own steps
+into per-fiber state, and fiber 0 sets the cancel cell
+at its 7th step.  Post-cancel counts must match a
+reference schedule-order simulation exactly; any
+segment executed after the cell was set would change
+some count.  Observed, twice, at quanta 1/3/25:
+(7 6 6 6), (7 6 6 6), (7 0 0 0), with every result
+`cancelled'.  So the C scheduler's cancel latency is
+0 segments past the setting segment at every quantum
+(the check runs before every segment, section 145
+pattern); a round-granularity check would instead
+admit the rest of the setting fiber's quantum -- 18
+further segments at quantum 25 in this setup.
+
+Bench-only slice (egwalk_bfibercancel); no C changes.
+
+Files: `bench/worker_vm/egwalk_bfibercancel.el`,
+`bench/worker_vm/egwalk_bfibercancel_run.sh` (new).
