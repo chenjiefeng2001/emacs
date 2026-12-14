@@ -150,6 +150,37 @@ blv_vm_cache_for (struct Lisp_Buffer_Local_Value *blv)
   return cache;
 }
 
+/* Section 160: registry of symbols whose BLV cache has been
+   loaded in some VM (swap_in_symval_forwarding / set_internal
+   load paths register here).  VM creation clones only these
+   instead of walking the whole obarray (section 159 measured
+   the walk at ~0.9 ms of the ~1 ms creation cost).
+   Completeness: a cache entry needs cloning at VM creation
+   only when the creator's entry is loaded (found, or valcell
+   not the defcell, or a where buffer recorded); every load
+   transition passes through one of the two registering call
+   sites, and cloning an unloaded entry is identical to the
+   fresh entry blv_vm_cache_for would create anyway, so
+   symbols never registered need no clone.  */
+static Lisp_Object blv_registry;
+static bool blv_registry_init;
+
+static void
+blv_vm_cache_register (Lisp_Object symbol)
+{
+  struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (XSYMBOL (symbol));
+  if (blv->in_registry)
+    return;
+  if (!blv_registry_init)
+    {
+      blv_registry = Qnil;
+      staticpro (&blv_registry);
+      blv_registry_init = true;
+    }
+  blv_registry = Fcons (symbol, blv_registry);
+  blv->in_registry = true;
+}
+
 /* At VM creation the new VM's globals (hence its forwarding slots)
    are copied from the creator, so a forwarding slot holds the
    creator's currently loaded binding value.  Clone the creator's
@@ -178,7 +209,11 @@ blv_cache_inherit_one (Lisp_Object symbol, Lisp_Object arg)
 void
 blv_vm_cache_inherit (unsigned int new_serial)
 {
-  map_obarray (Vobarray, blv_cache_inherit_one, make_fixnum (new_serial));
+  /* Section 160: iterate the loaded-cache registry instead of
+     the whole obarray (see blv_vm_cache_register above).  */
+  for (Lisp_Object tail = blv_registry;
+       CONSP (tail); tail = XCDR (tail))
+    blv_cache_inherit_one (XCAR (tail), make_fixnum (new_serial));
 }
 
 static void
@@ -1749,6 +1784,7 @@ swap_in_symval_forwarding (struct Lisp_Symbol *symbol, struct Lisp_Buffer_Local_
       set_blv_valcell (blv, tem1);
       if (blv->fwd)
 	store_symval_forwarding (blv->fwd, blv_value (blv), NULL);
+      blv_vm_cache_register (make_lisp_symbol (symbol));
     }
 }
 
@@ -1970,6 +2006,7 @@ set_internal (Lisp_Object symbol, Lisp_Object newval, Lisp_Object where,
 	  store_symval_forwarding (blv->fwd, newval, (BUFFERP (where)
 						      ? XBUFFER (where)
 						      : current_buffer));
+	blv_vm_cache_register (symbol);
 	break;
       }
     case SYMBOL_FORWARDED:

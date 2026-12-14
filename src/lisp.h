@@ -3582,6 +3582,11 @@ struct Lisp_Buffer_Local_Value
     /* True means that merely setting the variable creates a local
        binding for the current buffer.  */
     bool_bf local_if_set : 1;
+    /* Section 160: true once this symbol is on the loaded-cache
+       registry in data.c, so VM creation clones only registered
+       symbols instead of walking the whole obarray.  Runtime-only:
+       dumped BLVs come back with it clear (pdumper.c).  */
+    bool_bf in_registry : 1;
     /* If non-NULL, a forwarding to the C var where it should also be set.  */
     lispfwd fwd;	/* Should never be (Buffer|Kboard)_Objfwd.  */
     /* A cons cell that holds the default value.  It has the form

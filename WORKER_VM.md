@@ -10160,3 +10160,33 @@ drops from ~0.9 ms to ~10-20 us, making isolated spawn
 
 Files: none (scratch instrumentation on a WSL copy,
 removed; `WORKER_VM.md` records the result).
+
+### 160. BLV inherit registry: isolated spawn 471 -> 76-122 us (2026-12-14)
+
+Section 159: blv_vm_cache_inherit's obarray walk was
+98% of vm_create_isolated (~0.9 ms).  Fix with a
+registry: Lisp_Buffer_Local_Value gains an
+`in_registry' bitfield; data.c keeps a staticpro-rooted
+list of symbols whose cache has been loaded (registered
+in swap_in_symval_forwarding and set_internal load
+paths, the only two load transitions).  VM creation
+iterates the registry instead of map_obarray.
+Completeness: an entry needs cloning only when the
+creator's is loaded; every load passes a registering
+call site, and cloning an unloaded entry is identical
+to the fresh entry blv_vm_cache_for creates anyway.
+dump_blv clears in_registry (registry rebuilds on
+post-load access); BLV struct hash regenerated
+(CHECK_STRUCTS objects re-verified in a scratch tree).
+
+Results: isolated spawn p50 471 -> 76-122 us across
+runs (min 49-67 us), pool-of-8 creation 5.3 ms ->
+1.4 ms; plain threads unchanged (~60-90 us p50 in the
+same runs).  thread-tests 58/58 (the BLV-cache isolated
+tests exercise exactly this path), buffer suite
+444/0/1 skipped.
+
+Files: `src/lisp.h` (in_registry field), `src/data.c`
+(registry + inherit loop), `src/pdumper.c`
+(in_registry cleared on dump; BLV hash),
+`src/igc.c` (BLV hash).
