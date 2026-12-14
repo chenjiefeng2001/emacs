@@ -2180,7 +2180,16 @@ prepare_to_modify_buffer_1 (ptrdiff_t start, ptrdiff_t end,
     base_buffer = current_buffer;
 
   if (inhibit_modification_hooks)
-    return;
+    {
+      /* The rope is maintained even for inhibited edits (see
+	 signal_after_change): record the pre-change state here,
+	 since the inhibit return skips signal_before_change, whose
+	 tail would otherwise record it.  Without this, the first
+	 inhibited edit drops the rope and the next snapshot
+	 rebuilds it (WORKER_VM.md section 124).  */
+      buffer_rope_before_change (current_buffer);
+      return;
+    }
 
   if (!NILP (BVAR (base_buffer, file_truename))
       /* Make binding buffer-file-name to nil effective.  */

@@ -9038,3 +9038,59 @@ redisplay risks (section 81).
 Files: `bench/worker_vm/egwalk_ropeinc.el`,
 `bench/worker_vm/egwalk_ropeinc_run.sh` (new).  No C
 changes.
+
+### 124. Hook-bypass audit: inhibited edits dropped the rope (2026-12-14)
+
+Section 123 ended by recommending an audit of the paths
+that still force rope rebuilds.  Code inspection first:
+`buffer_rope_drop` has exactly five call sites, all in
+`buffer_rope_after_change` -- missing before-record,
+leaf-limit exceeded, and three defensive bounds/size
+mismatches -- and the rope hooks are called from
+`signal_before_change`'s tail and `signal_after_change`
+(insdel.c).  The bench then probes each candidate bypass
+empirically (establish rope, apply path, snapshot,
+record rebuild-counter delta):
+
+  inhibited hooks (100 inserts): rebuilds = 1  <-- bypass
+  text-property-only change:     rebuilds = 0
+  erase + refill:                rebuilds = 0
+  undo of an insert:             rebuilds = 0
+  combine-after-change-calls:    rebuilds = 0
+  multibyte flip (insert into unibyte buffer): 0
+  forced leaf-limit drop:        rebuilds = 1 (expected)
+
+Root cause of the one real bypass: `insert` under
+`inhibit-modification-hooks` returns early from
+`prepare_to_modify_buffer_1` (insdel.c:2182), before
+`signal_before_change` runs -- and the rope's
+before-record (`buffer_rope_before_change`) sits at
+that function's tail, so it never ran.  The next hooked
+`signal_after_change` then found no before-record and
+dropped the rope.  The after side was already symmetric
+-- `signal_after_change` updates the rope "before any
+early return" -- but the before side missed the inhibit
+return.  Fix: record `buffer_rope_before_change` in the
+inhibit branch before returning.  The late recording in
+`signal_before_change` stays (it refreshes pre_modiff
+after user before-change hooks that themselves modify
+the buffer; recording twice is harmless).
+
+After the fix: inhibited insert delta 1 -> 0, all other
+paths unchanged at 0, forced drop still exactly 1
+(limit forced to 4 via `buffer-snapshot-rope--leaf-limit`,
+1100 inserts crossing the 1024-edit periodic check).
+Buffer suite 444/0/1 skipped; section 123's bench
+unchanged (incremental costs in the same band).
+
+Remaining rebuild triggers after this fix: first
+snapshot on a buffer, the leaf-limit fragmentation
+drop, the defensive mismatch drops, and bare C entry
+points that signal after-change without prepare
+(internal `insert()` callers) -- the last still drop by
+design, as a safe fallback (code inspection; not
+measured here).
+
+Files: `src/insdel.c` (record before-change state in
+the inhibit branch), `bench/worker_vm/egwalk_ropebypass.el`,
+`bench/worker_vm/egwalk_ropebypass_run.sh` (new).
