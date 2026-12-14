@@ -10435,3 +10435,36 @@ New since section 167 and green: egwalk_spawnscale
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 171. CPS state counts in fiber bodies (2026-12-14)
+
+Static count of CPS state symbols in the macroexpanded
+iter-lambda bodies (atoms = cps-state-atom-* bindings,
+others = other cps-state-* bindings; totals include
+one-time setup/teardown states):
+
+  conccompare body (sec 140): atoms 37, others 26
+  fiberstep body (sec 147):   atoms 40, others 32
+  atoms16 body (sec 157):     atoms 76, others 26
+
+Every subexpression between yields becomes its own
+state lambda (bindings, arefs, arithmetic, calls), so
+a work-bearing hunk step executes on the order of
+20 CPS transitions (the conccompare dolist body subset
+of its 63 states).  At section 157's measured
+~1.3 us per atom that is ~26 us, plus heavier atoms
+(function calls) -- the same order as the measured
+~39 us overhead in section 142.  The dotimes-based
+fiberstep body generates MORE states (72) than the
+dolist-based conccompare body (63) despite simpler
+source, consistent with section 157's higher
+dotimes baseline.  Counts verified positive; bench
+bad=0.
+
+For the bytecode-fiber design this sizes the win: a
+bytecode fiber executes the same segment as ordinary
+bytecode (tens of bytecodes, one switch per yield)
+instead of ~20 closure calls + catch/throw per step.
+
+Files: `bench/worker_vm/egwalk_cpscount.el`,
+`bench/worker_vm/egwalk_cpscount_run.sh` (new).
