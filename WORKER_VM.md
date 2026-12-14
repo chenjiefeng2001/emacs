@@ -10004,3 +10004,31 @@ New since section 149 and green: egwalk_spawncost
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 154. Cross-VM snapshot sync via the shared rope (2026-12-14)
+
+The incremental rope lives in the shared buffer_text,
+maintained by whichever VM edits through the
+modification hooks (sections 123-125).  Does an
+isolated worker snapshot the main buffer through the
+fast path, and at what cost?  Bench on a ~2000-line
+buffer:
+
+  main-VM snapshot loop (1000x):    0.40-0.59 us each
+  isolated worker snapshot loop:    0.50-0.53 us each
+  interleave (main edits 1 char ->
+  worker snapshots, x50):           4 ms total,
+                                    rebuilds = 0
+
+Worker and main snapshot costs are at parity (both
+are O(1) forks of the maintained rope; the worker's
+loop also checks snapshot-chars against buffer-size
+every iteration).  Across 50 interleaved main-VM
+hooked edits, every worker snapshot text equals the
+then-current buffer string and the global rebuild
+counter does not move: the cross-VM path is the same
+incremental path, no special-casing needed.  All
+checks pass both runs.
+
+Files: `bench/worker_vm/egwalk_vmsnap.el`,
+`bench/worker_vm/egwalk_vmsnap_run.sh` (new).
