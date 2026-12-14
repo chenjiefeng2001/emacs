@@ -9805,3 +9805,43 @@ argument absent) unchanged.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 147. Fiber step-cost decomposition (2026-12-14)
+
+Section 142 left ~39 us/step of fiber overhead over
+sequential unexplained (section 112's bare yield was
+2-6 us).  Decompose with four generators stepped
+identically through an Elisp loop (10000 steps each,
+two runs):
+
+  empty yield loop:        2.14-2.24 us/step
+  yield + counter update:  2.43-2.49 us/step
+  yield + snapshot-replace: 6.87-7.10 us/step
+  sequential same replaces: 2.71-2.88 us/step
+  full bench step (+asets): 6.60-7.12 us/step
+
+Reading: the replace work itself is ~2.8 us here
+(end-append); adding a yield costs ~4.2 us over
+sequential, of which the bare yield machinery is
+~2.2 us (empty loop) and the rest is CPS state
+transitions around the work (each CPS atom between
+yields is a separate closure call: binding, aref,
+arithmetic, aset...).  The section 140/142 bench body
+has roughly ten such atoms per hunk step (dolist
+binding, three arefs, delta arithmetic, two asets),
+which at ~2-4 us per transition accounts for its
+~39 us overhead.  Branch/progress asets themselves are
+~free (full ~= work).  Sequential-equivalent text
+assertion passes; counts exact.
+
+Roadmap consequence, sharpened again: CPS overhead
+scales with atoms-per-yield-segment, so minimizing
+expressions between yields helps linearly, but only
+bytecode fibers (ordinary bytecode between switches,
+one switch cost per yield) remove the per-atom
+closure-call multiplier.  Quantified target: a
+bytecode-fiber step should cost ~work + ~2 us switch,
+vs today's ~work + ~4 us per atom.
+
+Files: `bench/worker_vm/egwalk_fiberstep.el`,
+`bench/worker_vm/egwalk_fiberstep_run.sh` (new).
