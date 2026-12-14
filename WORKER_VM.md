@@ -10190,3 +10190,20 @@ Files: `src/lisp.h` (in_registry field), `src/data.c`
 (registry + inherit loop), `src/pdumper.c`
 (in_registry cleared on dump; BLV hash),
 `src/igc.c` (BLV hash).
+
+### 161. Full sweep after the BLV registry (2026-12-14)
+
+Capstone pass on current HEAD (after section 160): all
+60 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 59 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+The registry change (data.c/lisp.h/pdumper.c/igc.c)
+composes cleanly: thread suite's isolated-VM BLV tests
+pass, as do the spawn/pool benches at their new costs.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
