@@ -9845,3 +9845,43 @@ vs today's ~work + ~4 us per atom.
 
 Files: `bench/worker_vm/egwalk_fiberstep.el`,
 `bench/worker_vm/egwalk_fiberstep_run.sh` (new).
+
+### 148. Poll-interval sweep: sleep-for granularity floor (2026-12-14)
+
+Section 143 attributed the sequential phase's
+~11 ms/patch to the parent's 10 ms await poll.  Test:
+parameterize the await poll (CRDT_POLL_MS, default 10;
+bench also counts await iterations) and sweep 10/2/1 ms
+at 100 patches; also sweep the worker's own tick
+(10 ms -> 1 ms in a scratch copy) and core affinity
+(taskset 1 core / 2 cores / unpinned):
+
+  parent poll 10/2/1 ms:  batch 1.110/1.109/1.099 s,
+                          polls 337/348/345, pipe ~0.046 s
+  worker tick 1 ms:       batch 1.141 s (poll 10),
+                          1.905 s (poll 1: spinning parent
+                          starves the worker)
+  cores 1 / 2 / unpinned: batch 1.11 / 1.24 / 1.14 s
+
+Nothing moves.  Direct probe explains why: `sleep-for`
+in this environment has a ~10 ms granularity floor --
+100 sleeps of 0.01/0.002/0.001/0.0005 s all take
+1.00-1.05 s.  Both parent poll and worker tick
+quantize to ~10 ms regardless of requested duration,
+so the sequential round trip is one worker tick
+(~11 ms) whatever the knobs say; the identical poll
+counts (~340) at 1 ms vs 10 ms confirm the parent
+usually finds the verdict on its first post-sleep
+check.  Section 143's poll-granularity attribution is
+therefore corrected: the floor is sleep-for's, on
+both sides of the protocol, and below 10 ms neither
+knob does anything on this host.
+
+Implication stands from section 143, stronger: the
+file-protocol round trip has a ~10 ms floor here;
+pipelining (one tick per batch) is the only lever,
+short of replacing file polling with pipes/sockets
+and their own wakeup semantics.
+
+Files: `bench/worker_vm/egwalk_isosvc.el` (CRDT_POLL_MS
++ poll counter).

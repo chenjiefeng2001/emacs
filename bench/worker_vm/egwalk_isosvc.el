@@ -14,6 +14,8 @@
 
 (defvar egr--bad 0)
 (defvar egr--patches (string-to-number (or (getenv "CRDT_PATCHES") "20")))
+(defvar egr--poll-sec (/ (float (string-to-number (or (getenv "CRDT_POLL_MS") "10"))) 1000.0))
+(defvar egr--polls 0)
 
 (defun egr--check (name expected actual)
   (unless (equal expected actual)
@@ -110,11 +112,12 @@
   "Next verdict line after SEEN, or 'died/'timeout."
   (let ((t0 (float-time)) (result nil))
     (while (and (null result) (< (- (float-time) t0) deadline))
+      (setq egr--polls (1+ egr--polls))
       (let ((lines (isosvc--out-lines out-file)))
         (if (> (length lines) seen)
             (setq result (cons (nth seen lines) (1+ seen)))
           (if (process-live-p proc)
-              (sleep-for 0.01)
+              (sleep-for egr--poll-sec)
             ;; Dead: settle briefly and re-read once -- the
             ;; child's final flush may land after a truncated
             ;; sighting of the verdict file.
@@ -286,4 +289,6 @@
         (send-line "CRASH")
         (sleep-for 0.3)))))
     (delete-directory dir t)
-    (princ (format "CRDT|done|bad=%d\n" egr--bad))))
+    (princ (format "CRDT|isosvc-polls|poll-ms=%.1f|total=%d|bad=%d\n"
+                 (* egr--poll-sec 1000.0) egr--polls egr--bad))
+  (princ (format "CRDT|done|bad=%d\n" egr--bad))))
