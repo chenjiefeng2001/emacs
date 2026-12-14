@@ -9700,3 +9700,35 @@ and quantum tuning are irrelevant at this granularity.
 
 Files: `bench/worker_vm/egwalk_conccompare.el`
 (CRDT_QUANTUM env for both schedulers).
+
+### 143. Subprocess validation service: batch-size sweep (2026-12-14)
+
+Sections 116/117 left the file-protocol validation
+service at 20 patches.  Sweep the batch/pipeline phases
+over CRDT_PATCHES=20/100/200 (bench parameterized; the
+crash/recovery phases stay at 20):
+
+  patches  sequential (req-resp)   pipelined (submit-all)
+  20       0.235 s  (11.8 ms/p)    0.032 s  (1.6 ms/p)
+  100      1.117 s  (11.2 ms/p)    0.046 s  (0.46 ms/p)
+  200      2.206 s  (11.0 ms/p)    0.071 s  (0.36 ms/p)
+
+Sequential cost is linear at ~11 ms/patch: each round
+trip rewrites the whole request file (atomic rename,
+section 119) and the parent's await polls verdicts at
+10 ms sleep granularity, so verdict latency quantizes
+to poll ticks.  Pipelined cost is sublinear per patch
+-- one request write for the batch, worker drains
+accumulated lines per 10 ms tick -- reaching ~0.36 ms
+per patch at 200 (~30x the sequential rate).  All
+verdicts exact at every size (bad=0).
+
+For the roadmap's isolation service this says: batch
+submission matters far more than per-patch validation
+cost (worker-side sha256+apply is microseconds at this
+patch size); a production version should pipeline by
+default and shrink the poll interval or push verdicts
+through a pipe/socket instead of file polling.
+
+Files: `bench/worker_vm/egwalk_isosvc.el` (CRDT_PATCHES
+parameterizes batch + pipeline phases).

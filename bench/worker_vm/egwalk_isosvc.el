@@ -13,6 +13,7 @@
 (require 'cl-lib)
 
 (defvar egr--bad 0)
+(defvar egr--patches (string-to-number (or (getenv "CRDT_PATCHES") "20")))
 
 (defun egr--check (name expected actual)
   (unless (equal expected actual)
@@ -149,7 +150,7 @@
                         (progn (setq seen (cdr v)) (car v))
                       v))))
       ;; 20 patches over one spawn.
-      (dotimes (k 20)
+      (dotimes (k egr--patches)
         (with-temp-file patch-file
           (insert (format "%S" (list text good))))
         (send-line (concat "PATCH " patch-file))
@@ -159,8 +160,8 @@
             (princ (format "CRDT|FAIL|isosvc-batch-%d|got=%S\n" k v)))))
       (egr--check "isosvc-batch-all-ok" t all-ok)
       (egr--check "isosvc-one-spawn" 1 isosvc--spawns)
-      (princ (format "CRDT|isosvc-batch|patches=20|sec=%.3f\n"
-                     (- (float-time) t-batch)))
+      (princ (format "CRDT|isosvc-batch|patches=%d|sec=%.3f\n"
+                     egr--patches (- (float-time) t-batch)))
       ;; Malformed patch on the same child.
       (with-temp-file patch-file
         (insert (format "%S" (list text '([0 9999 "x"])))))
@@ -193,7 +194,7 @@
             req-lines nil)
       (isosvc--write-lines req-file nil)
       (isosvc--write-lines out-file nil)
-      (dotimes (k 20)
+      (dotimes (k egr--patches)
         (with-temp-file (expand-file-name (format "patch%d.el" k) dir)
           (insert (format "%S"
                           (list text
@@ -201,14 +202,14 @@
                                       (vector 26 39
                                               (format "new%d_func_name" k))))))))
       (let ((t0 (float-time)) (ok t))
-        (dotimes (k 20)
+        (dotimes (k egr--patches)
           (setq req-lines
                 (append req-lines
                         (list (format "PATCH %s"
                                       (expand-file-name
                                        (format "patch%d.el" k) dir))))))
         (isosvc--write-lines req-file req-lines)
-        (dotimes (k 20)
+        (dotimes (k egr--patches)
           (let* ((exp-text (replace-regexp-in-string
                             "old_func_name"
                             (format "new%d_func_name" k) text))
@@ -218,8 +219,8 @@
               (setq ok nil)
               (princ (format "CRDT|FAIL|isosvc-pipe-%d|got=%S\n" k v)))))
         (egr--check "isosvc-pipe-ok" t ok)
-        (princ (format "CRDT|isosvc-pipe|patches=20|sec=%.3f\n"
-                       (- (float-time) t0))))
+        (princ (format "CRDT|isosvc-pipe|patches=%d|sec=%.3f\n"
+                       egr--patches (- (float-time) t0))))
       (send-line "CRASH")
       (sleep-for 0.3)
       (egr--check "isosvc-pipe-child-died" nil (process-live-p proc3)))
