@@ -11457,3 +11457,32 @@ repo changes.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 208. Debugger interaction with bfiber handlers (2026-12-15)
+
+Closes section 203's stated boundary (batch-feasible
+part): with a let-bound `debugger' hook that records
+and returns normally, both flags are required for the
+hook to fire when a handler exists -- Vdebug_on_signal
+non-nil to pass signal_or_quit's clause gate, and
+wants_debugger(debug-on-error) inside
+maybe_call_debugger.  debug-on-error alone never
+fires (a handler clause exists in both scenarios);
+debug-on-signal alone never fires (wants_debugger
+fails).  With both, the hook fires exactly once per
+process (when_entered_debugger gate in batch; hence
+one process per scenario in the runner):
+
+  * A (replayed condition-case catches): hook fires,
+    backtrace-frames over the fiber segment is sane
+    (19 frames), signal then caught in-fiber as usual.
+  * B (uncaught in fiber): hook fires, section 193
+    recovery propagates to main's handler; main state
+    healthy afterwards.
+
+Bench (egwalk_bfiberdebug, SCEN=A/B processes) exact
+twice.  Interactive debugger use (stepping, frame
+locals) remains untestable in this batch environment.
+
+Files: `bench/worker_vm/egwalk_bfiberdebug.el`,
+`bench/worker_vm/egwalk_bfiberdebug_run.sh` (new).
