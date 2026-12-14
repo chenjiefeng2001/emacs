@@ -9150,3 +9150,25 @@ Files: `src/buffer.c` (refresh + dedupe in
 `buffer_rope_after_change`),
 `bench/worker_vm/egwalk_ropebare.el`,
 `bench/worker_vm/egwalk_ropebare_run.sh` (new).
+
+### 126. Full sweep after the rope-maintenance fixes (2026-12-14)
+
+Capstone pass on current HEAD (after sections 121-125):
+all 51 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result: 50 runners bad=0,
+gc_cost GCC|done, buffer 444/0/1 skipped, thread 58/0.
+
+The one non-zero bench is again egwalk_hybrid at bad=3
+by design (section 65 negative probe; identical
+failures to section 120).  New since section 120 and
+green in the sweep: egwalk_fiberlat (122),
+egwalk_ropeinc (123), egwalk_ropebypass (124),
+egwalk_ropebare (125).  The two core C changes since
+section 120 -- the deliver gate on crdt--test-set-quit
+(121) and the rope bookkeeping fixes in insdel.c (124)
+and buffer.c (125) -- compose cleanly with the whole
+bench tree.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
