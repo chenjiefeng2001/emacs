@@ -9493,3 +9493,43 @@ unchanged at 58/58.
 
 Files: `test/src/thread-tests.el` (helper + 18 skip
 lines).  No C changes.
+
+### 137. Thread cancellation latency vs fibers (2026-12-14)
+
+Companion to section 122: same workload shape (8 workers
+applying rename hunks to branches, checkpoint per hunk)
+on real threads with section 84's scope pattern --
+per-hunk scope check, one hunk, sleep-for 2 ms,
+thread-yield.  Main sleeps 10 ms, cancels the root
+scope, joins; each worker records its exit time.
+20 rounds x 8 threads, two runs:
+
+  min 1.2-3.0 ms; p50 7.6-7.7 ms; p95 9.9-10.0 ms;
+  max 10.2-10.8 ms.
+
+Against section 122's fibers (p50 0.043 ms, max
+0.16 ms) the thread median is ~175x larger.  The gap is
+structural, not incidental: a thread notices cancel at
+its next checkpoint after a 2 ms sleep, and 8 threads
+timeshare the global lock, so wakeups serialize --
+latency is bounded below by the sleep quantum and
+above by roughly one lock handoff per waiting thread.
+Correctness side matches section 122's bar: progress
+and branch texts frozen after join, no live threads,
+bases intact (bad=0 both runs).
+
+Mechanism correction found en route: the workers'
+cancel path cannot use `throw` -- `condition-case`
+never catches throw (probed in main and worker threads:
+it signals no-catch).  Section 84's bench used
+`(throw 'ws-cancelled)` under a condition-case handler;
+its workers actually died by no-catch error, which
+satisfied the no-orphan assertions only accidentally
+(thread-join does not surface no-catch).  Both benches
+now `signal` a defined error symbol instead; section
+84's bench re-verified bad=0.
+
+Files: `bench/worker_vm/egwalk_threadlat.el`,
+`bench/worker_vm/egwalk_threadlat_run.sh` (new),
+`bench/worker_vm/egwalk_scope.el` (throw -> signal +
+define-error).

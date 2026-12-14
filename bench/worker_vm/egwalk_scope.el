@@ -22,6 +22,11 @@
 (defvar egr--lines (string-to-number (or (getenv "CRDT_LINES") "200")))
 
 (define-error 'ws-cap-denied "Capability denied")
+;; Section 137: ws-cancelled is signaled, not thrown --
+;; condition-case never catches `throw' (no-catch), so the
+;; section 84 workers actually died by no-catch error,
+;; which happened to satisfy the no-orphan assertions.
+(define-error 'ws-cancelled "Scope cancelled")
 
 (defun egr--check (name expected actual)
   (unless (equal expected actual)
@@ -159,7 +164,7 @@
                           (snap (aref branches idx)))
                      (dolist (h hunks)
                        (when (ws--scope-cancelled-p sc)
-                         (throw 'ws-cancelled nil))
+                         (signal 'ws-cancelled nil))
                        (setq snap (ws--apply-hunks snap (list h)))
                        (aset branches idx snap)
                        (aset progress slot (1+ (aref progress slot)))
