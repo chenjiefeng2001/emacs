@@ -10535,3 +10535,41 @@ New since section 172 and green: egwalk_bcloop (173).
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 175. Compiled vs interpreted conccompare (2026-12-14)
+
+Sections 140-142/166 ran the bench interpreted (no
+.elc; runners load the .el explicitly), while
+production Lisp is byte-compiled.  Byte-compile a copy
+of egwalk_conccompare.el and run paired (same session):
+
+  mode        interpreted   compiled (2 runs)
+  seq         2.02 ms       1.57 / 1.75 ms
+  fiber       8.21 ms       1.91 / 2.35 ms
+  cfiber (C) 12.30 ms       3.97 / 4.32 ms
+  thread      4.05 ms       2.61 / 3.26 ms
+
+Sequential barely moves (work is C snapshot-replace).
+Fiber modes collapse 3-4x: the CPS state lambdas are
+byte-compiled closures, so per-atom cost falls from
+~1.3 us (interpreted, section 157) to a few hundred
+ns.  Production fiber overhead over sequential is
+only ~25% (1.9-2.3 vs 1.6-1.8 ms), not the 4-5x of
+sections 140/142.  The C scheduler remains slower
+than the Elisp scheduler in both modes (compiled:
+4.0-4.3 vs 1.9-2.3 ms): compiled bytecode FUNCALL
+dispatches closures cheaper than C Ffuncall's
+backtrace+maybe_gc wrapper per step -- section 141's
+attribution, now isolated from interpretation.
+
+Caveats propagated: sections 122/138 cancel latencies
+and section 147 step decompositions are
+interpreted-mode numbers; compiled fibers would feel
+faster on every per-step metric.  Bytecode fibers'
+remaining win in production shrinks to that ~25%
+plus the O(1)-step group-cancel latency (section 145,
+already C-implemented semantics regardless of
+compilation).
+
+Files: none (measurement over a byte-compiled copy in
+/tmp; `WORKER_VM.md` records the result).
