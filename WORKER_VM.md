@@ -11738,3 +11738,28 @@ repo files.
 
 Files: none (reverted experiment; `WORKER_VM.md`
 records the result).
+
+### 219. Bfiber registry cap raised to 512 (2026-12-15)
+
+Implements section 218's verdict: CRDT_BFIBER_MAX
+macro (512) replaces the four literal 64 sites --
+registry array, roots vector size (2*MAX), slot scan,
+and the two bounds checks.  Bench tiers extended to
+256/512 live fibers, overflow now at the 513th
+creation.  Two runs: create cumulative at 512 =
+38.5-39.5 ms (~75 us/fiber, shallow bodies; creation
+scan + root registration), mean forced GC flat
+0.004-0.013 ms through 512 (one 1.706 ms outlier at
+live=32 in run 1, absent in run 2 -- a coinciding
+major collection, not a tier trend).  Churn this
+session ran 79-90 ms/500 cycles vs 9-11 ms at section
+213 -- session-wide load (suites equally slow), the
+churn path itself is cap-independent (first free slot).
+
+All bfiber benches + suites buffer 444/0/1, thread
+58/0 green.  Remaining bound at 512: arena virtual
+size (~8 MiB/fiber registered) and linear slot scan
+on creation, both acceptable at this scale.
+
+Files: `src/bytecode.c` (CRDT_BFIBER_MAX 512),
+`bench/worker_vm/egwalk_bfibercap.el` (tiers to 512).

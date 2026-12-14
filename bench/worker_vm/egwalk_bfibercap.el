@@ -1,14 +1,16 @@
 ;;; egwalk_bfibercap.el --- bfiber registry cap scaling -*- lexical-binding: t; -*-
 ;;
-;; WORKER_VM.md section 213.  Registry capacity audit:
-;; the bfiber registry is a flat 64-slot array; every
-;; live fiber registers its 512K-word bc stack arena
+;; WORKER_VM.md sections 213/218/219.  Registry capacity
+;; audit: the bfiber registry is a flat array (64 slots
+;; until section 219 raised it to 512); every live fiber
+;; registers its 512K-word bc stack arena
 ;; (BC_STACK_SIZE) as an MPS root, so forced-GC cost
 ;; should scale with live fibers.  Measures per tier
-;; (1/8/32/64 live fibers): cumulative create time and
-;; mean forced-GC time over 5 collections (warmup GC
-;; untimed).  Plus: the 65th creation signals an error,
-;; and a 500-cycle create/resume/free churn timing.
+;; (1/8/32/64/256/512 live fibers): cumulative create
+;; time and mean forced-GC time over 5 collections
+;; (warmup GC untimed).  Plus: the 513rd creation
+;; signals an error, and a 500-cycle create/resume/free
+;; churn timing.
 ;; Bodies are started once per tier before the GC
 ;; measurement (one resume touches the first frames),
 ;; so the scan runs over faulted-in arena pages.
@@ -34,7 +36,7 @@
     (dotimes (_ 5) (garbage-collect))
     (* 1000.0 (/ (- (float-time) t0) 5))))
 
-(dolist (k '(1 8 32 64))
+(dolist (k '(1 8 32 64 256 512))
   (let ((idx (make-vector k nil))
         (t0 (float-time)))
     (dotimes (i k) (aset idx i (crdt--bfiber-new bfc--body)))
@@ -45,15 +47,15 @@
                        k create-ms gc-ms egr--bad)))
       (dotimes (i k) (crdt--bfiber-free (aref idx i))))))
 
-;; 65th live fiber must signal.
-(let ((idx (make-vector 64 nil)) (caught nil))
-  (dotimes (i 64) (aset idx i (crdt--bfiber-new bfc--body)))
+;; 513th live fiber must signal.
+(let ((idx (make-vector 512 nil)) (caught nil))
+  (dotimes (i 512) (aset idx i (crdt--bfiber-new bfc--body)))
   (condition-case nil
       (crdt--bfiber-new bfc--body)
     (error (setq caught t)))
   (egr--check "bfibercap-overflow" t caught)
   (princ (format "CRDT|bfibercap-overflow|caught=%S|bad=%d\n" caught egr--bad))
-  (dotimes (i 64) (crdt--bfiber-free (aref idx i))))
+  (dotimes (i 512) (crdt--bfiber-free (aref idx i))))
 
 ;; Churn: create/resume-to-done/free cycles.
 (let ((t0 (float-time)))

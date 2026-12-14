@@ -541,7 +541,12 @@ struct crdt_bfiber
 	intmax_t depth_delta;
 	intmax_t res_eval_depth;
 };
-static struct crdt_bfiber *crdt_bfiber_registry[64];
+/* Sections 213/218/219: registry capacity.  GC root
+   scanning stayed flat to 512 deeply-started fibers;
+   creation (~40 us/fiber cumulative at 512) and arena
+   virtual size (~8 MiB/fiber) are the bounds.  */
+#define CRDT_BFIBER_MAX 512
+static struct crdt_bfiber *crdt_bfiber_registry[CRDT_BFIBER_MAX];
 static struct crdt_bfiber *crdt_bfiber_current;
 static Lisp_Object crdt_bfiber_roots;
 /* Section 189: grow hook for fiber specpdl segments.
@@ -2007,7 +2012,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 
 
 DEFUN ("crdt--bfiber-new", Fcrdt__bfiber_new, Scrdt__bfiber_new, 1, 1, 0,
-       doc: /* Create a bytecode fiber running FUN (a byte-code closure).  Return its index (0-63).  Internal bench use (WORKER_VM.md section 180).  */)
+       doc: /* Create a bytecode fiber running FUN (a byte-code closure).  Return its index (0-511).  Internal bench use (WORKER_VM.md section 180).  */)
   (Lisp_Object fun)
 {
 #ifndef HAVE_MPS
@@ -2015,11 +2020,11 @@ DEFUN ("crdt--bfiber-new", Fcrdt__bfiber_new, Scrdt__bfiber_new, 1, 1, 0,
 #else
   if (!crdt_bfiber_roots_init)
     {
-      crdt_bfiber_roots = make_vector (128, Qnil);
+      crdt_bfiber_roots = make_vector (2 * CRDT_BFIBER_MAX, Qnil);
       staticpro (&crdt_bfiber_roots);
       crdt_bfiber_roots_init = true;
     }
-  for (int i = 0; i < 64; i++)
+  for (int i = 0; i < CRDT_BFIBER_MAX; i++)
     if (!crdt_bfiber_registry[i])
       {
 	struct crdt_bfiber *f = xzalloc (sizeof *f);
@@ -2144,7 +2149,7 @@ static Lisp_Object
 crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 {
 	struct crdt_bfiber *f
-		= (i >= 0 && i < 64) ? crdt_bfiber_registry[i] : NULL;
+		= (i >= 0 && i < CRDT_BFIBER_MAX) ? crdt_bfiber_registry[i] : NULL;
 	if (!f)
 		error ("invalid bfiber index");
 	if (f->done)
@@ -2214,7 +2219,7 @@ DEFUN ("crdt--bfiber-free", Fcrdt__bfiber_free, Scrdt__bfiber_free, 1, 1, 0,
 {
   CHECK_FIXNUM (idx);
   ptrdiff_t i = XFIXNUM (idx);
-  if (i >= 0 && i < 64 && crdt_bfiber_registry[i])
+  if (i >= 0 && i < CRDT_BFIBER_MAX && crdt_bfiber_registry[i])
     {
       struct crdt_bfiber *f = crdt_bfiber_registry[i];
 #ifdef HAVE_MPS
