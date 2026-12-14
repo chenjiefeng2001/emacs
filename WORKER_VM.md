@@ -11349,3 +11349,32 @@ regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 203. Handler replay edge combinations (2026-12-15)
+
+Edge combinations beyond section 201's six scenarios,
+all exact twice (egwalk_bfiberreplay2):
+
+  * T1: two suspends inside the same condition-case,
+    then signal -- caught in-fiber (handler refreshed
+    on each resume; susp_segentry re-recorded per
+    suspend).
+  * T2: nested fiber (main-created, passed via a
+    global) signals after the outer fiber resumed
+    inside its condition-case -- inner's section 193
+    recovery restores to the outer segment, re-signal
+    lands on the replayed outer handler.
+  * T3: yield inside the handler clause itself --
+    suspends mid-clause, resumes, clause completes.
+  * T4: `quit' signaled inside a replayed fence
+    matches no inner clause: the live catch-all below
+    the spliced chain takes it, section 193 restores
+    segments and re-signals to main's quit handler;
+    main's specpdl state healthy afterwards.
+
+Bench-only slice; no C changes.  Remaining known
+boundary: debugger interaction with replayed handlers
+untested (batch builds here never enter it).
+
+Files: `bench/worker_vm/egwalk_bfiberreplay2.el`,
+`bench/worker_vm/egwalk_bfiberreplay2_run.sh` (new).
