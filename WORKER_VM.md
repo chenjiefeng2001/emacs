@@ -10848,3 +10848,22 @@ errors propagate without restoring resumer segments;
 
 Files: `bench/worker_vm/egwalk_bfiberwork.el`,
 `bench/worker_vm/egwalk_bfiberwork_run.sh` (new).
+
+### 184. Full sweep after bytecode fibers (2026-12-14)
+
+Capstone pass on current HEAD (after sections 180-183):
+all 67 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 66 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+The bytecode.c NEXT-macro yield check (sections
+180/182) rides in every bytecode execution in the
+tree and composes cleanly: no bench regresses.
+New since section 177 and green: egwalk_bfiber (180),
+egwalk_bfiberwork (183).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
