@@ -9533,3 +9533,30 @@ Files: `bench/worker_vm/egwalk_threadlat.el`,
 `bench/worker_vm/egwalk_threadlat_run.sh` (new),
 `bench/worker_vm/egwalk_scope.el` (throw -> signal +
 define-error).
+
+### 138. Fiber cancel latency scales linearly (2026-12-14)
+
+Extends section 122's distribution over fiber counts
+(the bench already parameterized CRDT_FILES; no code
+changes): 30 rounds each, cancel after 0-4 pre-steps,
+per-fiber cancel->termination timing.
+
+  N=8  (sec 122):  p50 0.043 ms, max 0.15 ms
+  N=16:           p50 0.080 ms, p95 0.203 ms, max 0.28 ms
+  N=32:           p50 0.165 ms, p95 0.470 ms, max 0.87 ms
+  N=64:           p50 0.300 ms, p95 0.655 ms, max 0.84 ms
+
+Per-position medians stay linear in sweep order at
+every size; slope grows slowly with N (sec 122 N=8:
+~6-7 us/position; N=16: ~7 us; N=32/64: ~9 us per
+position).  p50 doubles with N as the model predicts
+(median fiber sits at sweep position N/2, and latency
+is scheduler-visible: fiber k's clock includes stepping
+fibers 0..k-1 to termination).  Even at 64 fibers the
+max (0.84 ms) is an order below section 137's thread
+p50 (7.6 ms).  All runs bad=0 (one extra iter-next per
+fiber, branches frozen, bases intact, as in section 122).
+
+Files: none (measurement pass over
+`bench/worker_vm/egwalk_fiberlat.el` at CRDT_FILES=
+16/32/64; `WORKER_VM.md` records the result).
