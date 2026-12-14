@@ -10242,3 +10242,19 @@ Files: `src/thread.c` (effective-capability
 intersection in `vm_create_isolated`),
 `bench/worker_vm/egwalk_nestedmask.el`,
 `bench/worker_vm/egwalk_nestedmask_run.sh` (new).
+
+### 163. Full sweep after nested-mask fix (2026-12-14)
+
+Capstone pass on current HEAD (after section 162): all
+61 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 60 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 161 and green: egwalk_nestedmask
+(162) and the intersection mask in vm_create_isolated.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
