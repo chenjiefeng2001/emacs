@@ -10910,3 +10910,32 @@ New since section 184 and green: egwalk_bfiberlat
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 187. Nested bytecode fibers: free-path crash (2026-12-14)
+
+Section 179 step 3 (nesting) attempted: an outer
+bytecode fiber creates and resumes an inner fiber
+inside its own segment, yielding combined progress to
+main.  Interleaving itself works -- exact yield
+sequence (0,(yield 0)), (1,(yield 10)), (2,(yield 20)),
+done -- but freeing crashes: after the inner fiber is
+freed inside the outer body, freeing the outer fiber
+segfaults in igc_destroy_root_with_start (gdb: frame 0
+in the destroy, called from Fcrdt__bfiber_free at the
+specpdl-root destroy).  Removing the fiber-struct
+root registration does not change it; single-fiber
+create/resume/free cycles (sections 180/182 benches)
+are unaffected, so the trigger is specifically the
+nested free order (inner freed first, slot/address
+reuse on later allocation suspected).
+
+Not isolated further in this slice (needs an MPS-root
+lifecycle audit: registration starts vs possible
+specpdl array realloc during nested exec, destroy
+order across generations).  Bench scenario reverted;
+repo stays at section 182 state (non-nested fibers,
+segment swap, yield guard), verified green.  Nesting
+remains future work behind the root-lifecycle fix.
+
+Files: none (reverted experiment; `WORKER_VM.md`
+records the result).
