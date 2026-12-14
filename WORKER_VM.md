@@ -11553,3 +11553,21 @@ New since section 209 and green: egwalk_ropecensus
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 212. CHECK_STRUCTS re-verification (2026-12-15)
+
+Section 134's struct-hash audit repeated on current
+HEAD in an independent copy (since deleted):
+configured --with-mps --enable-checking=structs,
+full build clean (dmpstruct.h generated, no hash
+guard failures in pdumper.c/igc.c), suites in the
+checking build buffer 444/0/1 skipped, thread 58/0.
+Hashes last regenerated at section 169 are still
+current: no dumped struct changed since (the bfiber
+struct lives in bytecode.c as a malloc'd, igc-rooted
+object outside the dmpstruct set; section 189 added
+only an extern declaration to lisp.h).  Main tree
+untouched; no repo changes needed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
