@@ -10468,3 +10468,19 @@ instead of ~20 closure calls + catch/throw per step.
 
 Files: `bench/worker_vm/egwalk_cpscount.el`,
 `bench/worker_vm/egwalk_cpscount_run.sh` (new).
+
+### 172. Full sweep after CPS counts (2026-12-14)
+
+Capstone pass on current HEAD (after section 171): all
+64 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 63 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 170 and green: egwalk_cpscount
+(171).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
