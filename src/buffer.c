@@ -5802,6 +5802,113 @@ diagnostics.  */)
   return make_fixnum (__atomic_load_n (&rope_rebuild_count, __ATOMIC_RELAXED));
 }
 
+/* Section 141: C round-robin scheduler for generator fibers.
+   The Elisp scheduler of section 140 costs more per step than
+   the work it schedules at small quanta; stepping in C leaves
+   only the generator's own yield cost.  One condition-case is
+   pushed per fiber per round (not per step): the round body
+   steps QUANTUM times, and iter-end-of-sequence unwinds to
+   the handler, which records that fiber's final value in the
+   scheduler ctx (kept in a file-static pointer, saved/restored
+   around nested schedules, safe under the global lock).  */
+static Lisp_Object crdt_fiber_kw_next;
+static Lisp_Object crdt_fiber_errsym;
+
+struct crdt_fiber_sched_ctx
+{
+  bool *done;
+  Lisp_Object results;
+  Lisp_Object fibers;
+  ptrdiff_t quantum;
+  ptrdiff_t remaining;
+  ptrdiff_t cur;
+};
+
+static struct crdt_fiber_sched_ctx *crdt_fiber_current_ctx;
+
+static Lisp_Object
+crdt_fiber_round (Lisp_Object ignored)
+{
+  struct crdt_fiber_sched_ctx *ctx = crdt_fiber_current_ctx;
+  Lisp_Object iterator = AREF (ctx->fibers, ctx->cur);
+  Lisp_Object args[3] = {iterator, crdt_fiber_kw_next, Qnil};
+  for (ptrdiff_t k = 0; k < ctx->quantum; k++)
+    Ffuncall (3, args);
+  return Qnil;
+}
+
+static Lisp_Object
+crdt_fiber_done_handler (Lisp_Object err)
+{
+  struct crdt_fiber_sched_ctx *ctx = crdt_fiber_current_ctx;
+  ctx->done[ctx->cur] = true;
+  ASET (ctx->results, ctx->cur, XCDR (err));
+  ctx->remaining--;
+  return Qnil;
+}
+
+static void
+crdt_fiber_sched_cleanup (void *p)
+{
+  xfree (((struct crdt_fiber_sched_ctx *) p)->done);
+}
+
+DEFUN ("crdt--fiber-schedule", Fcrdt__fiber_schedule,
+       Scrdt__fiber_schedule, 2, 2, 0,
+       doc: /* Step FIBERS (a vector of generator iterators) round-robin,
+QUANTUM steps each per round, until every iterator signals
+`iter-end-of-sequence'.  Return a vector of their final
+values.  Other errors propagate.  Internal bench use
+(WORKER_VM.md section 141).  */)
+  (Lisp_Object fibers, Lisp_Object quantum)
+{
+  CHECK_VECTOR (fibers);
+  CHECK_FIXNUM (quantum);
+  {
+    /* Root the cached symbols: a bare static Lisp_Object is not
+       scanned by the GC, so MPS could move the symbol and leave
+       the cached word stale (section 141, found by probe).  A
+       plain bool guards one-time init (the word 0's SYMBOLP
+       answer is not a reliable "unset" test).  */
+    static bool syms_init = false;
+    if (!syms_init)
+      {
+	crdt_fiber_kw_next = intern (":next");
+	staticpro (&crdt_fiber_kw_next);
+	crdt_fiber_errsym = intern ("iter-end-of-sequence");
+	staticpro (&crdt_fiber_errsym);
+	syms_init = true;
+      }
+  }
+  ptrdiff_t n = ASIZE (fibers);
+  struct crdt_fiber_sched_ctx ctx;
+  ctx.done = xzalloc ((n ? n : 1) * sizeof *ctx.done);
+  ctx.results = make_vector (n, Qnil);
+  ctx.fibers = fibers;
+  ctx.quantum = max (1, XFIXNUM (quantum));
+  ctx.remaining = n;
+  ctx.cur = 0;
+  specpdl_ref count = SPECPDL_INDEX ();
+  record_unwind_protect_ptr (crdt_fiber_sched_cleanup, &ctx);
+  struct crdt_fiber_sched_ctx *saved_ctx = crdt_fiber_current_ctx;
+  crdt_fiber_current_ctx = &ctx;
+  while (ctx.remaining > 0)
+    {
+      for (ptrdiff_t i = 0; i < n; i++)
+	if (!ctx.done[i])
+	  {
+	    ctx.cur = i;
+	    internal_condition_case_1 (crdt_fiber_round, Qnil,
+				       crdt_fiber_errsym,
+				       crdt_fiber_done_handler);
+	  }
+    }
+  crdt_fiber_current_ctx = saved_ctx;
+  crdt_fiber_sched_cleanup (&ctx);
+  unbind_discard_to (count);
+  return ctx.results;
+}
+
 DEFUN ("buffer-snapshot-rope-leaves", Fbuffer_snapshot_rope_leaves,
        Sbuffer_snapshot_rope_leaves, 1, 1, 0,
        doc: /* Return the number of leaf strings in SNAPSHOT's rope.
@@ -10502,6 +10609,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__egwalk_replay_items);
   defsubr (&Scrdt__pdeliver);
   defsubr (&Scrdt__test_set_quit);
+  defsubr (&Scrdt__fiber_schedule);
   defsubr (&Sbuffer_snapshot_leaf_hashes);
   defsubr (&Scrdt__blake3);
   defsubr (&Scrdt__blake3_xof);

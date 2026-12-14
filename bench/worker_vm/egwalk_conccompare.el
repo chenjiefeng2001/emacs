@@ -1,15 +1,17 @@
 ;;; egwalk_conccompare.el --- concurrency model throughput -*- lexical-binding: t; -*-
 ;;
-;; WORKER_VM.md section 140.  End-to-end throughput of the
-;; same rename workload (8 files, 20 hunks each, snapshot-
-;; replace per hunk) under three execution models:
-;; sequential loop, cooperative generator fibers with a
-;; round-robin scheduler (section 112), and one thread per
-;; file (section 84 pattern, no sleeps).  All modes must
-;; produce byte-identical branch texts.  Timing includes
-;; the work itself; the global lock serializes thread
-;; Lisp execution, so threads are expected to track (or
-;; trail) sequential, while fibers add scheduling only.
+;; WORKER_VM.md sections 140/141.  End-to-end throughput
+;; of the same rename workload (8 files, 20 hunks each,
+;; snapshot-replace per hunk) under four execution
+;; models: sequential loop, cooperative generator fibers
+;; with an Elisp round-robin scheduler (section 112),
+;; the same fibers under the section 141 C scheduler,
+;; and one thread per file (section 84 pattern, no
+;; sleeps).  All modes must produce byte-identical
+;; branch texts.  Timing includes the work itself; the
+;; global lock serializes thread Lisp execution, so
+;; threads are expected to track (or trail) sequential,
+;; while fibers add scheduling only.
 
 (require 'cl-lib)
 (require 'generator)
@@ -110,6 +112,30 @@
               (iter-end-of-sequence (setq remaining (1- remaining)))))))
       (check-branches "fiber" branches)
       (princ (format "CRDT|conc-fiber|files=%d|hunks=%d|ms=%.3f|bad=%d\n"
+                     nfiles (length (car all-hunks))
+                     (* 1000.0 (- (float-time) t0)) egr--bad)))
+    ;; Fibers via the section 141 C scheduler.
+    (let* ((branches (fresh-branches))
+           (fibers (make-vector nfiles nil))
+           (t0 (float-time)))
+      (dotimes (f nfiles)
+        (let ((idx f)
+              (hunks (nth f all-hunks)))
+          (aset fibers f
+                (funcall (iter-lambda ()
+                           (let ((snap (aref branches idx)) (delta 0))
+                             (dolist (h hunks)
+                               (setq snap (cc--apply-one snap h delta))
+                               (setq delta (+ delta (length (aref h 2))
+                                              (- (aref h 0) (aref h 1))))
+                               (aset branches idx snap)
+                               (iter-yield idx))
+                             'done))))))
+      (let ((res (crdt--fiber-schedule fibers 3)))
+        (egr--check "conc-cfiber-results" t
+                    (cl-every (lambda (v) (eq v 'done)) (append res nil))))
+      (check-branches "cfiber" branches)
+      (princ (format "CRDT|conc-cfiber|files=%d|hunks=%d|ms=%.3f|bad=%d\n"
                      nfiles (length (car all-hunks))
                      (* 1000.0 (- (float-time) t0)) egr--bad)))
     ;; Threads: one per file, join all.

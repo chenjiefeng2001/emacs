@@ -9619,3 +9619,47 @@ intact; bad=0 both runs.
 
 Files: `bench/worker_vm/egwalk_conccompare.el`,
 `bench/worker_vm/egwalk_conccompare_run.sh` (new).
+
+### 141. C fiber scheduler: correct, but not faster (2026-12-14)
+
+Section 140 blamed the Elisp scheduler for the fiber
+mode's throughput.  Test: move the round-robin loop to
+C as `crdt--fiber-schedule` (buffer.c): steps each
+iterator QUANTUM times per round via Ffuncall on the
+closure with :next, one internal_condition_case per
+fiber per round catching iter-end-of-sequence (handler
+records the final value in a ctx struct; done[] freed
+via record_unwind_protect_ptr).  Two implementation
+traps found by probes: the cached keyword/error symbols
+must be staticpro-rooted (a bare static Lisp_Object is
+not scanned by the GC), and the one-time init guard
+cannot be SYMBOLP on the zero word -- an explicit bool
+flag is used.  (An early draft also missed a paren in
+the bench, making its thread non-isolated; section 131
+records that contrast.)
+
+Result in egwalk_conccompare (same runs, paired):
+seq 1.64/1.71 ms, Elisp-scheduled fibers 7.0/7.5 ms,
+C-scheduled fibers 9.6/9.9 ms, threads 2.6/2.7 ms.
+The C scheduler is correct (final values returned,
+branches byte-identical, bad=0) but SLOWER than the
+Elisp scheduler it replaces.  Attribution (consistent
+with the code, not separately measured): every step
+through the public Ffuncall pays a backtrace record
+and maybe_gc (eval.c Ffuncall), while the bytecode
+FUNCALL path that iter-next takes from Elisp dispatches
+closures without that wrapper; per-round handler pushes
+allocate via igc_alloc_handler under MPS.  The
+scheduler loop was never the bottleneck -- the funcall
+machinery is.
+
+Conclusion for the roadmap: bytecode-level fibers
+(switch inside the evaluator, no Ffuncall per step)
+remain the real fix for fiber throughput; a C loop
+around the public call API does not beat the Elisp
+scheduler.  The C scheduler stays as a correct,
+simpler-to-drive API for bench use.
+
+Files: `src/buffer.c` (`crdt--fiber-schedule` +
+defsubr registration), `bench/worker_vm/egwalk_conccompare.el`
+(C-scheduler mode).
