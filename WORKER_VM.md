@@ -8946,3 +8946,40 @@ or the deliver gate.
 Files: `src/buffer.c` (deliver gate in
 `Fcrdt__test_set_quit`), `bench/worker_vm/egwalk_cap3.el`
 (eighth entry, quit outcome, per-phase expectations).
+
+### 122. Fiber cancellation latency distribution (2026-12-14)
+
+Section 112 proved fiber cancellation is deterministic
+in step counts; this section measures it in wall time.
+Setup reuses section 112's native-generator fibers: 8
+fibers over workspace branches, 30 rounds, each round
+advancing every fiber 0-4 steps (varying by round),
+snapshotting branch texts, cancelling the root scope,
+then stepping fibers in order and timing, per fiber,
+cancel-signal -> termination-signal.  n = 240 samples
+per run, two runs:
+
+  min 0.012 ms; p50 0.043-0.044 ms; p95 0.105-0.112 ms;
+  max 0.148-0.159 ms.
+
+Per-position medians (scheduler sweep order) are
+linear, as the cooperative model predicts: p0 ~16 us
+rising to p7 ~61-63 us, slope ~6-7 us per position --
+one `iter-next` plus loop overhead per earlier fiber.
+Latency here is scheduler-visible: fiber k's clock
+includes stepping fibers 0..k-1 to their termination.
+The bound itself is tight: every fiber noticed cancel
+at its very next step (exactly one extra `iter-next`
+in 240/240 cases), applied zero hunks after cancel
+(branch texts byte-identical to pre-cancel state), and
+ended 'cancelled; bases intact.  Both runs bad=0 and
+section 112's bench stays green.
+
+Boundaries, unchanged from section 112: this is
+cooperative latency on one thread.  A fiber that never
+yields never notices; thread-based cancellation
+(section 84) waits on polling intervals instead and
+has a different profile -- not measured here.
+
+Files: `bench/worker_vm/egwalk_fiberlat.el`,
+`bench/worker_vm/egwalk_fiberlat_run.sh` (new).
