@@ -11394,3 +11394,33 @@ New since section 202 and green: egwalk_bfiberreplay2
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 205. Bfiber work workload via C scheduler (2026-12-15)
+
+Section 183's work-bearing workload (8 files, 20
+hunks each, snapshot-replace per hunk) in a third
+paired mode: fibers driven by `crdt--bfiber-schedule'
+(quantum 3, cur-var bw--cur) instead of the Elisp
+round-robin loop.  Branch texts asserted identical in
+all modes.  Three paired runs (seq / Elisp loop / C
+scheduler, ms): 1.949/1.760/1.556, 1.967/3.681/2.090,
+1.775/1.888/1.595.
+
+The C mode was fastest-or-equal vs the Elisp loop in
+every run and sits in the sequential band (faster in
+two runs, +6% in one) -- at workload scale the
+scheduler's share is noise-dominated, unlike the
+trivial-body regime of section 191 where C scheduling
+was ~8x the Elisp loop.  Read together: Elisp-loop
+overhead on real work is the small residual section
+183 measured (~5-12% that day; absolute ms swing
+2x between runs here), and C scheduling removes most
+of that residual without touching per-step work cost.
+Fixed mode order (seq, Elisp, C) is a warmup confound
+worth noting; magnitudes are all within that band.
+
+Bench-only slice (egwalk_bfiberworkc; the section 183
+bench unchanged).
+
+Files: `bench/worker_vm/egwalk_bfiberworkc.el`,
+`bench/worker_vm/egwalk_bfiberworkc_run.sh` (new).
