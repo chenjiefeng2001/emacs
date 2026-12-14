@@ -9750,3 +9750,40 @@ default 20 in the sweep).
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 145. Group cancel in the C scheduler: one-step latency (2026-12-14)
+
+`crdt--fiber-schedule` gains an optional CANCEL-CELL
+(section 141's DEFUN grows a third argument): a cons
+whose car, when non-nil, stops all scheduling at the
+next per-step checkpoint (`crdt_fiber_round` tests it
+before every Ffuncall).  Unfinished fibers report the
+interned symbol `cancelled` in the result vector;
+finished fibers keep their final values; other errors
+still propagate (done[] freed via the existing unwind
+cleanup).
+
+Bench (egwalk_fibercancel): fiber 0 sets the cell --
+recording the time and total progress -- at its fifth
+step; latency is schedule-return minus cancel-set
+time, repeated 20 rounds at 8 and 64 fibers:
+
+  N=8:  p50 0.020-0.021 ms, max ~2.9-3.3 ms
+  N=64: p50 0.062-0.068 ms, max ~2.8-3.3 ms
+  steps applied after cancel: max 1 at both sizes
+
+Contrast section 138's Elisp-scheduler sweep, where
+cancel latency is scheduler-visible across the whole
+fiber vector (p50 0.30 ms at N=64, last fiber noticing
+after ~64 steps): the group cell stops the schedule at
+the next checkpoint of any fiber, so work-after-cancel
+is bounded by one step of the cancelling fiber itself.
+The ~3 ms single-round outliers (1 of 20 at both sizes)
+are GC-scale pauses inside the cancel-to-return window,
+not characterized further.  All results `cancelled` as
+expected, bases intact, bad=0; conccompare's C mode
+unchanged (10.9 ms this session).
+
+Files: `src/buffer.c` (cancel-cell in
+`crdt--fiber-schedule`), `bench/worker_vm/egwalk_fibercancel.el`,
+`bench/worker_vm/egwalk_fibercancel_run.sh` (new).

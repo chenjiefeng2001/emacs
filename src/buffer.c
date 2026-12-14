@@ -5813,12 +5813,15 @@ diagnostics.  */)
    around nested schedules, safe under the global lock).  */
 static Lisp_Object crdt_fiber_kw_next;
 static Lisp_Object crdt_fiber_errsym;
+static Lisp_Object crdt_fiber_cancelled_sym;
 
 struct crdt_fiber_sched_ctx
 {
   bool *done;
   Lisp_Object results;
   Lisp_Object fibers;
+  Lisp_Object cancel_cell;
+  bool cancelled;
   ptrdiff_t quantum;
   ptrdiff_t remaining;
   ptrdiff_t cur;
@@ -5833,7 +5836,17 @@ crdt_fiber_round (Lisp_Object ignored)
   Lisp_Object iterator = AREF (ctx->fibers, ctx->cur);
   Lisp_Object args[3] = {iterator, crdt_fiber_kw_next, Qnil};
   for (ptrdiff_t k = 0; k < ctx->quantum; k++)
-    Ffuncall (3, args);
+    {
+      /* Section 145: group cancel is checked before every step,
+	 so latency to stop scheduling is one step, independent
+	 of the fiber count (contrast section 138's sweep).  */
+      if (CONSP (ctx->cancel_cell) && !NILP (XCAR (ctx->cancel_cell)))
+	{
+	  ctx->cancelled = true;
+	  return Qnil;
+	}
+      Ffuncall (3, args);
+    }
   return Qnil;
 }
 
@@ -5854,13 +5867,16 @@ crdt_fiber_sched_cleanup (void *p)
 }
 
 DEFUN ("crdt--fiber-schedule", Fcrdt__fiber_schedule,
-       Scrdt__fiber_schedule, 2, 2, 0,
+       Scrdt__fiber_schedule, 2, 3, 0,
        doc: /* Step FIBERS (a vector of generator iterators) round-robin,
 QUANTUM steps each per round, until every iterator signals
 `iter-end-of-sequence'.  Return a vector of their final
-values.  Other errors propagate.  Internal bench use
-(WORKER_VM.md section 141).  */)
-  (Lisp_Object fibers, Lisp_Object quantum)
+values.  If CANCEL-CELL is a cons whose car is non-nil,
+stop scheduling as soon as that is noticed (checked before
+every step); unfinished iterators then report `cancelled'
+in the result vector.  Other errors propagate.  Internal
+bench use (WORKER_VM.md sections 141/145).  */)
+  (Lisp_Object fibers, Lisp_Object quantum, Lisp_Object cancel_cell)
 {
   CHECK_VECTOR (fibers);
   CHECK_FIXNUM (quantum);
@@ -5877,6 +5893,8 @@ values.  Other errors propagate.  Internal bench use
 	staticpro (&crdt_fiber_kw_next);
 	crdt_fiber_errsym = intern ("iter-end-of-sequence");
 	staticpro (&crdt_fiber_errsym);
+	crdt_fiber_cancelled_sym = intern ("cancelled");
+	staticpro (&crdt_fiber_cancelled_sym);
 	syms_init = true;
       }
   }
@@ -5885,6 +5903,8 @@ values.  Other errors propagate.  Internal bench use
   ctx.done = xzalloc ((n ? n : 1) * sizeof *ctx.done);
   ctx.results = make_vector (n, Qnil);
   ctx.fibers = fibers;
+  ctx.cancel_cell = cancel_cell;
+  ctx.cancelled = false;
   ctx.quantum = max (1, XFIXNUM (quantum));
   ctx.remaining = n;
   ctx.cur = 0;
@@ -5892,7 +5912,7 @@ values.  Other errors propagate.  Internal bench use
   record_unwind_protect_ptr (crdt_fiber_sched_cleanup, &ctx);
   struct crdt_fiber_sched_ctx *saved_ctx = crdt_fiber_current_ctx;
   crdt_fiber_current_ctx = &ctx;
-  while (ctx.remaining > 0)
+  while (ctx.remaining > 0 && !ctx.cancelled)
     {
       for (ptrdiff_t i = 0; i < n; i++)
 	if (!ctx.done[i])
@@ -5901,9 +5921,15 @@ values.  Other errors propagate.  Internal bench use
 	    internal_condition_case_1 (crdt_fiber_round, Qnil,
 				       crdt_fiber_errsym,
 				       crdt_fiber_done_handler);
+	    if (ctx.cancelled)
+	      break;
 	  }
     }
   crdt_fiber_current_ctx = saved_ctx;
+  if (ctx.cancelled)
+    for (ptrdiff_t i = 0; i < n; i++)
+      if (!ctx.done[i])
+	ASET (ctx.results, i, crdt_fiber_cancelled_sym);
   crdt_fiber_sched_cleanup (&ctx);
   unbind_discard_to (count);
   return ctx.results;
