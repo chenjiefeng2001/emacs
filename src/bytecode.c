@@ -537,6 +537,9 @@ struct crdt_bfiber
 	struct crdt_bfiber *res_cur;
   struct handler *segentry_handlerlist;
 	struct handler *susp_segentry;
+	/* Section 215: eval-depth delta held while suspended. */
+	intmax_t depth_delta;
+	intmax_t res_eval_depth;
 };
 static struct crdt_bfiber *crdt_bfiber_registry[64];
 static struct crdt_bfiber *crdt_bfiber_current;
@@ -707,6 +710,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 	  crdt_bfiber_current->f_specpdl_ptr = specpdl_ptr;
 	  crdt_bfiber_current->f_handlerlist = handlerlist == crdt_bfiber_current->segentry_handlerlist ? crdt_bfiber_current->segentry_handlerlist->next : handlerlist;
 	  crdt_bfiber_current->susp_segentry = crdt_bfiber_current->segentry_handlerlist;
+	  crdt_bfiber_current->depth_delta = lisp_eval_depth - crdt_bfiber_current->res_eval_depth;
 	  crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel;
 	  return Qnil;
 	}
@@ -749,6 +753,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
       crdt_bfiber_current->f_specpdl_ptr = specpdl_ptr; \
       crdt_bfiber_current->f_handlerlist = handlerlist == crdt_bfiber_current->segentry_handlerlist ? crdt_bfiber_current->segentry_handlerlist->next : handlerlist; \
       crdt_bfiber_current->susp_segentry = crdt_bfiber_current->segentry_handlerlist; \
+      crdt_bfiber_current->depth_delta = lisp_eval_depth - crdt_bfiber_current->res_eval_depth; \
       crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel; \
       return Qnil; } \
     goto *(targets[op = FETCH]); } while (0)
@@ -2081,6 +2086,7 @@ crdt_bfiber_resume_error_handler (Lisp_Object err)
 			specpdl_ptr = f->res_specpdl_ptr;
 			handlerlist = f->res_handlerlist;
 			handlerlist_sentinel = f->res_handlerlist_sentinel;
+	      lisp_eval_depth = f->res_eval_depth;
 			f->done = true;
 			f->suspended = false;
 			f->yield_requested = false;
@@ -2134,6 +2140,8 @@ crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 	struct crdt_bfiber *saved_cur = crdt_bfiber_current;
 	f->res_bc = saved_bc;
 	f->res_cur = saved_cur;
+	f->res_eval_depth = lisp_eval_depth;
+	lisp_eval_depth += f->depth_delta;
 	current_thread->bc = f->bc;
 	crdt_bfiber_current = f;
 	f->res_specpdl = specpdl;
@@ -2159,6 +2167,7 @@ crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 	specpdl_ptr = f->res_specpdl_ptr;
 	handlerlist = f->res_handlerlist;
 	handlerlist_sentinel = f->res_handlerlist_sentinel;
+	lisp_eval_depth = f->res_eval_depth;
 	if (f->suspended)
 		{
 			if (crdt_bfiber_roots_init)

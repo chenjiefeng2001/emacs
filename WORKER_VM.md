@@ -11614,3 +11614,47 @@ New since section 211 and green: egwalk_bfibercap
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 215. Suspended fibers restore eval-depth budget (2026-12-15)
+
+Deep-started scratch probe (section 213's deferred
+measure; cap raised to 512 in the WSL copy only,
+repo untouched): fibers suspended at compiled
+recursion depth 200, tiers 64/128/256 completed with
+flat GC (0.004/0.006/0.014 ms mean forced GC), then
+tier 512 died with "Lisp nesting exceeds
+`max-lisp-eval-depth'" in main.  Cause: bc-to-bc
+calls increment lisp_eval_depth (Bcalln) and Breturn
+decrements, but suspend returns from exec without
+Breturn for every live bc frame -- a suspended deep
+fiber keeps holding its depth units against the
+resumer's budget (only masked when GC resets happen
+to intervene).
+
+Fix (src/bytecode.c, res_* pattern): new depth_delta
+and res_eval_depth fields.  Suspend sites record
+depth_delta = lisp_eval_depth - res_eval_depth;
+resume_one records the resumer depth and adds the
+delta back on entry, restores the resumer depth
+after exec returns, and the section 193 error handler
+restores it too.
+
+Bench (egwalk_bfiberevaldepth): four fibers suspended
+at compiled recursion depth 300 (prog1-discard
+pattern -- see quirk note), main then recurses 1000
+deep successfully, fibers complete to done, main
+recursion again fine; exact twice.  All bfiber
+benches + suites buffer 444/0/1, thread 58/0 green.
+
+Quirk recorded, not fixed here: during bench
+development, return values flowing up through nested
+bc frames across a suspend were anomalous (arithmetic
+(+ 1 (funcall f ...)) recursion returned 2/level;
+tail-call identity returned nil).  The depth change
+touches only the depth counter, not stack plumbing;
+nested-frame return-value fidelity across suspend is
+a separate pre-existing-style issue for a later slice.
+
+Files: `src/bytecode.c` (depth_delta/res_eval_depth),
+`bench/worker_vm/egwalk_bfiberevaldepth.el`,
+`bench/worker_vm/egwalk_bfiberevaldepth_run.sh` (new).
