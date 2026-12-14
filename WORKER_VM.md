@@ -10032,3 +10032,28 @@ checks pass both runs.
 
 Files: `bench/worker_vm/egwalk_vmsnap.el`,
 `bench/worker_vm/egwalk_vmsnap_run.sh` (new).
+
+### 155. Cross-VM edit visibility (worker edits, main reads) (2026-12-14)
+
+Reverse direction of section 154: an isolated worker
+edits the main buffer's live text (hooked insert and
+delete via with-current-buffer), and the main VM
+snapshots after each edit.  50 channel-synchronized
+rounds (insert marker / delete char alternating at
+point-min):
+
+  50 rounds in 2 ms total, rebuilds = 0, bad=0
+  (both runs; every main snapshot text byte-equal to
+  the then-current buffer string)
+
+The worker's hooked edits maintain the shared rope
+incrementally (signal_before/after_change run in the
+editing VM; the rope fields are shared buffer_text),
+so the main VM's next snapshot is the same O(1) fork
+as for its own edits.  Cross-VM visibility is
+symmetric and rebuild-free in both directions --
+section 154 (main edits, worker reads) and this
+section (worker edits, main reads).
+
+Files: `bench/worker_vm/egwalk_vmedit.el`,
+`bench/worker_vm/egwalk_vmedit_run.sh` (new).
