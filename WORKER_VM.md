@@ -12021,3 +12021,30 @@ New since section 229 and green: egwalk_bfiberschedval
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 232. Nested bfiber scheduler composition (2026-12-15)
+
+The C group scheduler called from inside a running
+fiber (nested schedule) composes correctly -- inner
+resume_one saves the outer segment as its res_*, so
+segment swap, depth restore (section 215), and error
+recovery (section 193) all nest.  Bench
+(egwalk_bfibernestsched), exact twice:
+
+  * N1 happy path: outer yields, then schedules two
+    inners (quantum 2) to completion inside its
+    segment; finals and counters (5 5) exact.
+  * N2 inner signals at its 3rd step: error propagates
+    through the nested scheduler (its unwind cleanup
+    frees the done array) to the outer body's
+    condition-case; first inner's retained count is 4
+    (two full rounds minus the interrupted round),
+    outer yields (caught t 4) and finishes.
+  * N3 group cancel set by inner 0 at step 3: counts
+    (3 2), both results `cancelled', outer resumes
+    and finishes normally.
+
+Bench-only characterization; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfibernestsched.el`,
+`bench/worker_vm/egwalk_bfibernestsched_run.sh` (new).
