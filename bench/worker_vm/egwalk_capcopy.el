@@ -1,13 +1,14 @@
 ;;; egwalk_capcopy.el --- capability alist inheritance copy  -*- lexical-binding: t; -*-
 ;;
-;; WORKER_VM.md section 106.  An isolated VM inherits the
-;; creator's capabilities alist.  If the spine/entries are
-;; shared objects, a worker mutating an entry (setcdr to t)
-;; would silently re-grant the capability in the creator
-;; VM.  The fix copies spine and entry conses at creation
-;; (keys/values shared), like symbol_overrides.  This bench
-;; expects: worker entry mutation does NOT leak to main.
-;; On a pre-fix build the main-denied check fails.
+;; WORKER_VM.md sections 106/131/132.  An isolated VM
+;; inherits a spine copy of the creator's capabilities
+;; alist (106: entry mutation cannot leak a grant into
+;; the creator).  Section 132 additionally freezes a
+;; creation-time mask: the worker can setcdr its own
+;; entry or replace its caps variable (131 escalation
+;; shapes), but the mask still denies operations the
+;; creator had not granted.  This bench expects: worker
+;; publish/deliver denied by mask, main caps intact.
 
 (require 'cl-lib)
 
@@ -66,15 +67,17 @@
            (th (make-thread
                 (lambda ()
                   (setcdr (assq 'publish crdt-vm-capabilities) t)
-                  (buffer-publish-edits
-                   buf (capc--rename-hunks text1 "mid_func_name"
-                                           "final_func_name")
-                   'worker-copy (buffer-published-snapshot buf))
-                  (setq result (buffer-snapshot-text
-                                (buffer-published-snapshot buf))))
+                  (setq result
+                        (capc--try (lambda ()
+                                     (buffer-publish-edits
+                                      buf (capc--rename-hunks text1 "mid_func_name"
+                                                              "final_func_name")
+                                      'worker-copy (buffer-published-snapshot buf))))))
                 nil nil t)))
       (thread-join th)
-      (egr--check "capcopy-worker-published" text2 result)
+      (egr--check "capcopy-worker-mask-denied" 'error result)
+      (egr--check "capcopy-root-intact" text1
+                  (buffer-snapshot-text (buffer-published-snapshot buf)))
       ;; The mutation must not have leaked into main's VM.
       (egr--check "capcopy-main-entry-nil" nil
                   (cdr (assq 'publish crdt-vm-capabilities)))
@@ -98,7 +101,7 @@
                                                     nil nil 200)))))
                 nil nil t)))
       (thread-join th)
-      (egr--check "capcopy-worker-setq-nil-deliver" 'ok result))
+      (egr--check "capcopy-worker-mask-deliver-denied" 'error result))
     (let* ((result nil)
            (th (make-thread
                 (lambda ()
@@ -106,14 +109,14 @@
                   (setq result
                         (capc--try (lambda ()
                                      (buffer-publish-edits
-                                      buf (capc--rename-hunks text2
-                                                              "final_func_name"
-                                                              "done_func_name")
+                                      buf (capc--rename-hunks text1
+                                                              "mid_func_name"
+                                                              "final_func_name")
                                       'worker-v3
                                       (buffer-published-snapshot buf))))))
                 nil nil t)))
       (thread-join th)
-      (egr--check "capcopy-worker-setq-grants-publish" 'ok result)
+      (egr--check "capcopy-worker-mask-publish-denied" 'error result)
       (egr--check "capcopy-main-caps-intact" '((publish))
                   crdt-vm-capabilities))
     (setq crdt-vm-capabilities nil)

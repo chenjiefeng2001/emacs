@@ -5650,10 +5650,22 @@ crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
 
 /* Section 94: per-VM capability gate.  Nil caps means
    unrestricted (backwards compatible); a non-nil alist
-   whitelists only capabilities with non-nil values.  */
+   whitelists only capabilities with non-nil values.
+   Section 132: the creation-time mask (current_vm->cap_mask,
+   set only for isolated VMs) is consulted in addition, so a
+   worker that rewrites its own caps variable can tighten but
+   never loosen past the creator's grant at creation.  The main
+   VM's mask is never a cons, so main-VM behavior is unchanged.  */
 static void
 crdt_check_capability (const char *capname)
 {
+  Lisp_Object mask = current_vm->cap_mask;
+  if (CONSP (mask))
+    {
+      Lisp_Object mentry = Fassq (intern (capname), mask);
+      if (NILP (mentry) || NILP (XCDR (mentry)))
+	error ("crdt: capability denied in this VM: %s", capname);
+    }
   Lisp_Object caps = Vcrdt_vm_capabilities;
   if (NILP (caps))
     return;

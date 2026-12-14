@@ -9344,3 +9344,50 @@ section 84.
 
 Files: `bench/worker_vm/egwalk_capcopy.el` (variants 2
 and 3).  No C changes.
+
+### 132. Creation-time capability mask for isolated VMs (2026-12-14)
+
+Section 131 measured that an isolated worker can
+escalate itself past the creator's grant by rewriting
+its own caps variable.  Fix: freeze the creator's grant
+at VM creation into a C-side mask the worker cannot
+touch.  `struct emacs_vm_ctx` gains a `cap_mask` field
+(a spine copy of the creator's `crdt-vm-capabilities`,
+built in `vm_create_isolated` alongside the section 106
+copy and stored incrementally for GC safety; scanned as
+part of the VM root).  `crdt_check_capability` now
+consults the mask in addition to the mutable variable:
+a capability is allowed only if both allow it (nil
+variable = allow-all as before; non-cons mask = no
+mask, which covers the main VM and unrestricted
+creators).  Semantics: the mask is a creation-time
+snapshot -- a worker can tighten itself via its
+variable, never loosen past creation; re-granting means
+creating a new VM.  Subprocess children (sections
+113-117) run as their own main VM with no mask, so the
+voluntary self-limiting there is unchanged.
+
+Supersedes the escalation results of section 131 (and
+the worker-publish expectations of sections 94/105):
+all three escalation shapes are now denied by the mask
+in the worker -- entry mutation (sections 106/131
+variant 1), whole-variable nil (variant 2, deliver
+denied), whole-variable grants (variant 3, publish
+denied; CAS expected-root is still checked after the
+gate).  Benches updated accordingly: egwalk_capcopy
+(T1/V2/V3 now expect mask denials with root intact at
+text1), egwalk_cap (isolated reset-nil publish denied,
+root intact), egwalk_vmflow (worker publishes denied,
+root text1 and owner 'main unchanged, main still reads
+the root via section 91).  Main-VM matrices (cap2/cap3)
+unchanged.
+
+Results: capcopy / vmflow / cap / cap2 / cap3 bad=0;
+buffer suite 444/0/1 skipped; thread suite 58/0.
+
+Files: `src/lisp.h` (cap_mask field), `src/thread.c`
+(mask frozen in `vm_create_isolated`), `src/buffer.c`
+(mask consulted in `crdt_check_capability`),
+`bench/worker_vm/egwalk_capcopy.el`,
+`bench/worker_vm/egwalk_vmflow.el`,
+`bench/worker_vm/egwalk_cap.el` (expectations updated).

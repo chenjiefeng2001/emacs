@@ -74,7 +74,8 @@
                 (cap--try (lambda ()
                             (buffer-publish-edits buf hunks1 'main))))
     ;; Isolated thread VM: inherits the restricted alist at
-    ;; creation, resets its own slot to nil, publishes fine;
+    ;; creation (now also frozen as the section 132 mask), resets
+    ;; its own slot to nil, but the mask still denies publish;
     ;; main VM stays restricted afterwards.
     (setq crdt-vm-capabilities '((other . t)))
     (let* ((hunks2 (cap--rename-hunks text1 "mid_func_name"
@@ -85,15 +86,17 @@
            (th (make-thread
                 (lambda ()
                   (setq crdt-vm-capabilities nil)
-                  (buffer-publish-edits buf hunks2 'worker-iso
-                                        (buffer-published-snapshot buf))
                   (setq result
-                        (buffer-snapshot-text
-                         (buffer-published-snapshot buf))))
+                        (cap--try (lambda ()
+                                    (buffer-publish-edits
+                                     buf hunks2 'worker-iso
+                                     (buffer-published-snapshot buf))))))
                 nil nil t))
            (ret (thread-join th)))
       (ignore ret)
-      (egr--check "cap-thread-published" text2 result)
+      (egr--check "cap-thread-mask-denied" 'error result)
+      (egr--check "cap-root-intact-after-mask" text1
+                  (buffer-snapshot-text (buffer-published-snapshot buf)))
       (egr--check "cap-main-still-restricted" '((other . t))
                   crdt-vm-capabilities)
       (egr--check "cap-main-still-denied" 'error

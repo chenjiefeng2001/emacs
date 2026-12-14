@@ -66,11 +66,13 @@
                                                       "final_func_name")
                                'main r1))))
       ;; Isolated worker VM: inherits restricted alist, resets
-      ;; its own slot, chains two expected-root publishes.
+      ;; its own slot, but the section 132 creation mask still
+      ;; denies its publishes (root and owner unchanged).
       (let* ((result nil)
              (th (make-thread
                   (lambda ()
                     (setq crdt-vm-capabilities nil)
+                    (setq result (vmf--try (lambda ()
                     (buffer-publish-edits
                      buf (vmf--rename-hunks text1 "mid_func_name"
                                             "final_func_name")
@@ -79,15 +81,14 @@
                      buf (vmf--rename-hunks text2 "final_func_name"
                                             "done_func_name")
                      'worker-a (buffer-published-snapshot buf))
-                    (setq result (buffer-snapshot-text
-                                  (buffer-published-snapshot buf))))
+                    (buffer-snapshot-text (buffer-published-snapshot buf))))))
                   nil nil t)))
         (thread-join th)
-        (egr--check "vmflow-worker-final" text3 result)
+        (egr--check "vmflow-worker-mask-denied" 'error result)
         ;; Cross-VM visibility through the section 91 path.
-        (egr--check "vmflow-main-reads-root" text3
+        (egr--check "vmflow-main-reads-root" text1
                     (buffer-snapshot-text (buffer-snapshot buf)))
-        (egr--check "vmflow-owner" 'worker-a (buffer-owner-vm buf))
+        (egr--check "vmflow-owner" 'main (buffer-owner-vm buf))
         (egr--check "vmflow-main-caps-intact" '((deliver . t))
                     crdt-vm-capabilities)
         (egr--check "vmflow-main-still-denied" 'error

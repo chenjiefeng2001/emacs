@@ -278,6 +278,20 @@ vm_create_isolated (void)
 	= Fcons (Fcons (XCAR (entry), XCDR (entry)),
 		 vm->globals.f_Vcrdt_vm_capabilities);
     }
+  /* Section 132: freeze a second spine copy as the creation-time
+     mask.  crdt_check_capability consults it in addition to the
+     mutable variable above, so replacing or mutating the
+     variable in the worker can only tighten, never loosen.  The
+     field is stored incrementally so a GC triggered by Fcons
+     sees the partial list (the root was registered first).  */
+  vm->cap_mask = Qnil;
+  for (Lisp_Object tail = Vcrdt_vm_capabilities;
+       CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object entry = XCAR (tail);
+      vm->cap_mask
+	= Fcons (Fcons (XCAR (entry), XCDR (entry)), vm->cap_mask);
+    }
   return vm;
 }
 #endif /* HAVE_MPS */

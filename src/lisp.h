@@ -969,6 +969,16 @@ struct emacs_vm_ctx
      the VM's ambiguous GC root.  */
   Lisp_Object symbol_overrides;
 
+  /* Creation-time capability mask (WORKER_VM.md section 132): a
+     spine copy of the creating VM's `crdt-vm-capabilities' alist,
+     or nil when the creator was unrestricted.  Consulted by
+     crdt_check_capability in addition to the mutable per-VM
+     variable, so a worker can tighten but never loosen its
+     capabilities past what the creator granted at creation.
+     The main VM never has a mask (static zero is not a cons).
+     Scanned as part of the VM's GC root like symbol_overrides.  */
+  Lisp_Object cap_mask;
+
   /* Identity of this VM for per-VM buffer-local-value caches
      (WORKER_VM.md section 43).  0 for the main VM, which is static;
      assigned from a monotonic counter at creation under the global
