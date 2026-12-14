@@ -9391,3 +9391,21 @@ Files: `src/lisp.h` (cap_mask field), `src/thread.c`
 `bench/worker_vm/egwalk_capcopy.el`,
 `bench/worker_vm/egwalk_vmflow.el`,
 `bench/worker_vm/egwalk_cap.el` (expectations updated).
+
+### 133. Full sweep after the capability mask (2026-12-14)
+
+Capstone pass on current HEAD (after section 132): all
+51 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical to sections
+126/130: 50 runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3 by
+design (section 65 negative probe).
+
+The section 132 changes (cap_mask field, creation-time
+freeze, mask consultation) plus the three bench
+expectation updates compose cleanly with the whole
+tree: capability benches and thread suite included.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
