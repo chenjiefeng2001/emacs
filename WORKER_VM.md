@@ -10740,3 +10740,37 @@ Files: `src/bytecode.c` (bfiber registry, yield check
 in NEXT + loop head, resume entry, four DEFUNs +
 registrations), `bench/worker_vm/egwalk_bfiber.el`,
 `bench/worker_vm/egwalk_bfiber_run.sh` (new).
+
+### 181. Segment swap prototype: bench-context crash (2026-12-14)
+
+Section 179 step 2 (handler/specpdl segment swap)
+attempted on a scratch WSL build first: per-fiber
+specpdl array (51 entries, igc-rooted) + own handler
+sentinel; suspend saves specpdl/sentinel/handlerlist
+fields, resume swaps them in/out around exec.  A
+single-fiber scratch probe passed cleanly: yield
+inside unwind-protect + condition-case, signal caught
+in-fiber on resume 2, cleanup observed (`mid-cleaned
+t`), done, GC survived, clean free.
+
+The committed-bench port (segment scenario after the
+§180 interleave scenario, i.e. after prior fibers were
+created AND freed) segfaults (stack-smashing) during
+resume 2's signal handling, deterministically, in two
+runs; a trimmed variant (segment scenario only) hangs
+instead.  Removing the extra fiber-struct root
+registration did not change the crash.  Root cause
+not isolated in this slice -- suspects: handler
+act_rec/specpdl-index interplay when a registry slot
+is reused after free, or sentinel freelist state
+across generations.  Needs a gdb session, not more
+blind iteration.
+
+Repo reverted to the section 180 state (verified:
+bfiber bench green, thread suite 58/0); the segment
+scenario is NOT in the bench.  Section 180's
+limitation stands: do not yield inside
+condition-case/unwind-protect bodies.
+
+Files: none (reverted experiment; `WORKER_VM.md`
+records the result).
