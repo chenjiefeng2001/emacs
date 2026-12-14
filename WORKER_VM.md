@@ -9663,3 +9663,40 @@ simpler-to-drive API for bench use.
 Files: `src/buffer.c` (`crdt--fiber-schedule` +
 defsubr registration), `bench/worker_vm/egwalk_conccompare.el`
 (C-scheduler mode).
+
+### 142. Quantum sweep: scheduler placement is not the cost (2026-12-14)
+
+Section 141's attribution (per-round handler pushes /
+Ffuncall wrapper) is tested directly: sweep the
+scheduler quantum over 1/3/25/200 in egwalk_conccompare
+(both schedulers; 160 hunk-steps total).  Handler pushes
+drop from ~160 fiber-rounds at q=1 to 8 at q=200:
+
+  q=1:   seq 1.83 ms, Elisp fibers 8.30 ms, C fibers 10.28 ms
+  q=3:   seq 1.56 ms, Elisp fibers 7.69 ms, C fibers  9.08 ms
+  q=25:  seq 1.71 ms, Elisp fibers 7.97 ms, C fibers  8.94 ms
+  q=200: seq 1.82 ms, Elisp fibers 8.04 ms, C fibers 10.18 ms
+
+Quantum changes nothing (within noise, both
+schedulers) -- so per-round condition-case pushes are
+not the cost, correcting section 141's tentative
+attribution.  Per-step overhead over sequential is
+~39 us (Elisp) / ~50 us (C) -- the CPS generator
+machinery itself: each yield is a state-machine
+transition through several closure calls plus a
+catch/throw pair, on top of the ~13 us of real work.
+Section 112's 2-6 us bare-yield number was a trivial
+counter loop; a work-bearing CPS step costs an order
+more.  The C scheduler's small extra (~11 us/step) is
+consistent with the public Ffuncall wrapper (backtrace
+record + maybe_gc per call) vs the bytecode FUNCALL
+path, but both are dwarfed by CPS step cost.
+
+Roadmap consequence stands, sharpened: bytecode-level
+fibers (suspend/resume inside the evaluator, no CPS
+state closures per step) are the only version of this
+that removes the dominant cost; scheduler placement
+and quantum tuning are irrelevant at this granularity.
+
+Files: `bench/worker_vm/egwalk_conccompare.el`
+(CRDT_QUANTUM env for both schedulers).

@@ -19,6 +19,7 @@
 (defvar egr--bad 0)
 (defvar egr--files (string-to-number (or (getenv "CRDT_FILES") "8")))
 (defvar egr--lines (string-to-number (or (getenv "CRDT_LINES") "200")))
+(defvar egr--quantum (string-to-number (or (getenv "CRDT_QUANTUM") "3")))
 
 (defun egr--check (name expected actual)
   (unless (equal expected actual)
@@ -108,7 +109,7 @@
         (while (> remaining 0)
           (dotimes (f nfiles)
             (condition-case nil
-                (dotimes (_ 3) (iter-next (aref fibers f)))
+                (dotimes (_ egr--quantum) (iter-next (aref fibers f)))
               (iter-end-of-sequence (setq remaining (1- remaining)))))))
       (check-branches "fiber" branches)
       (princ (format "CRDT|conc-fiber|files=%d|hunks=%d|ms=%.3f|bad=%d\n"
@@ -131,7 +132,7 @@
                                (aset branches idx snap)
                                (iter-yield idx))
                              'done))))))
-      (let ((res (crdt--fiber-schedule fibers 3)))
+      (let ((res (crdt--fiber-schedule fibers egr--quantum)))
         (egr--check "conc-cfiber-results" t
                     (cl-every (lambda (v) (eq v 'done)) (append res nil))))
       (check-branches "cfiber" branches)
