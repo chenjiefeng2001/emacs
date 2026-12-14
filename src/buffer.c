@@ -2209,10 +2209,27 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
 			  ptrdiff_t lendel, ptrdiff_t lenins)
 {
   bool had_before = b->text->rope_before_valid;
-  b->text->rope_before_valid = false;
+  /* The before-record is not consumed here.  Chunked operations
+     (replace-buffer-contents, process decoding) signal
+     after-change per chunk under a single prepare; on a
+     successful apply below we refresh the record instead, so
+     later chunks of the same operation stay incremental.
+     Every drop path clears it via buffer_rope_drop.  The
+     pre_modiff == rope_modiff gate plus the size checks below
+     remain the safety net (WORKER_VM.md section 125).  */
 
   /* Nothing to maintain until the first snapshot has built the rope.  */
   if (!b->text->rope_valid)
+    return;
+
+  /* Duplicate-signal dedupe: some paths signal the same change
+     twice (process output insertion plus the decode insert, for
+     example).  The first signal applied the change and set
+     rope_modiff to the current chars_modiff; a genuine new edit
+     always bumps chars_modiff before signaling, so equality
+     here means this signal is already reflected in the rope.
+     (WORKER_VM.md section 125.)  */
+  if (b->text->rope_modiff == b->text->chars_modiff)
     return;
 
   if (!had_before
@@ -2267,6 +2284,12 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
 
   b->text->rope = joined;
   b->text->rope_modiff = b->text->chars_modiff;
+  /* Refresh the before-record (see the note at function entry)
+     so a following chunk of the same operation, or a later
+     bare after-change, can apply incrementally as long as the
+     rope is still in sync. */
+  b->text->rope_pre_modiff = b->text->chars_modiff;
+  b->text->rope_before_valid = true;
   b->text->rope_edit_count++;
 }
 

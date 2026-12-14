@@ -9094,3 +9094,59 @@ measured here).
 Files: `src/insdel.c` (record before-change state in
 the inhibit branch), `bench/worker_vm/egwalk_ropebypass.el`,
 `bench/worker_vm/egwalk_ropebypass_run.sh` (new).
+
+### 125. Bare insert paths: duplicate-signal dedupe (2026-12-14)
+
+Completes section 124's audit with the remaining
+Lisp-visible bulk paths (establish rope, apply,
+snapshot, rebuild delta): insert-file-contents 0;
+replace-buffer-contents 1; process output 1 (both
+multibyte-decode and unibyte/raw branches); *Messages*
+1.  Text stayed correct in all cases -- rebuilds are a
+cost fallback, never a correctness issue.
+
+Instrumentation on a scratch build (per-call logging in
+`buffer_rope_after_change`, since removed) showed the
+process case precisely: one 11-char insertion produced
+the identical signal `(3601, 0, 11)` twice.  The first
+applied cleanly (rope 3600 -> 3611 chars); the second
+double-applied and failed the joined-size check
+(3622 != 3611), dropping the rope.  replace-buffer-
+contents has the same shape (per-chunk signals plus a
+net-range signal; a tiny same-spot edit, which produces
+one signal, was already delta 0).
+
+Two fixes in `buffer_rope_after_change`, both keeping
+the existing safety gates (pre_modiff == rope_modiff,
+bounds and joined-size checks):
+
+  1. Refresh, don't consume: on successful apply,
+     `rope_pre_modiff` is refreshed to chars_modiff and
+     the before-record stays valid, so chunked
+     operations under one prepare stay incremental.
+  2. Duplicate-signal dedupe: at entry, if
+     rope_modiff == chars_modiff the rope already
+     reflects current text and the signal is skipped.
+     A genuine new edit always bumps chars_modiff
+     before signaling, so equality can only mean
+     "already applied"; an unaccounted edit (no signal)
+     still mismatches at the next prepare and drops.
+
+After: ifc / rbc / proc all delta 0.  *Messages* stays
+at 1, now with the reason measured: buffer-local
+before/after-change hooks in *Messages* fire 0/0 times
+for `(message ...)` -- the C message insertion emits no
+modification signals at all, so no hook-side fix can
+maintain its rope.  Signaling there would change
+message-path behavior and cost for a buffer whose
+snapshots are diagnostic-only; left as the documented
+remaining trigger (the section 124 bench asserts it).
+
+Regressions: section 124 bench unchanged (leaf-limit
+drop still exactly 1), section 123 bench unchanged,
+buffer suite 444/0/1 skipped, thread suite 58/0.
+
+Files: `src/buffer.c` (refresh + dedupe in
+`buffer_rope_after_change`),
+`bench/worker_vm/egwalk_ropebare.el`,
+`bench/worker_vm/egwalk_ropebare_run.sh` (new).
