@@ -10867,3 +10867,30 @@ egwalk_bfiberwork (183).
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 185. Bytecode-fiber cancel latency (2026-12-14)
+
+Section 122's measurement (per-fiber cancel notice,
+scheduler-visible) for bytecode fibers: bodies check
+the shared cell per hunk (while loop, no try/catch
+around yields per section 182's guard), main sets the
+cell after 0-4 pre-steps and resumes fibers one at a
+time recording done-return times.  30 rounds, two
+runs each:
+
+  N=8:  p50 0.0067-0.0086 ms, max 0.024-0.147 ms
+  N=64: p50 0.0436-0.0515 ms, max 0.109-0.175 ms
+
+Against CPS fibers: interpreted p50 0.043 ms (N=8) /
+0.24-0.30 ms (N=64) from sections 122/138/176;
+byte-compiled CPS p50 0.0105 / 0.063 ms (section 176).
+Bytecode fibers roughly match compiled CPS cancel
+latency (slightly ahead at both sizes) while also
+winning work throughput (section 183) -- the resume
+cost is one DEFUN call + state swap, and notice
+happens at the body's own next cell check exactly as
+with CPS fibers.  All results `cancelled' as expected,
+branches frozen, bases intact, bad=0.
+
+Files: `bench/worker_vm/egwalk_bfiberlat.el`,
+`bench/worker_vm/egwalk_bfiberlat_run.sh` (new).
