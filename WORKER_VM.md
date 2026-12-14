@@ -11711,3 +11711,30 @@ resume path with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 218. Deep-started 512-fiber scan measure (2026-12-15)
+
+Section 213 deferred the cap-raise decision pending
+exactly this measure.  Scratch build (registry raised
+to 512 in the WSL copy only, repo untouched, restored
+and bfibercap bench green after): fibers suspended at
+compiled recursion depth 200 (faulting real stack
+pages), tiers 64/128/256/512 all complete on the
+section 215/216-fixed code (create-ms cumulative
+1.005/1.410/4.520/20.836; deep-resume cumulative
+1.533/7.456/15.880/49.523; mean forced-GC ms
+0.004/0.008/0.010/0.009).  No eval-depth failure at
+512 (the section 215 death is gone), and GC root
+scanning stays flat even with 512 deeply-started
+fibers' arenas faulted in.
+
+Creation is the only superlinear term (~40 us/fiber
+cumulative at 512, slot scan plus registration).
+Verdict: raising the cap to 512 is justified on this
+evidence; arena virtual size (~8 MiB/fiber) remains
+the memory bound, not GC scan time.  Implementation
+follows as the next slice; this section changed no
+repo files.
+
+Files: none (reverted experiment; `WORKER_VM.md`
+records the result).
