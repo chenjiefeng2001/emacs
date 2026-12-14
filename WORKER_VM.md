@@ -10484,3 +10484,39 @@ New since section 170 and green: egwalk_cpscount
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 173. Bytecode loop/call costs: switch budget (2026-12-14)
+
+Cost inputs for the bytecode-fiber design (sections
+147/157/166/171): interpreted vs byte-compiled loop
+and funcall rates, 2M iterations, two runs:
+
+  interpreted loop iteration:   338-378 ns
+  byte-compiled loop iteration:  27-28 ns
+  interpreted funcall+inc:       1.60-1.69 us
+  byte-compiled funcall+inc:     0.123-0.135 us
+
+(Bench files load interpreted -- no .elc -- matching
+sections 140-171's conditions; production byte-compiled
+code runs ~12x faster per loop iteration.)
+
+Design budget: a bytecode-fiber switch replaces the
+CPS per-atom closure calls (~1.3 us/atom, ~20 atoms
+per work step in section 140's body) with ordinary
+bytecode execution plus one save/restore of evaluator
+state per yield (stack pointer, pc, handler stack,
+specpdl depth, backtrace link -- pointer-sized swaps,
+no allocation in the fast path).  If the switch costs
+on the order of a compiled funcall (~0.13 us) plus
+state splicing, a work-bearing step lands at
+~work + 0.2-0.5 us vs today's ~work + ~39 us
+(section 142).  The remaining engineering risk is
+not the switch cost but state completeness:
+conditions (handler stack), unwind-protect specpdl
+entries, and buffer/context state must all suspend
+and resume exactly -- the same class of discipline
+as the section 87/98 unwind work.  Results exact in
+all variants, bad=0 both runs.
+
+Files: `bench/worker_vm/egwalk_bcloop.el`,
+`bench/worker_vm/egwalk_bcloop_run.sh` (new).
