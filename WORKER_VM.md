@@ -9933,3 +9933,32 @@ subprocess spawn.
 
 Files: `bench/worker_vm/egwalk_spawncost.el`,
 `bench/worker_vm/egwalk_spawncost_run.sh` (new).
+
+### 151. Isolated-VM pool: reuse beats spawn-per-task (2026-12-14)
+
+Section 150 priced isolated-VM creation at ~0.47 ms.
+The pool alternative: create N isolated workers once,
+each looping on its own channel pair (task in, result
+out -- a single shared channel would echo tasks back
+to the sender, measured the hard way), applying hunks
+to snapshot branches and returning final texts.
+
+Pool of 8 created in 3.2-5.3 ms total (consistent with
+8 x section 150 spawn cost).  200 round-robin tasks
+(each: 20 hunks on the shared base snapshot):
+
+  total 0.062-0.066 s; per-task round trip
+  p50 0.25-0.28 ms, p95 0.38 ms, max ~8.3 ms
+  (first-task warmup outlier in both runs).
+
+Per-task latency is dominated by the work itself
+(20 hunks ~ 0.26 ms at section 140's sequential rate);
+channel round-trip overhead is small by comparison.
+Spawn-per-task would add ~0.47 ms creation to every
+task -- roughly tripling per-task latency at this
+work size -- while the pool pays it once.  All 200
+results byte-identical, workers stop cleanly on
+`stop', base intact, bad=0 both runs.
+
+Files: `bench/worker_vm/egwalk_vmpool.el`,
+`bench/worker_vm/egwalk_vmpool_run.sh` (new).
