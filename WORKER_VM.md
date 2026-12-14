@@ -10700,3 +10700,43 @@ semantics; cancel latency stays O(1) steps via the
 section 145 cell check between switches.
 
 Files: none (design spike; `WORKER_VM.md` records it).
+
+### 180. Bytecode fiber prototype: private arenas, loop-top yield (2026-12-14)
+
+Section 179's step 1, implemented: `crdt--bfiber-*' in
+src/bytecode.c.  Each fiber owns a private
+bc_thread_state arena (init_bc_thread on xzalloc'd
+state), registered as an MPS root (igc_register_vm_root,
+section 132 pattern; destroyed at free).  FUN and yield
+values are kept in a staticpro'd roots vector.
+`crdt--bfiber-yield' sets a flag the dispatch loop
+honors at its head (switch build) and in the threaded
+NEXT macro: save top/pc into the fiber, return without
+popping the frame chain.  Resume swaps current_thread
+->bc to the fiber's arena, re-enters exec_byte_code,
+and jumps straight back to the loop with saved
+top/pc.  MPS only (non-MPS builds error at creation,
+like isolated VMs).
+
+Bench (egwalk_bfiber): two fibers interleave with
+exact yield sequences (0,1,3,6,10 and 0,10,20) under
+garbage-collect between every resume; finals correct;
+empty-step cost 0.59-0.68 us/step (byte-compiled body,
+one DEFUN resume per segment) vs CPS empty yield
+2.2 us (section 147) -- and that CPS number was for a
+trivial while loop, while work-bearing CPS steps cost
+far more (sections 142/147).  Buffer/thread suites
+444/0/1 and 58/0; fiber/conccompare/fiberlat benches
+unchanged green.
+
+Limitations (by design, section 179): no
+handler/specpdl segment swap yet -- do not yield
+inside condition-case/unwind-protect bodies; registry
+is a fixed 64-slot C array with integer handles
+(bench scope); NEXT-macro check adds one predictable
+branch per opcode even when no fiber is active.
+
+Files: `src/bytecode.c` (bfiber registry, yield check
+in NEXT + loop head, resume entry, four DEFUNs +
+registrations), `bench/worker_vm/egwalk_bfiber.el`,
+`bench/worker_vm/egwalk_bfiber_run.sh` (new).

@@ -491,6 +491,35 @@ valid_sp (struct bc_thread_state *bc, Lisp_Object *sp)
    arguments in ARGS are pushed on the stack according to
    ARGS_TEMPLATE before executing FUN.  */
 
+/* Section 180: bytecode fibers (prototype).  Each fiber owns a
+   private bc_thread_state arena; a yield requested by
+   `crdt--bfiber-yield' is honored at the top of the dispatch
+   loop (switch build) and in the threaded NEXT macro, saving
+   top/pc and returning from exec_byte_code without popping
+   the fiber's frame chain.  Resume re-enters exec_byte_code
+   and jumps straight back into the loop.  MPS only: fiber
+   arenas are registered as GC roots like VM contexts
+   (section 132 pattern), and fun/yield values are kept in a
+   staticpro'd roots vector.  Handler/specpdl segments are
+   NOT yet swapped (section 179 step 2): fibers must not be
+   suspended inside condition-case/unwind-protect bodies.  */
+struct crdt_bfiber
+{
+  struct bc_thread_state *bc;
+  Lisp_Object fun;
+  Lisp_Object *saved_top;
+  unsigned char const *saved_pc;
+  Lisp_Object yield_value;
+  bool yield_requested;
+  bool suspended;
+  bool started;
+  bool done;
+};
+static struct crdt_bfiber *crdt_bfiber_registry[64];
+static struct crdt_bfiber *crdt_bfiber_current;
+static Lisp_Object crdt_bfiber_roots;
+static bool crdt_bfiber_roots_init;
+
 Lisp_Object
 exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 		ptrdiff_t nargs, Lisp_Object *args)
@@ -526,6 +555,15 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
   Lisp_Object *vectorp = XVECTOR (vector)->contents;
 
   EMACS_INT max_stack = XFIXNAT (maxdepth);
+  unsigned char const *bytestr_data;
+  if (crdt_bfiber_current && crdt_bfiber_current->saved_pc
+      && EQ (crdt_bfiber_current->fun, fun))
+    {
+      top = crdt_bfiber_current->saved_top;
+      pc = crdt_bfiber_current->saved_pc;
+      bytestr_data = SDATA (bytestr);
+      goto bfiber_loop;
+    }
   Lisp_Object *frame_base = bc->fp->next_stack;
   struct bc_frame *fp = (struct bc_frame *)(frame_base + max_stack);
 
@@ -543,7 +581,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
   bc->fp = fp;
 
   top = frame_base - 1;
-  unsigned char const *bytestr_data = SDATA (bytestr);
+  bytestr_data = SDATA (bytestr);
   pc = bytestr_data;
 
   /* ARGS_TEMPLATE is composed of bit fields:
@@ -566,8 +604,17 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
     for (ptrdiff_t i = nargs - rest; i < nonrest; i++)
       PUSH (Qnil);
 
+ bfiber_loop:
   while (true)
     {
+      if (crdt_bfiber_current && crdt_bfiber_current->yield_requested)
+	{
+	  crdt_bfiber_current->saved_top = top;
+	  crdt_bfiber_current->saved_pc = pc;
+	  crdt_bfiber_current->yield_requested = false;
+	  crdt_bfiber_current->suspended = true;
+	  return Qnil;
+	}
       ptrdiff_t op;
       ptrdiff_t arg;
       enum handlertype type;
@@ -596,7 +643,13 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
       /* NEXT is invoked at the end of an instruction to go to the
 	 next instruction.  It is either a computed goto, or a
 	 plain break.  */
-#define NEXT goto *(targets[op = FETCH])
+#define NEXT do { if (crdt_bfiber_current && crdt_bfiber_current->yield_requested) \
+    { crdt_bfiber_current->saved_top = top; \
+      crdt_bfiber_current->saved_pc = pc; \
+      crdt_bfiber_current->yield_requested = false; \
+      crdt_bfiber_current->suspended = true; \
+      return Qnil; } \
+    goto *(targets[op = FETCH]); } while (0)
       /* FIRST is like NEXT, but is only used at the start of the
 	 interpreter body.  In the switch-based interpreter it is the
 	 switch, so the threaded definition must include a semicolon.  */
@@ -1833,6 +1886,104 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 #endif
 
 
+DEFUN ("crdt--bfiber-new", Fcrdt__bfiber_new, Scrdt__bfiber_new, 1, 1, 0,
+       doc: /* Create a bytecode fiber running FUN (a byte-code closure).  Return its index (0-63).  Internal bench use (WORKER_VM.md section 180).  */)
+  (Lisp_Object fun)
+{
+#ifndef HAVE_MPS
+  error ("bfibers require the MPS garbage collector");
+#else
+  if (!crdt_bfiber_roots_init)
+    {
+      crdt_bfiber_roots = make_vector (128, Qnil);
+      staticpro (&crdt_bfiber_roots);
+      crdt_bfiber_roots_init = true;
+    }
+  for (int i = 0; i < 64; i++)
+    if (!crdt_bfiber_registry[i])
+      {
+	struct crdt_bfiber *f = xzalloc (sizeof *f);
+	f->bc = xzalloc (sizeof *f->bc);
+	init_bc_thread (f->bc);
+	igc_register_vm_root (f->bc->stack, BC_STACK_SIZE, "bfiber");
+	f->fun = fun;
+	ASET (crdt_bfiber_roots, 2 * i, fun);
+	crdt_bfiber_registry[i] = f;
+	return make_fixnum (i);
+      }
+  error ("bfiber registry full");
+#endif
+}
+
+DEFUN ("crdt--bfiber-yield", Fcrdt__bfiber_yield, Scrdt__bfiber_yield, 1, 1, 0,
+       doc: /* Suspend the current bytecode fiber, yielding VALUE to its resumer.  Internal bench use (WORKER_VM.md section 180).  */)
+  (Lisp_Object value)
+{
+  if (!crdt_bfiber_current)
+    error ("bfiber yield outside fiber");
+  crdt_bfiber_current->yield_value = value;
+  crdt_bfiber_current->yield_requested = true;
+  return Qnil;
+}
+
+DEFUN ("crdt--bfiber-resume", Fcrdt__bfiber_resume, Scrdt__bfiber_resume, 1, 1, 0,
+       doc: /* Resume bytecode fiber INDEX for one segment.  Return (yield VAL) or (done RESULT).  Internal bench use (WORKER_VM.md section 180).  */)
+  (Lisp_Object idx)
+{
+#ifndef HAVE_MPS
+  error ("bfibers require the MPS garbage collector");
+#else
+  CHECK_FIXNUM (idx);
+  ptrdiff_t i = XFIXNUM (idx);
+  struct crdt_bfiber *f = (i >= 0 && i < 64) ? crdt_bfiber_registry[i] : NULL;
+  if (!f)
+    error ("invalid bfiber index");
+  if (f->done)
+    error ("bfiber already done");
+  struct bc_thread_state *saved_bc = current_thread->bc;
+  struct crdt_bfiber *saved_cur = crdt_bfiber_current;
+  current_thread->bc = f->bc;
+  crdt_bfiber_current = f;
+  f->started = true;
+  f->suspended = false;
+  Lisp_Object tmpl = AREF (f->fun, CLOSURE_ARGLIST);
+  Lisp_Object r = exec_byte_code (f->fun, XFIXNUM (tmpl), 0, NULL);
+  crdt_bfiber_current = saved_cur;
+  current_thread->bc = saved_bc;
+  if (f->suspended)
+    {
+      ASET (crdt_bfiber_roots, 2 * i + 1, f->yield_value);
+      return list2 (intern ("yield"), f->yield_value);
+    }
+  f->done = true;
+  return list2 (intern ("done"), r);
+#endif
+}
+
+DEFUN ("crdt--bfiber-free", Fcrdt__bfiber_free, Scrdt__bfiber_free, 1, 1, 0,
+       doc: /* Free bytecode fiber INDEX.  Internal bench use (WORKER_VM.md section 180).  */)
+  (Lisp_Object idx)
+{
+  CHECK_FIXNUM (idx);
+  ptrdiff_t i = XFIXNUM (idx);
+  if (i >= 0 && i < 64 && crdt_bfiber_registry[i])
+    {
+      struct crdt_bfiber *f = crdt_bfiber_registry[i];
+#ifdef HAVE_MPS
+      igc_destroy_root_with_start (f->bc->stack);
+#endif
+      free_bc_thread (f->bc); /* frees bc struct under MPS too */
+      xfree (f);
+      crdt_bfiber_registry[i] = NULL;
+      if (crdt_bfiber_roots_init)
+	{
+	  ASET (crdt_bfiber_roots, 2 * i, Qnil);
+	  ASET (crdt_bfiber_roots, 2 * i + 1, Qnil);
+	}
+    }
+  return Qnil;
+}
+
 /* `args_template' has the same meaning as in exec_byte_code() above.  */
 Lisp_Object
 get_byte_code_arity (Lisp_Object args_template)
@@ -1854,6 +2005,10 @@ syms_of_bytecode (void)
 
   defsubr (&Sbyte_code);
   defsubr (&Sinternal_stack_stats);
+  defsubr (&Scrdt__bfiber_new);
+  defsubr (&Scrdt__bfiber_yield);
+  defsubr (&Scrdt__bfiber_resume);
+  defsubr (&Scrdt__bfiber_free);
 
 #ifdef BYTE_CODE_METER
 
