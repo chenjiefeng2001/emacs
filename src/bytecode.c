@@ -2160,6 +2160,13 @@ crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 		error ("invalid bfiber index");
 	if (f->done)
 		error ("bfiber already done");
+	/* Section 234: refuse re-resuming a fiber already on
+	   the live chain (self-resume, or resuming an outer
+	   resumer from an inner body): segment state would be
+	   overwritten while its exec frame is live.  */
+	for (struct crdt_bfiber *p = crdt_bfiber_current; p; p = p->res_cur)
+	  if (p == f)
+	    error ("bfiber already running");
 	struct bc_thread_state *saved_bc = current_thread->bc;
 	struct crdt_bfiber *saved_cur = crdt_bfiber_current;
 	f->res_bc = saved_bc;

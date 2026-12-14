@@ -12064,3 +12064,29 @@ New since section 231 and green: egwalk_bfibernestsched
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 234. Refuse resuming running-chain fibers (2026-12-15)
+
+Probe first: a fiber body resuming itself by index
+aborted the process on the second resume (segment
+state overwritten under its live exec frame; scratch
+process died after the first yield).  Resuming an
+outer resumer from an inner body had the same shape.
+
+Fix: crdt_bfiber_resume_one walks the live chain
+(crdt_bfiber_current through res_cur links, the
+section 228 walk) and signals "bfiber already
+running" if the target is on it -- self or any outer
+resumer.  The in-body error takes the section 193
+path in both cases.
+
+Bench (egwalk_bfiberselfresume): self-resume refused
+with the running message, fiber marked done, main
+frees it; nested inner-resumes-outer refused,
+propagates inner->outer->main, both fibers intact
+and freeable from main, main state healthy.  Exact
+twice; suites buffer 444/0/1, thread 58/0 green.
+
+Files: `src/bytecode.c` (resume_one chain check),
+`bench/worker_vm/egwalk_bfiberselfresume.el`,
+`bench/worker_vm/egwalk_bfiberselfresume_run.sh` (new).
