@@ -11571,3 +11571,30 @@ untouched; no repo changes needed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 213. Bfiber registry cap scaling audit (2026-12-15)
+
+The registry is a flat 64-slot array and every live
+fiber registers its 512K-word bc stack arena
+(BC_STACK_SIZE, ~8 MiB virtual) as an MPS root.
+Scaling tiers (bodies started once before measuring),
+two runs (create-ms cumulative / mean forced-GC ms
+over 5 collections): live=1: 0.013-0.018 / 0.001-0.002;
+8: 0.043-0.083 / 0.001-0.002; 32: 0.204-0.206 /
+0.003-0.005; 64: 0.419-0.465 / 0.005.  The 65th
+creation signals an error; 500 create/resume/free
+churn cycles cost 9.3-11.0 ms (~20 us/cycle).
+
+So at <=64 started fibers neither creation (~7 us
+per fiber cumulative at the top tier) nor GC root
+scanning is the binding constraint -- the cap is a
+static array bound, not a measured cliff.  Raising
+it (array, roots vector, bound checks) is mechanical,
+but this audit does not justify a specific new number:
+scan cost with hundreds of deeply-started fibers
+(faulted arena pages far beyond first frames) is
+unmeasured.  Deferred until that measure exists;
+characterization only, no C changes.
+
+Files: `bench/worker_vm/egwalk_bfibercap.el`,
+`bench/worker_vm/egwalk_bfibercap_run.sh` (new).
