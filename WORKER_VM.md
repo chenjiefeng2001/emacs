@@ -9447,3 +9447,21 @@ buffer suite green there too.
 
 Files: `src/pdumper.c` (hashes + dump_buffer fields),
 `src/igc.c` (hashes + fix_buffer tracing).
+
+### 135. Full sweep after the CHECK_STRUCTS fixes (2026-12-14)
+
+Capstone pass on current HEAD (after section 134): all
+51 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical to sections
+126/130/133: 50 runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3 by
+design (section 65 negative probe).
+
+The section 134 changes (struct-hash refresh,
+dump_buffer fields, igc fix_buffer tracing) compose
+cleanly with the whole tree, including the GC-stress
+benches (gc_cost, leak, parseleak, owner).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
