@@ -11502,3 +11502,38 @@ New since section 206 and green: egwalk_bfiberdebug
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 210. Rope rebuild census over mixed operations (2026-12-15)
+
+Extends section 124's hook-bypass audit to a census:
+per operation on a fresh buffer with the rope already
+built by a baseline snapshot, the delta of
+`buffer-snapshot-rope-rebuilds' over the operation
+plus a following snapshot must be 0, and snapshot text
+must equal the widened buffer text.  Twelve
+operations, all delta=0 twice, texts exact:
+
+  insert, delete-region, replace-match,
+  erase-buffer+insert, undo (explicit boundaries --
+  batch inserts coalesce into one undo group
+  otherwise), set-text-properties, add-text-properties,
+  inhibit-modification-hooks insert (section 124
+  path), multibyte insert, replace-buffer-contents
+  (chunked signals, section 125 refresh path),
+  narrow-only snapshot (snapshots ignore narrowing),
+  narrow+insert+widen.
+
+So after sections 124/125/127 the remaining rebuild
+triggers are only the first snapshot per buffer, the
+periodic leaf-limit safety drop, and defensive
+mismatch drops in buffer_rope_after_change -- no
+ordinary editing path bypasses the incremental rope.
+That closes the audit side of the gap-buffer question
+(section 81): the incremental layer already captures
+the snapshot cost; migrating main storage remains the
+multi-week remainder, not a rebuild fix.
+
+Bench-only slice (egwalk_ropecensus).
+
+Files: `bench/worker_vm/egwalk_ropecensus.el`,
+`bench/worker_vm/egwalk_ropecensus_run.sh` (new).
