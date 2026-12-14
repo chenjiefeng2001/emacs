@@ -10122,3 +10122,41 @@ New since section 156 and green: egwalk_fiberatoms
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 159. vm_create_isolated breakdown: BLV inherit dominates (2026-12-14)
+
+Section 150 priced isolated-VM creation at ~0.47 ms
+p50 end-to-end.  Scratch instrumentation (WSL copy
+only, restored after; accumulators + temporary
+accessor, 300 creations averaged):
+
+  alloc + globals copy:      1.8-3.5 us
+  blv_vm_cache_inherit:      ~917 us  <-- 98%
+  MPS root registration:     ~12 us
+  symbol_overrides copy:     0.1-0.3 us
+  capability spine copy:     0.2-0.3 us
+  capability mask copy:      0.1-0.2 us
+
+(Instrumented totals run higher than section 150's
+p50 -- mean vs median plus GC from the copy loops --
+but the phase attribution is unambiguous.)
+
+blv_vm_cache_inherit (data.c) walks the entire symbol
+table with map_obarray, cloning the creator's loaded
+BLV cache entry for every localized symbol, to
+preserve the slot invariant (forwarding slot value ==
+loaded valcell's value) in the new VM.  The scan is
+O(all symbols) while only a few hundred typically
+have loaded caches.  Optimization candidates, for a
+future slice: maintain a registry of symbols with
+loaded creator caches (append in blv_vm_cache_for) and
+inherit only those, or clone lazily on first cache
+access in the new VM (needs care with the invariant
+at data.c:154-160: an unload before clone would write
+the creator's local value into the shared default
+cell).  Registry approach looks safest: creation cost
+drops from ~0.9 ms to ~10-20 us, making isolated spawn
+~50 us end-to-end.
+
+Files: none (scratch instrumentation on a WSL copy,
+removed; `WORKER_VM.md` records the result).
