@@ -9962,3 +9962,29 @@ results byte-identical, workers stop cleanly on
 
 Files: `bench/worker_vm/egwalk_vmpool.el`,
 `bench/worker_vm/egwalk_vmpool_run.sh` (new).
+
+### 152. Pool-size scaling: flat under the global lock (2026-12-14)
+
+Section 151's pool at sizes 1/2/4/16 (200 tasks each,
+same session): creation 2.6/4.7/4.1/24.6 ms; totals
+0.141/0.139/0.165/0.152 s; per-task p50
+0.43/0.43/0.42/0.43 ms.  Throughput and latency are
+flat in pool size -- the global lock serializes the
+workers' Lisp work, so additional workers only add
+handoff partners, not parallelism.  (Absolute values
+drift between sessions -- section 151's pool-8 run
+measured 0.062 s total -- so only within-session
+comparisons are meaningful: 1 worker is as fast as 16
+here, and creation cost grows linearly with pool size
+for no throughput gain.)
+
+For the roadmap: pool sizing under the global lock
+should be minimal (1-2 workers for latency hiding
+during I/O waits, not for CPU throughput); real
+parallelism needs the lock-free C paths (deliver/
+publish internals already run as single C calls) or
+subprocesses.  All runs bad=0.
+
+Files: none (measurement pass over
+`bench/worker_vm/egwalk_vmpool.el` at CRDT_POOL=
+1/2/4/16; `WORKER_VM.md` records the result).
