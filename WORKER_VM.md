@@ -10598,3 +10598,25 @@ branches, bad=0).
 
 Files: none (measurement over a byte-compiled copy in
 /tmp; `WORKER_VM.md` records the result).
+
+### 177. Compiled thread cancel latency: unchanged (2026-12-14)
+
+Section 176 compiled the fiber bench; do the same for
+section 137's thread bench (paired same-session):
+
+  compiled threadlat:    p50 7.66 ms, p95 9.66 ms
+  interpreted threadlat: p50 7.30 ms, p95 9.22 ms
+
+No improvement (min improves 2.94 -> 0.48 ms, medians
+identical within noise): thread cancel latency is
+sleep-quantum + lock-handoff bound (2 ms sleep per
+hunk, 8 threads timesharing), not code-speed bound.
+Production gaps therefore stand roughly as section
+176 computed: compiled fibers p50 0.0105 ms (N=8) /
+0.063 ms (N=64) vs compiled threads ~7.7 ms -- two
+to three orders of magnitude, from scheduling
+structure rather than interpretation.  Semantics
+unchanged, bad=0.
+
+Files: none (measurement over a byte-compiled copy in
+/tmp; `WORKER_VM.md` records the result).
