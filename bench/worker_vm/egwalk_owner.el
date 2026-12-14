@@ -90,5 +90,16 @@
         (garbage-collect)
         (egr--check "after-kill-gc-root" base-text
                     (buffer-snapshot-text (buffer-published-snapshot buf))))))
+  ;; Section 129: owner setter is publish-gated.
+  (setq crdt-vm-capabilities '((deliver . t)))
+  (egr--check "owner-setter-denied" 'error
+              (condition-case nil
+                  (progn (set-buffer-owner-vm buf 'thief) 'no-error)
+                (error 'error)))
+  (egr--check "owner-setter-denied-intact" 'main (buffer-owner-vm buf))
+  (setq crdt-vm-capabilities '((publish . t)))
+  (egr--check "owner-setter-allowed" 'main
+              (set-buffer-owner-vm buf 'main))
+  (setq crdt-vm-capabilities nil)
   (princ (format "CRDT|owner|lines=%d|bad=%d\n" egr--lines egr--bad))
   (princ (format "CRDT|done|bad=%d\n" egr--bad)))

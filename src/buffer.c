@@ -5836,10 +5836,14 @@ Internal bench use (WORKER_VM.md section 89).  */)
 
 DEFUN ("set-buffer-owner-vm", Fset_buffer_owner_vm, Sset_buffer_owner_vm, 2, 2, 0,
        doc: /* Record OWNER as the write-owner identity of BUFFER; return OWNER.
-Internal bench use (WORKER_VM.md section 89).  */)
+Publish-gated like the other root writers (section 129):
+ownership is the anchor of the section 82 handoff protocol,
+so a deliver-only VM must not be able to claim it.
+Internal bench use (WORKER_VM.md sections 89/129).  */)
   (Lisp_Object buffer, Lisp_Object owner)
 {
   CHECK_BUFFER (buffer);
+  crdt_check_capability ("publish");
   XBUFFER (buffer)->owner_vm_ = owner;
   return owner;
 }

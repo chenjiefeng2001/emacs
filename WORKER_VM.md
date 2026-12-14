@@ -9251,3 +9251,33 @@ Files: `src/buffer.c` (EXPECTED argument + checks in
 `bench/worker_vm/egwalk_pubroot.el` (pubcas section,
 clear passes EXPECTED), `bench/worker_vm/egwalk_cap2.el`,
 `bench/worker_vm/egwalk_owner.el` (pass EXPECTED).
+
+### 129. Publish gate on the owner setter (2026-12-14)
+
+Audit spillover from section 128: `set-buffer-owner-vm`
+(also section 89) was the last ungated writer in the
+published-root cluster.  Ownership anchors the section
+82 handoff protocol, and `buffer-publish-edits` itself
+is publish-gated when it records an owner -- so the raw
+setter letting a deliver-only VM claim ownership for
+itself was a discipline hole of the same shape as
+sections 121/128.  It now starts with
+`crdt_check_capability ("publish")`.  The getter
+`buffer-owner-vm` stays ungated, like the other read
+accessors.
+
+Bench (egwalk_owner gains a closing section): under
+deliver-only caps the setter errors and the recorded
+owner is intact ('main); under publish caps it succeeds;
+nil caps (all pre-existing callers, including
+egwalk_pubroot) unaffected.
+
+Results: owner / pubroot / cap2 / cap3 bad=0; buffer
+suite 444/0/1 skipped.  Every writer of the section 89
+field pair (owner_vm_, published_snap_) is now
+publish-gated: publish-edits, raw root setter, owner
+setter.
+
+Files: `src/buffer.c` (publish gate in
+`Fset_buffer_owner_vm`), `bench/worker_vm/egwalk_owner.el`
+(gate checks).
