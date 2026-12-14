@@ -11846,3 +11846,33 @@ skipped.  Main tree untouched; no repo changes.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 224. Interpreted-callee yield boundary (2026-12-15)
+
+Yield inside an *interpreted* helper called from a
+compiled fiber body has coherent, if delayed,
+semantics: the flag is honored only at bytecode NEXT
+points, so the interpreted frame runs to completion
+first (its post-yield side effects and return-value
+computation all happen before the suspend), and the
+pending flag then suspends at the bc caller's next
+opcode with the helper's yield value still recorded.
+Observed sequence (egwalk_bfiberinterp, exact twice):
+
+  helper: log 'entered, yield 41, log 'after-yield,
+          return (+ x 1)
+  resume 1 -> (yield 41); log already shows both
+          markers (helper completed before suspend)
+  resume 2 -> (yield (got 42)): body's own yield
+          executes now, helper result intact
+  resume 3 -> (done 42)
+
+So interpreted frames between bc frames neither lose
+their return values nor block the flag -- they just
+run through.  Suspend points are bc NEXT boundaries;
+values are delivered in program order across resumes.
+
+Bench-only characterization; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberinterp.el`,
+`bench/worker_vm/egwalk_bfiberinterp_run.sh` (new).
