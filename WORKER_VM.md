@@ -10258,3 +10258,27 @@ New since section 161 and green: egwalk_nestedmask
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 164. Deny-all sentinel coverage for nested masks (2026-12-14)
+
+Section 162's intersection fix has a corner no bench
+exercised: empty intersection under restriction must
+become the deny-all sentinel cons (a nil mask would
+mean unrestricted).  Add the scenario to
+egwalk_nestedmask: main grants publish only; W1b
+(isolated) tightens its variable to deliver-only --
+disjoint from its publish mask, so W1b itself can do
+neither operation -- then spawns W2b.  Intersection
+of mask {publish} and variable {deliver} is empty, so
+W2b's mask is the sentinel: publish denied AND deliver
+denied in W2b (both checked), where a nil-mask bug
+would have let both through (its variable copy grants
+deliver).
+
+Results: both nm-denyall checks error as expected,
+bench bad=0 (two runs), existing section 162 scenario
+unchanged.  The sentinel branch in vm_create_isolated
+is now covered.
+
+Files: `bench/worker_vm/egwalk_nestedmask.el`
+(deny-all scenario).

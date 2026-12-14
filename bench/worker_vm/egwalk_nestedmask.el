@@ -61,6 +61,35 @@
                 (buffer-snapshot-text (buffer-published-snapshot buf)))
     (egr--check "nm-main-caps-intact" '((publish . t))
                 crdt-vm-capabilities))
+  ;; Deny-all intersection: W1 tightens its variable to a
+  ;; disjoint whitelist (deliver only, which its own mask
+  ;; denies); the nested intersection is empty, so the
+  ;; child mask is the deny-all sentinel and BOTH
+  ;; capabilities are denied in W2.
+  (let* ((result2 nil)
+         (th1b (make-thread
+                (lambda ()
+                  (setq crdt-vm-capabilities '((deliver . t)))
+                  (let* ((res2 nil)
+                         (th2b (make-thread
+                                (lambda ()
+                                  (setq res2
+                                        (list
+                                         (nm--try
+                                          (lambda ()
+                                            (buffer-publish-edits
+                                             buf '([0 5 "HELLO"]) 'w2b
+                                             (buffer-published-snapshot buf))))
+                                         (nm--try
+                                          (lambda ()
+                                            (crdt--deliver snap nil nil 200))))))
+                                nil nil t)))
+                    (thread-join th2b)
+                    (setq result2 res2)))
+                nil nil t)))
+    (thread-join th1b)
+    (egr--check "nm-denyall-publish-denied" 'error (nth 0 result2))
+    (egr--check "nm-denyall-deliver-denied" 'error (nth 1 result2)))
   (setq crdt-vm-capabilities nil)
   (princ (format "CRDT|nestedmask|bad=%d\n" egr--bad))
   (princ (format "CRDT|done|bad=%d\n" egr--bad)))
