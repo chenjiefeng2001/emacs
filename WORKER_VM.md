@@ -10815,3 +10815,36 @@ propagate without restoring resumer segments.
 Files: `src/bytecode.c` (segment fields + swap in
 resume, yield guard, rooting),
 `bench/worker_vm/egwalk_bfiber.el` (segment scenario).
+
+### 183. Bytecode-fiber work throughput: ~sequential (2026-12-14)
+
+Work-bearing run for sections 180/182's prototype:
+the section 140 rename workload (8 files x 20 hunks,
+snapshot-replace per hunk, yield per hunk) on
+bytecode fibers -- one shared byte-compiled body,
+per-fiber state (branches/idx/hunks) passed via a
+global register vector read at fiber entry (avoids
+the byte-compile-of-evaluated-closure capture loss
+found in earlier probes), Elisp round-robin resume
+loop, quantum 3.  Paired sequential reference in the
+same runs:
+
+  sequential:     2.78 / 2.21 ms
+  bytecode fiber: 2.82 / 2.48 ms
+
+Overhead over sequential is ~5-12% (per-hunk step
+~17 us vs ~15 us sequential) -- versus CPS fibers at
+~4.5x sequential interpreted (section 140) and ~1.25x
+byte-compiled (section 175).  The prototype already
+beats compiled CPS fibers on this workload, because
+a resume is a DEFUN call + state swap, not ~20 CPS
+closure transitions.  All branch texts byte-identical
+to sequential; bad=0 both runs.
+
+Caveats unchanged from section 182: MPS only; no
+yield inside condition-case/catch; uncaught fiber
+errors propagate without restoring resumer segments;
+64-slot registry with integer handles (bench scope).
+
+Files: `bench/worker_vm/egwalk_bfiberwork.el`,
+`bench/worker_vm/egwalk_bfiberwork_run.sh` (new).
