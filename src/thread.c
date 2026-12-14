@@ -278,20 +278,40 @@ vm_create_isolated (void)
 	= Fcons (Fcons (XCAR (entry), XCDR (entry)),
 		 vm->globals.f_Vcrdt_vm_capabilities);
     }
-  /* Section 132: freeze a second spine copy as the creation-time
-     mask.  crdt_check_capability consults it in addition to the
-     mutable variable above, so replacing or mutating the
-     variable in the worker can only tighten, never loosen.  The
-     field is stored incrementally so a GC triggered by Fcons
-     sees the partial list (the root was registered first).  */
-  vm->cap_mask = Qnil;
-  for (Lisp_Object tail = Vcrdt_vm_capabilities;
-       CONSP (tail); tail = XCDR (tail))
-    {
-      Lisp_Object entry = XCAR (tail);
-      vm->cap_mask
-	= Fcons (Fcons (XCAR (entry), XCDR (entry)), vm->cap_mask);
-    }
+  /* Sections 132/162: freeze the creator's EFFECTIVE capabilities
+     as the creation-time mask: intersection of the creator's
+     mutable variable and its own mask (when any).  Copying the
+     variable alone would let a worker that rewrote its variable
+     (ineffective against its own mask, section 131) pass the
+     rewritten grants to a nested VM (section 162 probe: nested
+     deliver succeeded).  A nil alist allows all; a non-nil alist
+     allows only truthy entries.  The field is stored
+     incrementally so a GC triggered by Fcons sees the partial
+     list (the root was registered first).  */
+  {
+    Lisp_Object var = Vcrdt_vm_capabilities;
+    Lisp_Object cmask = current_vm->cap_mask;
+    bool restricted = CONSP (var) || CONSP (cmask);
+    vm->cap_mask = Qnil;
+    Lisp_Object src = CONSP (cmask) ? cmask : var;
+    for (Lisp_Object tail = src; CONSP (tail); tail = XCDR (tail))
+      {
+	Lisp_Object entry = XCAR (tail);
+	Lisp_Object key = XCAR (entry);
+	if (NILP (XCDR (entry)))
+	  continue;
+	if (CONSP (cmask) && CONSP (var))
+	  {
+	    Lisp_Object ventry = Fassq (key, var);
+	    if (NILP (ventry) || NILP (XCDR (ventry)))
+	      continue;
+	  }
+	vm->cap_mask = Fcons (Fcons (key, Qt), vm->cap_mask);
+      }
+    if (restricted && NILP (vm->cap_mask))
+      /* Deny-all must stay a cons: Qnil as mask means no mask.  */
+      vm->cap_mask = Fcons (Fcons (intern ("--crdt-none--"), Qt), Qnil);
+  }
   return vm;
 }
 #endif /* HAVE_MPS */

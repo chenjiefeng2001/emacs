@@ -10207,3 +10207,38 @@ pass, as do the spawn/pool benches at their new costs.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 162. Nested-VM mask transitivity hole, fixed (2026-12-14)
+
+Section 132's mask froze a copy of the creator's
+capabilities VARIABLE at creation.  Probe found the
+transitivity hole: W1 (isolated, mask publish-only)
+rewrites its variable to nil -- ineffective against
+its own mask -- then creates W2; W2's mask was copied
+from W1's rewritten variable (nil = no mask), so W2
+delivered successfully despite the grant chain saying
+publish-only (W1 direct deliver: error; W2 nested
+deliver: ok).
+
+Fix in vm_create_isolated: the child's mask is the
+intersection of the creator's variable and the
+creator's own mask -- candidates from the mask when
+present (else the variable), kept only when allowed by
+both (nil alist allows all; missing/nil entry denies).
+Empty intersection under any restriction becomes a
+deny-all cons (`--crdt-none--' entry) since a nil mask
+would mean unrestricted.  First-generation creation
+from main (no creator mask) computes the same mask as
+before, from truthy variable entries.
+
+Bench (egwalk_nestedmask): main grants publish only;
+W1 direct deliver denied; W1 setqs caps nil and spawns
+W2; W2 deliver denied by mask (was: ok), W2 publish
+with correct expected root allowed, root text updated
+as expected, main caps intact.  capcopy / vmflow / cap
+benches and thread suite (58/58) unchanged green.
+
+Files: `src/thread.c` (effective-capability
+intersection in `vm_create_isolated`),
+`bench/worker_vm/egwalk_nestedmask.el`,
+`bench/worker_vm/egwalk_nestedmask_run.sh` (new).
