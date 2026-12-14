@@ -9579,3 +9579,43 @@ MPS gating (136) does not change the MPS suite result.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 140. Concurrency-model throughput: seq vs fibers vs threads (2026-12-14)
+
+Sections 122/137 priced cancellation; this prices the
+work itself end-to-end.  Same workload in all modes
+(8 files x 20 hunks, one buffer-snapshot-replace per
+hunk on branch forks, byte-identical results asserted):
+sequential loop, section 112 generator fibers under a
+quantum-3 round-robin scheduler, and one thread per
+file (no sleeps).  Two runs:
+
+  sequential: 2.03 ms / 2.04 ms   (~13 us per hunk)
+  fibers:     9.0 ms / 10.3 ms    (~60 us per hunk)
+  threads:    2.9 ms / 3.2 ms     (~19 us per hunk)
+
+Reading, carefully: with work units this small
+(~13 us of real work per hunk), per-step scheduling
+overhead dominates both concurrent models.
+Threads add thread create/join plus global-lock
+handoff (~1.5x sequential) -- the lock serializes the
+Lisp work itself, so no parallel speedup is possible
+or expected.  The Elisp fiber scheduler costs more
+per step than a thread handoff at this granularity:
+160 iter-next calls wrapped in condition-case + dotimes
+machinery run ~4.5-5x sequential.  This does not
+contradict sections 122/137: fibers win on cancel
+latency (nothing to wake, no lock handoff), threads
+win on raw step throughput here because a yielded
+thread step is a lock handoff, not an interpreted
+scheduler round.  A C-level scheduler (or bytecode
+fibers with the switch inside the evaluator) would
+move the fiber number; the Elisp scheduler is the
+bottleneck measured, not the generator mechanism
+(section 112 measured bare yields at 2-6 us).
+
+All branch texts byte-identical across modes; bases
+intact; bad=0 both runs.
+
+Files: `bench/worker_vm/egwalk_conccompare.el`,
+`bench/worker_vm/egwalk_conccompare_run.sh` (new).
