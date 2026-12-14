@@ -10939,3 +10939,37 @@ remains future work behind the root-lifecycle fix.
 
 Files: none (reverted experiment; `WORKER_VM.md`
 records the result).
+
+### 188. Nested fibers: crash isolated to create-inside-fiber (2026-12-14)
+
+Follow-up to section 187's free-path crash.  Narrowed
+with two scratch probes on the section 182 binary:
+
+  * Inner created AND resumed inside outer, both freed
+    from main afterwards: segfault in
+    igc_destroy_root_with_start when freeing the outer
+    fiber (specpdl-root destroy), after correct
+    interleaving all the way to outer-done.
+  * Inner merely CREATED inside outer (never resumed):
+    same crash freeing outer first from main.
+
+So nested execution is not required -- fiber creation
+inside a fiber (root registrations + handler sentinel
+allocation under a swapped segment) is sufficient to
+break the outer fiber's later specpdl-root destroy.
+Single-generation create/resume/free cycles (sections
+180/182) remain unaffected and green; the bench
+scenario stays reverted (repo = section 182 state).
+
+Next attempt needs an MPS-root lifecycle audit with
+gdb watchpoints on the root list (registration starts
+vs realloc during nested exec, destroy order across
+generations, unscanned fiber-struct handler heads
+while suspended).  Recorded here so the next attempt
+starts from evidence, not folklore: trigger =
+create-inside-fiber; crash = outer specpdl-root
+destroy; interleaving/resume semantics themselves are
+correct.
+
+Files: none (reverted experiment; `WORKER_VM.md`
+records the result).
