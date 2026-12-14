@@ -11780,3 +11780,36 @@ with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 221. Bfiber arena memory accounting (2026-12-15)
+
+At the 512 cap each fiber's bc arena is
+BC_STACK_SIZE bytes (~4 MiB virtual here): measured
+/proc/self/status deltas, identical twice -- create
+512 shallow fibers: VmSize +2,100,388 kB (~4.1 MiB
+each), VmRSS +5,420 kB; resume each once: RSS
++5,896 kB cumulative; free all + GC: VmSize back to
++1,452 kB over baseline.  The arenas cost virtual
+address space only (mmap'd by xmalloc, returned on
+free); MPS root scanning does not fault them in
+(sections 213/218 flat GC).  No stack shrink needed
+for RSS or GC reasons; the only scenario favoring
+smaller per-fiber stacks is an address-space or
+overcommit limit, where VmSize is the bound today.
+
+Allocator gotcha recorded: an initial warmup
+create/free inside the bench was removed after it
+distorted the measurement -- freeing a first 4 MiB
+mmap chunk raises glibc's dynamic mmap threshold, so
+later arenas come from the heap arena instead:
+VmSize then stays +2.1 GiB after free and RSS grows
+~111 MiB during creation.  Allocation strategy, not
+fiber accounting; the bench therefore takes a cold
+baseline.
+
+Bench (egwalk_bfiberrss) asserts vsize growth
+> 1.5 GiB with RSS growth < 100 MiB and vsize return
+after free; exact twice.
+
+Files: `bench/worker_vm/egwalk_bfiberrss.el`,
+`bench/worker_vm/egwalk_bfiberrss_run.sh` (new).
