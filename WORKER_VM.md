@@ -11065,3 +11065,20 @@ thread 58/0.
 Files: `src/bytecode.c` (resume_one extraction +
 `crdt--bfiber-schedule`), `bench/worker_vm/egwalk_bfibersched.el`,
 `bench/worker_vm/egwalk_bfibersched_run.sh` (new).
+
+### 192. Full sweep after bfiber scheduler (2026-12-15)
+
+Capstone pass on current HEAD (after section 191): all
+70 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 69 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 190 and green: egwalk_bfibersched
+(191); the resume-core extraction rides in every
+bfiber path with no regressions observed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
