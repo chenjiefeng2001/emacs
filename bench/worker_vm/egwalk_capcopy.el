@@ -86,6 +86,36 @@
                                                         "done_func_name")
                                 'main
                                 (buffer-published-snapshot buf))))))
+    ;; Section 131: whole-variable escalation variants in the
+    ;; worker VM (capabilities are cooperative in-process).
+    (let* ((result nil)
+           (th (make-thread
+                (lambda ()
+                  (setq crdt-vm-capabilities nil)
+                  (setq result
+                        (capc--try (lambda ()
+                                     (crdt--deliver (buffer-snapshot buf)
+                                                    nil nil 200)))))
+                nil nil t)))
+      (thread-join th)
+      (egr--check "capcopy-worker-setq-nil-deliver" 'ok result))
+    (let* ((result nil)
+           (th (make-thread
+                (lambda ()
+                  (setq crdt-vm-capabilities '((publish . t)))
+                  (setq result
+                        (capc--try (lambda ()
+                                     (buffer-publish-edits
+                                      buf (capc--rename-hunks text2
+                                                              "final_func_name"
+                                                              "done_func_name")
+                                      'worker-v3
+                                      (buffer-published-snapshot buf))))))
+                nil nil t)))
+      (thread-join th)
+      (egr--check "capcopy-worker-setq-grants-publish" 'ok result)
+      (egr--check "capcopy-main-caps-intact" '((publish))
+                  crdt-vm-capabilities))
     (setq crdt-vm-capabilities nil)
     (princ (format "CRDT|capcopy|lines=%d|bad=%d\n" egr--lines egr--bad)))
   (princ (format "CRDT|done|bad=%d\n" egr--bad)))

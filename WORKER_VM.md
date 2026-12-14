@@ -9301,3 +9301,46 @@ and every publish-path bench.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 131. Capability escalation boundary, measured (2026-12-14)
+
+Section 106 proved an isolated worker cannot leak a
+capability grant into the creator VM by mutating the
+shared alist entry.  This section measures the other
+direction: what a worker can do to its OWN capabilities
+inside its VM.  Three escalation shapes, all in
+egwalk_capcopy's isolated threads against a main VM
+restricted to ((publish)):
+
+  1. entry mutation (setcdr publish -> t), section 106:
+     worker publishes; main entry still nil.
+  2. whole-variable replacement (setq caps to nil):
+     worker's crdt--deliver succeeds.
+  3. whole-variable replacement (setq caps to
+     ((publish . t))): worker's buffer-publish-edits
+     succeeds, still requiring the correct EXPECTED
+     root (section 128 CAS is not bypassed).
+
+Main's caps are unchanged after every variant (per-VM
+global slots plus the section 106 spine copy), and an
+early draft of variant 2's bench block that accidentally
+created a non-isolated thread (a missing paren put the
+isolation argument inside the lambda body; caught by
+vm-main-p instrumentation on a scratch build) confirmed
+the contrast: non-isolated, the setq really does leak.
+
+Boundary statement, now with measurements behind it:
+in-process capabilities are cooperative.  A worker
+thread executing arbitrary Lisp in its own VM can
+rewrite its own caps variable, so the gates stop
+accidental misuse and protect the creator VM, but they
+are not confinement.  True confinement today is the
+subprocess boundary (sections 113-117, where the child
+self-limits its caps at startup, still voluntarily);
+loader-enforced masks remain future work.  What stays
+hard in-process is the CAS discipline of sections
+97/128 and the structural patch validation of
+section 84.
+
+Files: `bench/worker_vm/egwalk_capcopy.el` (variants 2
+and 3).  No C changes.
