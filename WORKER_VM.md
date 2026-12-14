@@ -8983,3 +8983,58 @@ has a different profile -- not measured here.
 
 Files: `bench/worker_vm/egwalk_fiberlat.el`,
 `bench/worker_vm/egwalk_fiberlat_run.sh` (new).
+
+### 123. Pricing the incremental rope (2026-12-14)
+
+Section 81 priced snapshot publication strategies but
+left open what a live-buffer snapshot costs and whether
+gap-buffer-to-rope storage migration (its deferred
+item) would remove a rebuild tax.  Reading the C code
+first: the tax is mostly already paid.  `buffer_rope_sync`
+reuses `b->text->rope` whenever `rope_valid` and the
+modiff matches; hooked edits maintain the rope
+incrementally via `buffer_rope_before_change` /
+`buffer_rope_after_change` (split/join per edit, with a
+periodic leaf-count check: every max(1024, chars/leaf)
+edits, drop if leaves exceed max(16, 2*(chars/leaf+1))).
+Rebuilds happen only on first snapshot, hook-bypassing
+changes, or a fragmentation drop; a diagnostic counter
+(`buffer-snapshot-rope-rebuilds`) proves which regime
+ran.  This bench measures the four regimes at 20 KB /
+200 KB / 2 MB (19 / 195 / 1953 leaves):
+
+  cold (first snapshot): 0.04 ms / 0.4 ms / 3.2-3.4 ms
+    -- O(n), ~1.7 us per leaf, exactly 1 rebuild each.
+  warm (no edits, 2000 forks after warmup): 0.3-1.3 us
+    per snapshot across all sizes (`rope_lines` is O(1)
+    cached; a probe with GC threshold raised to max
+    measured the same 0.26-0.28 us at 2 MB, so the fork
+    cost is not GC marking).
+  incremental (1-char mid-buffer insert + snapshot,
+    2000 iters): 3.7-4.3 us / 4.4-5.4 us / 11.0-11.2 us,
+    rebuilds = 0 at every size, leaf counts unchanged.
+  fragmentation (5000 1-char inserts at offset 100 into
+    a 20 KB buffer, no snapshots in between): leaves
+    19 -> 21 (limit 40), final snapshot 0.006-0.008 ms,
+    rebuilds = 0 -- coalescing absorbs the inserts and
+    the rope is never dropped.
+
+All snapshot texts verified byte-equal to the buffer at
+every checkpoint (bad=0, two runs).
+
+Conclusion for the migration question: for edits that
+go through the modification hooks, the incremental
+layer already captures the snapshot-cost win -- an
+edit+snapshot at 2 MB costs ~11 us against a 3.4 ms
+rebuild, a ~300x gap.  A storage migration's remaining
+value would be eliminating the dual gap+rope
+representation and the rebuild fallbacks, not speeding
+up hooked-edit snapshots.  The cheaper next step is an
+audit of hook-bypass paths (direct gap manipulation,
+text-property-only changes) that still force rebuilds,
+before any storage swap with its narrowing/undo/
+redisplay risks (section 81).
+
+Files: `bench/worker_vm/egwalk_ropeinc.el`,
+`bench/worker_vm/egwalk_ropeinc_run.sh` (new).  No C
+changes.
