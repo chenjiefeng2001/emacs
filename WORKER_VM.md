@@ -10620,3 +10620,28 @@ unchanged, bad=0.
 
 Files: none (measurement over a byte-compiled copy in
 /tmp; `WORKER_VM.md` records the result).
+
+### 178. Compiled vmpool: round-trip unchanged (2026-12-14)
+
+Byte-compile egwalk_vmpool.el and run paired
+(section 151 shape: 8 isolated workers, 200 tasks):
+
+  compiled:     create 0.33 ms, total 0.064 s,
+                p50 0.268 ms, p95 0.383 ms
+  interpreted:  create 2.08 ms, total 0.063 s,
+                p50 0.272 ms, p95 0.371 ms
+
+Per-task latency identical (work-dominated channel
+round trip, as in section 151); pool creation from
+compiled code is ~6x faster in this pairing (the
+creation loop's own interpretation overhead
+dominates the small measured window; section 151's
+interpreted creation was 3.2-5.3 ms in its session).
+No semantic change, bad=0 both modes.  Compiled-mode
+picture complete for the concurrency benches:
+fibers gain most from compilation (sections 175/176),
+threads/pools are handoff-bound and do not
+(sections 177/178).
+
+Files: none (measurement over a byte-compiled copy in
+/tmp; `WORKER_VM.md` records the result).
