@@ -1991,53 +1991,71 @@ DEFUN ("crdt--bfiber-yield", Fcrdt__bfiber_yield, Scrdt__bfiber_yield, 1, 1, 0,
   return Qnil;
 }
 
+/* Section 191: shared one-segment resume used by both
+	`crdt--bfiber-resume' and the C group scheduler below.
+	Returns the yielded value (setting *SUSPENDED) or the
+	fiber's final value.  Fiber errors propagate without
+	restoring resumer segments (section 182 limitation).  */
+#ifdef HAVE_MPS
+static Lisp_Object
+crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
+{
+	struct crdt_bfiber *f
+		= (i >= 0 && i < 64) ? crdt_bfiber_registry[i] : NULL;
+	if (!f)
+		error ("invalid bfiber index");
+	if (f->done)
+		error ("bfiber already done");
+	struct bc_thread_state *saved_bc = current_thread->bc;
+	struct crdt_bfiber *saved_cur = crdt_bfiber_current;
+	current_thread->bc = f->bc;
+	crdt_bfiber_current = f;
+	f->res_specpdl = specpdl;
+	f->res_specpdl_end = specpdl_end;
+	f->res_specpdl_ptr = specpdl_ptr;
+	f->res_handlerlist = handlerlist;
+	f->res_handlerlist_sentinel = handlerlist_sentinel;
+	specpdl = f->f_specpdl;
+	specpdl_end = f->f_specpdl_end;
+	specpdl_ptr = f->f_specpdl_ptr;
+	handlerlist = f->f_handlerlist;
+	handlerlist_sentinel = f->f_handlerlist_sentinel;
+	f->segentry_handlerlist = handlerlist;
+	f->started = true;
+	f->suspended = false;
+	Lisp_Object tmpl = AREF (f->fun, CLOSURE_ARGLIST);
+	Lisp_Object r = exec_byte_code (f->fun, XFIXNUM (tmpl), 0, NULL);
+	crdt_bfiber_current = saved_cur;
+	current_thread->bc = saved_bc;
+	specpdl = f->res_specpdl;
+	specpdl_end = f->res_specpdl_end;
+	specpdl_ptr = f->res_specpdl_ptr;
+	handlerlist = f->res_handlerlist;
+	handlerlist_sentinel = f->res_handlerlist_sentinel;
+	if (f->suspended)
+		{
+			if (crdt_bfiber_roots_init)
+				ASET (crdt_bfiber_roots, 2 * i + 1, f->yield_value);
+			*suspended = true;
+			return f->yield_value;
+		}
+	*suspended = false;
+	f->done = true;
+	return r;
+}
+#endif
+
 DEFUN ("crdt--bfiber-resume", Fcrdt__bfiber_resume, Scrdt__bfiber_resume, 1, 1, 0,
        doc: /* Resume bytecode fiber INDEX for one segment.  Return (yield VAL) or (done RESULT).  Internal bench use (WORKER_VM.md section 180).  */)
   (Lisp_Object idx)
 {
 #ifndef HAVE_MPS
-  error ("bfibers require the MPS garbage collector");
+	error ("bfibers require the MPS garbage collector");
 #else
-  CHECK_FIXNUM (idx);
-  ptrdiff_t i = XFIXNUM (idx);
-  struct crdt_bfiber *f = (i >= 0 && i < 64) ? crdt_bfiber_registry[i] : NULL;
-  if (!f)
-    error ("invalid bfiber index");
-  if (f->done)
-    error ("bfiber already done");
-  struct bc_thread_state *saved_bc = current_thread->bc;
-  struct crdt_bfiber *saved_cur = crdt_bfiber_current;
-  current_thread->bc = f->bc;
-  crdt_bfiber_current = f;
-  f->res_specpdl = specpdl;
-  f->res_specpdl_end = specpdl_end;
-  f->res_specpdl_ptr = specpdl_ptr;
-  f->res_handlerlist = handlerlist;
-  f->res_handlerlist_sentinel = handlerlist_sentinel;
-  specpdl = f->f_specpdl;
-  specpdl_end = f->f_specpdl_end;
-  specpdl_ptr = f->f_specpdl_ptr;
-  handlerlist = f->f_handlerlist;
-  handlerlist_sentinel = f->f_handlerlist_sentinel;
-  f->segentry_handlerlist = handlerlist;
-    f->started = true;
-  f->suspended = false;
-  Lisp_Object tmpl = AREF (f->fun, CLOSURE_ARGLIST);
-  Lisp_Object r = exec_byte_code (f->fun, XFIXNUM (tmpl), 0, NULL);
-  crdt_bfiber_current = saved_cur;
-  current_thread->bc = saved_bc;
-  specpdl = f->res_specpdl;
-  specpdl_end = f->res_specpdl_end;
-  specpdl_ptr = f->res_specpdl_ptr;
-  handlerlist = f->res_handlerlist;
-  handlerlist_sentinel = f->res_handlerlist_sentinel;
-  if (f->suspended)
-    {
-      ASET (crdt_bfiber_roots, 2 * i + 1, f->yield_value);
-      return list2 (intern ("yield"), f->yield_value);
-    }
-  f->done = true;
-  return list2 (intern ("done"), r);
+	CHECK_FIXNUM (idx);
+	bool suspended;
+	Lisp_Object v = crdt_bfiber_resume_one (XFIXNUM (idx), &suspended);
+	return list2 (intern (suspended ? "yield" : "done"), v);
 #endif
 }
 
@@ -2068,6 +2086,114 @@ DEFUN ("crdt--bfiber-free", Fcrdt__bfiber_free, Scrdt__bfiber_free, 1, 1, 0,
   return Qnil;
 }
 
+/* Section 191: C round-robin group scheduler for bytecode
+	fibers, mirroring `crdt--fiber-schedule' (sections 141/145)
+	for CPS fibers.  Each round steps every unfinished fiber
+	up to QUANTUM segments; before every segment the cancel
+	cell is checked (section 145 pattern) and, if CUR-VAR is a
+	symbol, its value is set to the fiber's position -- the
+	per-step hook the section 183 workload uses via bw--cur,
+	without a funcall per step.  Returns a vector of final
+	values; on cancel, unfinished fibers report `cancelled'.
+	Fiber errors propagate as in resume (section 182).  */
+#ifdef HAVE_MPS
+static Lisp_Object crdt_bfiber_cancelled_sym;
+
+struct crdt_bfiber_sched_ctx
+{
+	bool *done;
+	Lisp_Object results;
+	Lisp_Object fibers;
+	Lisp_Object cancel_cell;
+	Lisp_Object cur_var;
+	ptrdiff_t quantum;
+	ptrdiff_t remaining;
+	bool cancelled;
+};
+
+static void
+crdt_bfiber_sched_cleanup (void *p)
+{
+	xfree (((struct crdt_bfiber_sched_ctx *) p)->done);
+}
+#endif
+
+DEFUN ("crdt--bfiber-schedule", Fcrdt__bfiber_schedule,
+       Scrdt__bfiber_schedule, 2, 4, 0,
+       doc: /* Step FIBERS (a vector of bfiber indexes) round-robin, QUANTUM segments each per round, until every fiber is done.  Return a vector of final values.  If CANCEL-CELL is a cons whose car is non-nil, stop as soon as noticed (checked before every segment); unfinished fibers then report `cancelled'.  If CUR-VAR is a symbol, set its value to the current fiber's position before every segment.  Internal bench use (WORKER_VM.md section 191).  */)
+  (Lisp_Object fibers, Lisp_Object quantum,
+   Lisp_Object cancel_cell, Lisp_Object cur_var)
+{
+#ifndef HAVE_MPS
+	error ("bfibers require the MPS garbage collector");
+#else
+	CHECK_VECTOR (fibers);
+	CHECK_FIXNUM (quantum);
+	{
+		static bool syms_init = false;
+		if (!syms_init)
+			{
+				crdt_bfiber_cancelled_sym = intern ("cancelled");
+				staticpro (&crdt_bfiber_cancelled_sym);
+				syms_init = true;
+			}
+	}
+	ptrdiff_t n = ASIZE (fibers);
+	struct crdt_bfiber_sched_ctx ctx;
+	ctx.done = xzalloc ((n ? n : 1) * sizeof *ctx.done);
+	ctx.results = make_vector (n, Qnil);
+	ctx.fibers = fibers;
+	ctx.cancel_cell = cancel_cell;
+	ctx.cur_var = cur_var;
+	ctx.cancelled = false;
+	ctx.quantum = max (1, XFIXNUM (quantum));
+	ctx.remaining = n;
+	specpdl_ref count = SPECPDL_INDEX ();
+	record_unwind_protect_ptr (crdt_bfiber_sched_cleanup, &ctx);
+	while (ctx.remaining > 0 && !ctx.cancelled)
+		{
+			for (ptrdiff_t i = 0; i < n; i++)
+				if (!ctx.done[i])
+					{
+						Lisp_Object idxobj = AREF (ctx.fibers, i);
+						CHECK_FIXNUM (idxobj);
+						ptrdiff_t fi = XFIXNUM (idxobj);
+						for (ptrdiff_t k = 0; k < ctx.quantum; k++)
+							{
+								if (CONSP (ctx.cancel_cell)
+										&& !NILP (XCAR (ctx.cancel_cell)))
+									{
+										ctx.cancelled = true;
+										break;
+									}
+								if (SYMBOLP (ctx.cur_var))
+									set_internal (ctx.cur_var, make_fixnum (i),
+																Qnil, SET_INTERNAL_SET);
+								bool suspended;
+								Lisp_Object v
+									= crdt_bfiber_resume_one (fi, &suspended);
+								if (!suspended)
+									{
+										ctx.done[i] = true;
+										ASET (ctx.results, i, v);
+										ctx.remaining--;
+										break;
+									}
+							}
+						if (ctx.cancelled)
+							break;
+					}
+		}
+	if (ctx.cancelled)
+		for (ptrdiff_t i = 0; i < n; i++)
+			if (!ctx.done[i])
+				ASET (ctx.results, i, crdt_bfiber_cancelled_sym);
+	crdt_bfiber_sched_cleanup (&ctx);
+	unbind_discard_to (count);
+	return ctx.results;
+#endif
+}
+
 /* `args_template' has the same meaning as in exec_byte_code() above.  */
 Lisp_Object
 get_byte_code_arity (Lisp_Object args_template)
@@ -2093,6 +2219,7 @@ syms_of_bytecode (void)
   defsubr (&Scrdt__bfiber_yield);
   defsubr (&Scrdt__bfiber_resume);
   defsubr (&Scrdt__bfiber_free);
+	defsubr (&Scrdt__bfiber_schedule);
 
 #ifdef BYTE_CODE_METER
 

@@ -11032,3 +11032,36 @@ in the tree with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 191. C group scheduler for bytecode fibers (2026-12-15)
+
+`crdt--bfiber-schedule' (src/bytecode.c) mirrors
+`crdt--fiber-schedule' (sections 141/145) for bytecode
+fibers: FIBERS is a vector of bfiber indexes, QUANTUM
+segments per fiber per round, an optional CANCEL-CELL
+checked before every segment (section 145 pattern),
+and an optional CUR-VAR symbol set to the fiber's
+position before every segment -- the section 183
+bw--cur hook, without a funcall per step.  Returns a
+vector of final values; on cancel, unfinished fibers
+report `cancelled'.  The resume core is extracted to
+crdt_bfiber_resume_one, shared by `crdt--bfiber-resume'
+and the scheduler; fiber errors propagate unchanged
+(section 182 limitation).
+
+Bench (egwalk_bfibersched): trivial bodies (20 yields)
+where scheduling dominates; Elisp round-robin vs the C
+scheduler in one session, exact per-fiber logs and
+finals asserted in both modes, plus deterministic
+group cancel (fiber 0 sets the cell at step 6: its log
+has 6 entries, the others 3, every result `cancelled').
+Paired timings over 3 runs: Elisp 0.185/0.319/0.187 ms
+vs C 0.023/0.040/0.021 ms (~8x, scheduler-dominated
+regime only; work-bearing bodies stay governed by
+section 183's per-step cost).  bfiber/bfibernest/
+bfiberwork/bfiberlat green; suites buffer 444/0/1,
+thread 58/0.
+
+Files: `src/bytecode.c` (resume_one extraction +
+`crdt--bfiber-schedule`), `bench/worker_vm/egwalk_bfibersched.el`,
+`bench/worker_vm/egwalk_bfibersched_run.sh` (new).
