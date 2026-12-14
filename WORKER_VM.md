@@ -10645,3 +10645,58 @@ threads/pools are handoff-bound and do not
 
 Files: none (measurement over a byte-compiled copy in
 /tmp; `WORKER_VM.md` records the result).
+
+### 179. Bytecode-fiber design spike: state inventory (2026-12-14)
+
+Design-only slice sizing the remaining roadmap item
+(bytecode-level fibers, sections 147/157/173).
+
+What exec_byte_code (src/bytecode.c) actually holds:
+
+  * Per-thread arena: bc_thread_state { fp, stack,
+    stack_end } (thread.h:55) -- a malloc'd stack
+    (BC_STACK_SIZE) with bc_frame headers chained by
+    saved_fp; each frame: saved_top, saved_pc, fun.
+  * Locals in exec_byte_code: top, pc (registers),
+    bytestr/vector/maxdepth (re-derivable from fun).
+  * Per-thread stacks outside bytecode.c: handlerlist
+    (condition-case/catch handlers, each saving
+    bytecode_top), specpdl (bindings/unwind entries),
+    backtrace, current buffer, match data, and the
+    thread_state miscellany (search state).
+
+Suspend/resume therefore needs, per fiber: its own
+bc arena + fp chain (top/pc live in the frame chain
+already), plus swapped handlerlist/specpdl segments
+plus recorded depths, plus buffer/match state if the
+fiber touched them.  Two shapes:
+
+  A. Thread-backed fibers (exist today, sections
+     84/137/140): one OS thread_state per fiber; the
+     switch is a global-lock handoff (~us-ms under
+     contention).  Zero new state machinery.
+  B. In-evaluator fibers: one thread_state, N fiber
+     objects each owning a bc arena and handler/
+     specpdl segments; switch = pointer/depth swaps
+     (target ~0.2-0.5 us from section 173's budget:
+     compiled-funcall scale + ~20 word state splice).
+     GC: each fiber arena is an igc root like VM
+     contexts (section 132 pattern: register whole
+     arena, mark_bytecode already walks fp chains;
+     handler/specpdl segments need equivalent roots
+     or parking per section 67 discipline).
+
+Prototype order for B (each step independently
+valuable): (1) yield opcode capturing top/pc/fp into
+a fiber object with private arena, single fiber, no
+handler crossing; (2) handler/specpdl segment swap;
+(3) arena rooting + nested fibers; (4) scheduler
+integration (reuse section 141/145 C scheduler loop
+shape with resume in place of funcall).
+
+Non-goal for the prototype: preemption.  Cooperative
+yield points only, matching sections 112/145
+semantics; cancel latency stays O(1) steps via the
+section 145 cell check between switches.
+
+Files: none (design spike; `WORKER_VM.md` records it).
