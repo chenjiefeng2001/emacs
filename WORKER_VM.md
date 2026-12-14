@@ -8892,3 +8892,25 @@ which rename does not remove).
 Files: `bench/worker_vm/egwalk_isosvc.el` (atomic
 write-lines parent-side; worker verdict writes via
 temp+rename at both sites).
+
+### 120. Full sweep over every egwalk runner (2026-12-14)
+
+Capstone pass over the whole bench tree on current
+HEAD: all 47 egwalk_*_run.sh runners at their defaults
+(cancel at reduced env), the full gc_cost bench, and
+fresh buffer/thread suites.  Result: 46 runners
+bad=0, gc_cost GCC|done, buffer 444/0/1 skipped,
+thread 58/0.
+
+The one non-zero bench is egwalk_hybrid at bad=3 by
+design: it is the section 65 negative probe (paper
+framework + section 48 scan does not converge), and
+its failures are exactly the documented divergences --
+S5 gives 4 distinct results, readme and orders give 2
+each, against the convergence the bench asserts to
+measure them.  Values match section 65; not a
+regression.  Everything added since (sections 86-119)
+composes green in one pass.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
