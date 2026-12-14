@@ -11980,3 +11980,28 @@ path with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 230. Bfiber scheduler invalid-input propagation (2026-12-15)
+
+Characterization of `crdt--bfiber-schedule' error
+paths (bench-only, no C changes): validation errors
+from resume_one propagate after the steps scheduled
+before the offending element, scheduler cleanup runs
+via its unwind-protect, and the scheduler stays
+usable afterwards.  Verified (egwalk_bfiberschedval,
+exact twice):
+
+  * index 999 second: "invalid bfiber index" after
+    the valid first fiber ran its quantum (2 steps);
+    a follow-up schedule completes that fiber.
+  * already-done fiber: "bfiber already done".
+  * non-fixnum element: wrong-type-argument, after
+    the valid fiber's quantum (3 steps).
+  * freed registry slot: "invalid bfiber index".
+  * non-vector FIBERS: wrong-type-argument.
+  * quantum 0 clamps to 1 and completes normally.
+
+Main segment state healthy after every error.
+
+Files: `bench/worker_vm/egwalk_bfiberschedval.el`,
+`bench/worker_vm/egwalk_bfiberschedval_run.sh` (new).
