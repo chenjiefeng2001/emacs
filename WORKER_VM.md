@@ -9281,3 +9281,23 @@ setter.
 Files: `src/buffer.c` (publish gate in
 `Fset_buffer_owner_vm`), `bench/worker_vm/egwalk_owner.el`
 (gate checks).
+
+### 130. Full sweep after the CAS/gate hardening (2026-12-14)
+
+Capstone pass on current HEAD (after sections 127-129):
+all 51 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical to section 126:
+50 runners bad=0, gc_cost GCC|done, buffer 444/0/1
+skipped, thread 58/0; egwalk_hybrid bad=3 by design
+(section 65 negative probe).
+
+The three changes since section 126 -- manual rope
+maintenance in message_dolog (127), CAS discipline on
+the raw root setter (128), publish gate on the owner
+setter (129) -- compose cleanly with the whole tree,
+including the capability-matrix benches (cap/cap2/cap3)
+and every publish-path bench.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
