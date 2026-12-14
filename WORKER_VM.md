@@ -11693,3 +11693,21 @@ green.
 Files: `src/bytecode.c` (resume entry inner-fun
 derivation), `bench/worker_vm/egwalk_bfiberevaldepth.el`
 (arithmetic pattern restored).
+
+### 217. Full sweep after nested-frame resume fix (2026-12-15)
+
+Capstone pass on current HEAD (after section 216): all
+79 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 78 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 214 and green: egwalk_bfiberevaldepth
+(215, arithmetic pattern restored by 216); the
+inner-fun resume derivation rides in every bfiber
+resume path with no regressions observed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
