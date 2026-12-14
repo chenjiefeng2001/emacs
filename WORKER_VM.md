@@ -11440,3 +11440,20 @@ New since section 204 and green: egwalk_bfiberworkc
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 207. Non-MPS build smoke after handler replay (2026-12-15)
+
+Section 199's non-MPS smoke repeated on current HEAD
+(after section 201): independent copy configured
+without MPS rebuilt clean -- the replay machinery
+(loop-head setjmp refresh, splice, suspend strip)
+compiles and links with HAVE_MPS undefined, all
+references gated by the resume-entry path that never
+fires without MPS.  bfiber-new/schedule still signal
+"bfibers require the MPS garbage collector"; suites
+buffer 444/0/1, thread 40 passed + 18 skipped, 0
+unexpected.  Copy deleted; main tree untouched; no
+repo changes.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
