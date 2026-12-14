@@ -9988,3 +9988,19 @@ subprocesses.  All runs bad=0.
 Files: none (measurement pass over
 `bench/worker_vm/egwalk_vmpool.el` at CRDT_POOL=
 1/2/4/16; `WORKER_VM.md` records the result).
+
+### 153. Full sweep after spawn-cost + pool benches (2026-12-14)
+
+Capstone pass on current HEAD (after sections 150-152):
+all 57 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 56 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 149 and green: egwalk_spawncost
+(150) and egwalk_vmpool (151, default pool 8).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
