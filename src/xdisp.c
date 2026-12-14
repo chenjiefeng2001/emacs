@@ -12395,6 +12395,15 @@ message_dolog (const char *m, ptrdiff_t nbytes, bool nlflag, bool multibyte)
       ZV_BYTE = Z_BYTE;
       TEMP_SET_PT_BOTH (Z, Z_BYTE);
 
+      /* Maintain the snapshot rope (if any) across the low-level
+	 insertions below by calling the rope hooks manually:
+	 prepare/signal would run Lisp hooks (and bump
+	 windows_or_buffers_changed), which this path avoids by
+	 design.  When no snapshot rope exists these calls are
+	 no-ops.  (WORKER_VM.md section 127.)  */
+      buffer_rope_before_change (current_buffer);
+      ptrdiff_t msg_start = BUF_Z (current_buffer);
+
       /* Insert the string--maybe converting multibyte to single byte
 	 or vice versa, so that all the text fits the buffer.  */
       if (multibyte
@@ -12427,6 +12436,10 @@ message_dolog (const char *m, ptrdiff_t nbytes, bool nlflag, bool multibyte)
 	insert_1_both (m, chars_in_text (msg, nbytes), nbytes,
 		       true, false, false);
 
+      if (!nlflag)
+	buffer_rope_after_change (current_buffer, msg_start, 0,
+				  BUF_Z (current_buffer) - msg_start);
+
       if (nlflag)
 	{
 	  ptrdiff_t this_bol, this_bol_byte, prev_bol, prev_bol_byte;
@@ -12440,6 +12453,8 @@ message_dolog (const char *m, ptrdiff_t nbytes, bool nlflag, bool multibyte)
           specbind (Qinhibit_modification_hooks, Qt);
 
 	  insert_1_both ("\n", 1, 1, true, false, false);
+	  buffer_rope_after_change (current_buffer, msg_start, 0,
+				    BUF_Z (current_buffer) - msg_start);
 
 	  scan_newline (Z, Z_BYTE, BEG, BEG_BYTE, -2, false);
 	  this_bol = PT;
@@ -12459,6 +12474,8 @@ message_dolog (const char *m, ptrdiff_t nbytes, bool nlflag, bool multibyte)
 		{
 		  del_range_both (prev_bol, prev_bol_byte,
 				  this_bol, this_bol_byte, false);
+		  buffer_rope_after_change (current_buffer, prev_bol,
+					    this_bol - prev_bol, 0);
 		  if (dups > 1)
 		    {
 		      char dupstr[sizeof " [ times]"
@@ -12469,8 +12486,11 @@ message_dolog (const char *m, ptrdiff_t nbytes, bool nlflag, bool multibyte)
 		      int duplen = sprintf (dupstr, " [%"PRIdMAX" times]",
 					    dups);
 		      TEMP_SET_PT_BOTH (Z - 1, Z_BYTE - 1);
+		      ptrdiff_t dup_pos = PT;
 		      insert_1_both (dupstr, duplen, duplen,
 				     true, false, true);
+		      buffer_rope_after_change (current_buffer, dup_pos, 0,
+						BUF_Z (current_buffer) - dup_pos);
 		    }
 		}
 	    }
@@ -12483,7 +12503,10 @@ message_dolog (const char *m, ptrdiff_t nbytes, bool nlflag, bool multibyte)
 	    {
 	      scan_newline (Z, Z_BYTE, BEG, BEG_BYTE,
 			    -XFIXNAT (Vmessage_log_max) - 1, false);
+	      ptrdiff_t trim_end = PT;
 	      del_range_both (BEG, BEG_BYTE, PT, PT_BYTE, false);
+	      buffer_rope_after_change (current_buffer, BEG,
+					trim_end - BEG, 0);
 	    }
 
           unbind_to (count, Qnil);

@@ -97,10 +97,9 @@
         (egr--check "bare-messages-text" t
                     (equal (buffer-snapshot-text snap)
                            (with-current-buffer mbuf (buffer-string))))
-        ;; No modification signals fire for *Messages* insertion
-        ;; (hooks 0/0 in the section 125 probe): rebuild is the
-        ;; documented remaining trigger here.
-        (egr--check "bare-messages-rebuilds" 1
+        ;; Section 127: message_dolog now maintains the rope
+        ;; manually (no signals, no hooks run).
+        (egr--check "bare-messages-rebuilds" 0
                     (- (buffer-snapshot-rope-rebuilds) r0))
         (princ (format "CRDT|bare-messages|rebuilds=%d|bad=%d\n"
                        (- (buffer-snapshot-rope-rebuilds) r0) egr--bad))))))

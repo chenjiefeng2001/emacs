@@ -9172,3 +9172,40 @@ bench tree.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 127. *Messages* maintains its rope manually (2026-12-14)
+
+Section 125 left *Messages* as the one remaining rope
+rebuild trigger: `message_dolog` inserts with low-level
+`insert_1_both` and emits no modification signals
+(measured: buffer-local hooks fire 0/0 times), so no
+hook-side maintenance could keep its rope in sync.
+
+Fix: manual rope bookkeeping inside `message_dolog`
+(xdisp.c), deliberately not via prepare/signal -- those
+would run Lisp hooks and bump windows_or_buffers_changed
+per sub-operation, both of which this path avoids by
+design (see the Bug#21824 comment at the duplicate-line
+deletion).  `buffer_rope_before_change` runs once before
+the insertions; `buffer_rope_after_change` runs after
+each sub-operation with its exact range: the main append
+(folded together with the newline when NLFLAG), the
+duplicate-line deletion, the " [N times]" insertion, and
+the oldest-lines trim when message_log_max is exceeded.
+When no snapshot rope exists (never snapshotted) every
+call is a no-op in practice -- the function returns at
+the rope_valid check -- so the hot message path pays
+only a few flag reads.
+
+Verified: rebuild delta for (message ...) 1 -> 0 with
+hooks still firing 0/0 times (no visible behavior
+change), snapshot text byte-equal in the bench, buffer
+suite 444/0/1 skipped, sections 123/124 benches
+unchanged.  With this, the audit from sections 123-125
+is complete: the remaining rebuild triggers are the
+first snapshot on a buffer, the leaf-limit
+fragmentation drop, and the defensive mismatch drops.
+
+Files: `src/xdisp.c` (manual rope hooks in
+`message_dolog`), `bench/worker_vm/egwalk_ropebare.el`
+(messages expectation 1 -> 0).
