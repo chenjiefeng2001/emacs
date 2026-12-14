@@ -9885,3 +9885,20 @@ and their own wakeup semantics.
 
 Files: `bench/worker_vm/egwalk_isosvc.el` (CRDT_POLL_MS
 + poll counter).
+
+### 149. Full sweep after fibercancel + poll sweep (2026-12-14)
+
+Capstone pass on current HEAD (after sections 145-148):
+all 55 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 54 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 146 and green: egwalk_fiberstep
+(147), the isosvc CRDT_POLL_MS parameterization (148,
+default 10 ms in the sweep).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
