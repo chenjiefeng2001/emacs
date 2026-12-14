@@ -2485,7 +2485,7 @@ static dump_off
 dump_blv (struct dump_context *ctx,
           const struct Lisp_Buffer_Local_Value *blv)
 {
-#if CHECK_STRUCTS && !defined HASH_Lisp_Buffer_Local_Value_11852EA4A1
+#if CHECK_STRUCTS && !defined HASH_Lisp_Buffer_Local_Value_04935252B0
 # error "Lisp_Buffer_Local_Value changed. See CHECK_STRUCTS comment in config.h."
 #endif
   struct Lisp_Buffer_Local_Value out;
@@ -2504,6 +2504,7 @@ dump_blv (struct dump_context *ctx,
      recreated lazily in the loaded process.  */
   out.vmcaches = NULL;
   out.vmcaches_size = 0;
+  out.vmcaches_capacity = 0;
   out.in_registry = false;
   out.main_cache.serial = 0;
   dump_off offset = dump_object_finish (ctx, &out, sizeof (out));

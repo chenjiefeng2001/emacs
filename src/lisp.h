@@ -3599,9 +3599,13 @@ struct Lisp_Buffer_Local_Value
     struct blv_vm_cache main_cache;
     /* Other VMs' loaded-binding caches, lazily grown on first use
        per VM (plain malloc'd array; entries are marked with the
-       BLV).  Not dumped: NULL/0 in a dumped image.  */
+       BLV).  Not dumped: NULL/0 in a dumped image.  Capacity
+       doubles on growth (section 169): with +1 growth, cloning
+       into many VMs made each inherit O(array size) in realloc
+       copies per symbol.  */
     struct blv_vm_cache *vmcaches;
     ptrdiff_t vmcaches_size;
+    ptrdiff_t vmcaches_capacity;
   };
 
 enum Lisp_Fwd_Predicate

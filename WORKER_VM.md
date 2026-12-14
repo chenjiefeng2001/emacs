@@ -10387,3 +10387,35 @@ point, and creation becomes O(1) in registry size.
 
 Files: `bench/worker_vm/egwalk_spawnscale.el`,
 `bench/worker_vm/egwalk_spawnscale_run.sh` (new).
+
+### 169. vmcaches capacity doubling: spawn back to ~66 us (2026-12-14)
+
+Section 168: registry inherit cost ~1 us per
+registered symbol (xrealloc-by-one + copy per symbol
+per VM), worse than the old obarray walk at 2500
+symbols.  Fix the growth policy, keep eager cloning
+(§160 semantics unchanged): Lisp_Buffer_Local_Value
+gains `vmcaches_capacity'; a shared append helper
+doubles capacity (4, 8, 16...) instead of +1, used by
+both blv_vm_cache_for and blv_cache_inherit_one.
+dump_blv zeroes capacity with the array; BLV struct
+hash regenerated, CHECK_STRUCTS objects re-verified
+(scratch tree, removed).
+
+Results (spawnscale bench, two runs):
+  fresh:          p50 133-171 us -> 72-73 us
+  +500 loaded:    p50 419-465 us -> 107-122 us
+  +2000 (2500):   p50 2173-2672 us -> 250-252 us
+
+Amortized per-symbol inherit cost drops from ~1 us
+to ~0.07 us.  Spawncost bench: isolated p50 66.5 us
+vs plain thread 61.8 us in the same run -- isolated
+creation is now at plain-thread parity (remaining
+cost is thread creation + MPS root registration).
+thread-tests 58/58 (BLV isolated tests exercise the
+clone paths), buffer suite 444/0/1 skipped.
+
+Files: `src/lisp.h` (vmcaches_capacity field),
+`src/data.c` (append helper, both call sites),
+`src/pdumper.c` (capacity cleared on dump; BLV hash),
+`src/igc.c` (BLV hash).

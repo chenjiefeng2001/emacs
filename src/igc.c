@@ -142,7 +142,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Float_4F10F019A4
 #  error "struct Lisp_Float changed"
 # endif
-# ifndef HASH_Lisp_Buffer_Local_Value_11852EA4A1
+# ifndef HASH_Lisp_Buffer_Local_Value_04935252B0
 #  error "struct Lisp_Buffer_Local_Value changed"
 # endif
 # ifndef HASH_handler_18D8F45D0F

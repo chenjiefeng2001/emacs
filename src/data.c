@@ -134,15 +134,29 @@ blv_vm_cache_peek (struct Lisp_Buffer_Local_Value *blv)
   return NULL;
 }
 
+/* Section 169: append a fresh cache slot, doubling capacity.
+   With +1 growth every VM creation copied the whole array per
+   symbol (section 168: ~1 us per registered symbol).  */
+static struct blv_vm_cache *
+blv_vm_cache_append (struct Lisp_Buffer_Local_Value *blv)
+{
+  if (blv->vmcaches_size >= blv->vmcaches_capacity)
+    {
+      ptrdiff_t newcap = blv->vmcaches_capacity ? 2 * blv->vmcaches_capacity : 4;
+      blv->vmcaches = xrealloc (blv->vmcaches,
+                                newcap * sizeof *blv->vmcaches);
+      blv->vmcaches_capacity = newcap;
+    }
+  return &blv->vmcaches[blv->vmcaches_size++];
+}
+
 struct blv_vm_cache *
 blv_vm_cache_for (struct Lisp_Buffer_Local_Value *blv)
 {
   struct blv_vm_cache *cache = blv_vm_cache_peek (blv);
   if (cache)
     return cache;
-  blv->vmcaches = xrealloc (blv->vmcaches,
-                            (blv->vmcaches_size + 1) * sizeof *blv->vmcaches);
-  cache = &blv->vmcaches[blv->vmcaches_size++];
+  cache = blv_vm_cache_append (blv);
   cache->serial = current_vm->blv_serial;
   cache->where = Qnil;
   cache->valcell = blv->defcell;
@@ -199,9 +213,7 @@ blv_cache_inherit_one (Lisp_Object symbol, Lisp_Object arg)
   struct blv_vm_cache *src = blv_vm_cache_peek (blv);
   if (!src)
     return;
-  blv->vmcaches = xrealloc (blv->vmcaches,
-                            (blv->vmcaches_size + 1) * sizeof *blv->vmcaches);
-  struct blv_vm_cache *dst = &blv->vmcaches[blv->vmcaches_size++];
+  struct blv_vm_cache *dst = blv_vm_cache_append (blv);
   *dst = *src;
   dst->serial = XFIXNUM (arg);
 }
