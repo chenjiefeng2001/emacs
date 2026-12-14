@@ -534,6 +534,30 @@ struct crdt_bfiber
 static struct crdt_bfiber *crdt_bfiber_registry[64];
 static struct crdt_bfiber *crdt_bfiber_current;
 static Lisp_Object crdt_bfiber_roots;
+/* Section 189: grow hook for fiber specpdl segments.
+   igc_replace_specpdl assumes the thread's own array (it
+   replaces t->d.specpdl_root); a fiber segment must instead
+   memcpy and swap its vm-root registration.  Called from
+   grow_specpdl_allocation (eval.c) when the installed fiber
+   segment hits capacity.  */
+bool
+crdt_bfiber_try_grow (union specbinding *old_pdlvec,
+		      union specbinding *new_pdlvec,
+		      ptrdiff_t new_entries)
+{
+  struct crdt_bfiber *f = crdt_bfiber_current;
+  if (!f || f->f_specpdl - 1 != old_pdlvec)
+    return false;
+  ptrdiff_t old_entries = f->f_specpdl_end - f->f_specpdl + 1;
+  memcpy (new_pdlvec, old_pdlvec, old_entries * sizeof *old_pdlvec);
+  igc_destroy_root_with_start (old_pdlvec);
+  igc_register_vm_root (new_pdlvec, new_entries * sizeof *new_pdlvec,
+			"bfiber-specpdl");
+  f->f_specpdl = new_pdlvec + 1;
+  f->f_specpdl_end = new_pdlvec + new_entries;
+  return true;
+}
+
 static bool crdt_bfiber_roots_init;
 
 Lisp_Object

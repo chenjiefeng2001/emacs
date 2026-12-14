@@ -4168,6 +4168,7 @@ union specbinding
 #if SIZE_MAX > 0xffffffff
 #define WRAP_SPECPDL_REF 1
 #endif
+extern bool crdt_bfiber_try_grow (union specbinding *, union specbinding *, ptrdiff_t);
 
 /* Abstract reference to a specpdl entry.
    The number is always a multiple of sizeof (union specbinding).  */

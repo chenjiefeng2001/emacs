@@ -2610,8 +2610,12 @@ grow_specpdl_allocation (void)
   ptrdiff_t nbytes = xpalloc_nbytes (pdlvec, &pdlvecsize, 1, max_size + 1,
 				     sizeof *specpdl);
   union specbinding *new_pdlvec = xzalloc (nbytes);
-  igc_replace_specpdl (pdlvec, old_pdlvecsize,
-		       new_pdlvec, pdlvecsize);
+  /* Section 189: a fiber segment's array grows by memcpy +
+     root swap in the hook; the generic replace would hijack
+     the thread root slot for the fiber array.  */
+  if (!crdt_bfiber_try_grow (pdlvec, new_pdlvec, pdlvecsize))
+    igc_replace_specpdl (pdlvec, old_pdlvecsize,
+			 new_pdlvec, pdlvecsize);
   union specbinding *old_pdlvec = pdlvec;
   pdlvec = new_pdlvec;
   xfree (old_pdlvec);

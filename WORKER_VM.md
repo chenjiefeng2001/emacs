@@ -10973,3 +10973,45 @@ correct.
 
 Files: none (reverted experiment; `WORKER_VM.md`
 records the result).
+
+### 189. Nested fibers fixed: specpdl grow hook (2026-12-15)
+
+Section 188 isolated the trigger (create-inside-fiber)
+but not the mechanism.  Tracing (scratch build,
+register/grow/free address prints) found it:
+
+  * Outer fiber's specpdl array registered as a GC
+    root at pdlvec P.
+  * Creating the inner fiber byte-compiles its body
+    (deep specpdl use in the compiler) on the OUTER
+    segment: grow_specpdl_allocation reallocates the
+    outer array, freeing P; the root registration
+    still pointed at P (stale).
+  * Inner's array then reuses P and registers a second
+    root for the same start.  Freeing the outer later
+    destroys by start P and crashes inside MPS
+    (igc_destroy_root_with_start, gdb-confirmed).
+
+Also generic: igc_replace_specpdl hijacks the thread's
+specpdl_root slot for whatever array is installed --
+wrong for fiber segments even when it doesn't crash.
+
+Fix: hook in grow_specpdl_allocation (eval.c): when
+the growing array belongs to the current fiber
+segment, `crdt_bfiber_try_grow' (bytecode.c) memcpy's
+entries, destroys the old root, registers the new
+array, and updates the fiber's fields; the generic
+igc_replace_specpdl path (thread's own array) is
+skipped.  Declaration in lisp.h after union
+specbinding.
+
+Bench (egwalk_bfibernest): outer fiber creates and
+resumes inner, frees it in-body; exact interleaved
+yield sequence, GC between resumes, outer freed from
+main after done -- bad=0.  Suites buffer 444/0/1,
+thread 58/0; conccompare/fiberlat green.
+
+Files: `src/eval.c` (grow hook call), `src/lisp.h`
+(decl), `src/bytecode.c` (try_grow impl),
+`bench/worker_vm/egwalk_bfibernest.el`,
+`bench/worker_vm/egwalk_bfibernest_run.sh` (new).
