@@ -9560,3 +9560,22 @@ fiber, branches frozen, bases intact, as in section 122).
 Files: none (measurement pass over
 `bench/worker_vm/egwalk_fiberlat.el` at CRDT_FILES=
 16/32/64; `WORKER_VM.md` records the result).
+
+### 139. Full sweep after threadlat + scope fix (2026-12-14)
+
+Capstone pass on current HEAD (after sections 136-138):
+all 52 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+sections 126/130/133/135: 51 runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe).
+
+New since section 135 and green: egwalk_threadlat
+(137, including the signal-based cancel path) and the
+egwalk_scope throw->signal fix (137).  The thread-test
+MPS gating (136) does not change the MPS suite result.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
