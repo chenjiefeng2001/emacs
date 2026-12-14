@@ -11246,3 +11246,38 @@ untouched; no repo changes needed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 200. Handler replay probe: catch-all shadowing (2026-12-15)
+
+Time-boxed scratch probe for yielding inside
+condition-case (the last bfiber restriction), guard
+bypassed in the WSL copy only, repo untouched and
+restored (guard/err benches green after).  Fiber
+yields inside a condition-case, then signals the
+matching error after resume.  Observed:
+
+  r1=(yield suspended-in-cc)
+  r2=(main-caught (bfiber-err))
+  r3=(main-caught (error "bfiber already done"))
+
+No crash -- the live section 193 catch-all saved it --
+but semantics are wrong: the inner handler is never
+consulted.  The wrapper pushes its Qt catch-all onto
+the restored chain at resume, so it sits on top of the
+saved inner handlers and matches first; its handler
+restores segments, marks the fiber done, and
+re-signals to main.
+
+Real replay therefore needs, in order: (1) splice the
+saved inner chain above the live catch-all (replacing
+the dead catch-all tail from suspend time); (2) refresh
+saved nodes' jmp buffers with a setjmp executed in the
+new exec frame (loop-head), since the originals point
+into the returned frame; (3) landing emulation from
+the chosen node (bytecode_dest/bytecode_top/val) when
+the longjmp arrives.  Until all three exist, the
+section 197 guard stays: yield inside condition-case/
+catch signals an ordinary error instead of suspending.
+
+Files: none (reverted experiment; `WORKER_VM.md`
+records the result).
