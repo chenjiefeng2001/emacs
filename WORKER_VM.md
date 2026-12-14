@@ -11658,3 +11658,38 @@ a separate pre-existing-style issue for a later slice.
 Files: `src/bytecode.c` (depth_delta/res_eval_depth),
 `bench/worker_vm/egwalk_bfiberevaldepth.el`,
 `bench/worker_vm/egwalk_bfiberevaldepth_run.sh` (new).
+
+### 216. Nested-frame resume uses innermost bytecode (2026-12-15)
+
+Section 215's recorded quirk root-caused.  The resume
+entry in exec_byte_code restored saved_top/saved_pc
+but took bytestr_data and vectorp from FUN -- the
+fiber body function passed to exec.  The suspended pc
+belongs to the innermost bc frame, whose function is
+usually a nested callee with a different bytecode
+stream and constants vector, so resuming executed the
+body function's bytes at deep-frame offsets:
+arithmetic (+ 1 (funcall f ...)) recursion returned
+2/level, tail-call identity returned nil, and a
+shared-body variable-depth probe returned a stray
+symbol.  Verified identical on the pre-section-215
+binary (HEAD~1 scratch build): pre-existing since
+section 180, invisible until bodies nested bc calls
+across a yield (the section 180/183 benches call
+subrs from the body frame only).
+
+Fix: on resume entry, derive inner_fun =
+bc->fp->fun (the innermost live frame, as Breturn
+does) and take bytestr_data, vectorp, and under
+BYTE_CODE_SAFE const_length/bytestr_length from it.
+Post-fix probes: arithmetic depths 1/2/3 return
+1/2/3, tail identity returns its constant.  The
+section 215 bench switched back to natural arithmetic
+recursion (done=300 through 300 nested frames across
+the suspend) alongside its depth-budget checks; all
+bfiber benches + suites buffer 444/0/1, thread 58/0
+green.
+
+Files: `src/bytecode.c` (resume entry inner-fun
+derivation), `bench/worker_vm/egwalk_bfiberevaldepth.el`
+(arithmetic pattern restored).

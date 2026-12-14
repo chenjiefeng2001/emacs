@@ -1,6 +1,6 @@
 ;;; egwalk_bfiberevaldepth.el --- bfiber eval-depth restore -*- lexical-binding: t; -*-
 ;;
-;; WORKER_VM.md section 215.  Suspended fibers must not
+;; WORKER_VM.md sections 215/216.  Suspended fibers must not
 ;; hold the resumer's lisp_eval_depth budget: bc-to-bc
 ;; calls increment it (bytecode.c Bcalln) and Breturn
 ;; decrements, but a suspend returns from exec without
@@ -27,7 +27,7 @@
        '(lambda (n)
           (if (zerop n)
               (progn (crdt--bfiber-yield 'bottom) 0)
-            (prog1 0 (funcall bed--deep-fn (1- n)))))))
+            (+ 1 (funcall bed--deep-fn (1- n)))))))
 (fset 'bed--deep-fn bed--deep-fn)
 
 (defvar bed--count-fn nil)
@@ -53,7 +53,7 @@
              (error 'depth-error))))
     (egr--check "bfiberevaldepth-main-deep" 1000 r))
   (dolist (f fibers)
-    (egr--check "bfiberevaldepth-done" '(done 0)
+    (egr--check "bfiberevaldepth-done" '(done 300)
                 (crdt--bfiber-resume f)))
   (dolist (f fibers) (crdt--bfiber-free f)))
 

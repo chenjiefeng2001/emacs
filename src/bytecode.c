@@ -607,15 +607,28 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 
   EMACS_INT max_stack = XFIXNAT (maxdepth);
   unsigned char const *bytestr_data;
-  if (crdt_bfiber_current && crdt_bfiber_current->saved_pc
-      && EQ (crdt_bfiber_current->fun, fun))
-    {
-      top = crdt_bfiber_current->saved_top;
-      pc = crdt_bfiber_current->saved_pc;
-      bytestr_data = SDATA (bytestr);
-	      bfiber_resumed_entry = true;
-      goto bfiber_loop;
-    }
+	if (crdt_bfiber_current && crdt_bfiber_current->saved_pc
+	    && EQ (crdt_bfiber_current->fun, fun))
+	  {
+	    /* Section 216: the suspended pc belongs to the
+	       innermost bc frame, usually not FUN itself
+	       (nested calls across the yield).  Take bytecode
+	       and constants from that frame (bc->fp->fun, as
+	       Breturn does), not from FUN.  */
+	    Lisp_Object inner_fun = bc->fp->fun;
+	    Lisp_Object inner_bytestr = AREF (inner_fun, CLOSURE_CODE);
+	    top = crdt_bfiber_current->saved_top;
+	    pc = crdt_bfiber_current->saved_pc;
+	    bytestr_data = SDATA (inner_bytestr);
+	    vectorp = XVECTOR (AREF (inner_fun, CLOSURE_CONSTANTS))->contents;
+	    if (BYTE_CODE_SAFE)
+	      {
+	        const_length = ASIZE (AREF (inner_fun, CLOSURE_CONSTANTS));
+	        bytestr_length = SCHARS (inner_bytestr);
+	      }
+	    bfiber_resumed_entry = true;
+	    goto bfiber_loop;
+	  }
   Lisp_Object *frame_base = bc->fp->next_stack;
   struct bc_frame *fp = (struct bc_frame *)(frame_base + max_stack);
 
