@@ -11230,3 +11230,19 @@ every bfiber path with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 199. Non-MPS build smoke after bfiber changes (2026-12-15)
+
+Independent copy (~/emacs-worker-chk, since deleted),
+configured without MPS (`/* #undef HAVE_MPS */'),
+rebuilt clean on current HEAD sources.  Probes:
+`crdt--bfiber-new' and `crdt--bfiber-schedule' both
+signal "bfibers require the MPS garbage collector";
+features string has no MPS token.  Suites: buffer
+444/0/1 skipped, thread 40 passed + 18 skipped (the
+MPS-gated tests skip via threads-test--mps-p, section
+136 pattern), 0 unexpected either way.  Main MPS tree
+untouched; no repo changes needed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
