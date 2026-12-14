@@ -8914,3 +8914,35 @@ composes green in one pass.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 121. Capability gate on the test-set-quit hook (2026-12-14)
+
+Section 75's `crdt--test-set-quit` was the last ungated
+CRDT-surface entry point: it sets `Vquit_flag`, which in
+a capability-restricted VM is a disruption primitive
+equivalent to the deliver-gated operations.  It now
+starts with `crdt_check_capability ("deliver")`, like
+the other deliver-side DEFUN wrappers.  Nil caps (the
+default, and the section 75/76 cancel benches' mode)
+are unaffected.
+
+Bench: egwalk_cap3 gains set-quit as an eighth matrix
+entry.  Two bench details mattered.  First, setting the
+flag does not signal immediately: quit fires at the
+next `maybe_quit` polling point, which may be after the
+thunk returns, so the probe thunk sleeps briefly to
+force the poll inside `cap3--try`, which now catches
+quit as its own outcome ('quit), distinct from 'ok and
+'error.  Second, expectations per phase: 'quit under
+nil and deliver-only caps, 'error under publish-only
+(the gate fires before the flag is set).
+
+Results: cap3 bad=0 (8 entries x 3 cap phases); cancel
+bench unchanged at reduced env (bad=0); buffer suite
+444/0/1 skipped.  The CRDT entry surface is now fully
+covered: every DEFUN wrapper carries either the publish
+or the deliver gate.
+
+Files: `src/buffer.c` (deliver gate in
+`Fcrdt__test_set_quit`), `bench/worker_vm/egwalk_cap3.el`
+(eighth entry, quit outcome, per-phase expectations).

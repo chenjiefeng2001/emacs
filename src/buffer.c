@@ -5749,6 +5749,7 @@ DEFUN ("crdt--test-set-quit", Fcrdt__test_set_quit, Scrdt__test_set_quit,
 Test hook for cancel probes (WORKER_VM.md section 75).  */)
   (void)
 {
+  crdt_check_capability ("deliver");
   Vquit_flag = Qt;
   return Qnil;
 }
