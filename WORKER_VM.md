@@ -10298,3 +10298,39 @@ in egwalk_nestedmask (164).
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 166. Empty-step scheduler cost: C is not slower (2026-12-14)
+
+Section 141 tentatively attributed the C scheduler's
+deficit on work-bearing fibers to the public Ffuncall
+wrapper (backtrace record + maybe_gc per step vs the
+bytecode FUNCALL path).  Isolate it with empty
+while-loop generators (section 147 shape), 8 fibers x
+20000 yields, no work per step:
+
+  Elisp scheduler: 10.3-10.5 us/step
+  C scheduler:      8.3-9.3  us/step
+
+With zero work atoms the C scheduler is FASTER
+(~15%), so the Ffuncall wrapper is not a per-step tax
+relative to bytecode dispatch -- section 141's
+attribution does not survive this isolation (its
+work-bearing deficit must come from interactions
+between the CPS body and step context, or session
+variance; sections 140/141 absolute times drifted
+between runs while paired within-run deltas were
+stable).  Note also the empty-step baseline itself is
+scheduler-shape dependent: section 147's single-fiber
+tight loop measured 2.2 us/step, this bench's
+8-fiber round-robin 8-10 us/step -- scheduler loop
+forms (aref/dotimes/case per step) and cache effects
+across fibers dominate the empty-step floor, not the
+dispatch mechanism.
+
+Conclusion unchanged in substance (CPS atoms dominate
+work-bearing steps; bytecode fibers are the fix), but
+the C scheduler is not penalized per se: for
+atom-light fibers it is the cheaper scheduler.
+
+Files: `bench/worker_vm/egwalk_fiberempty.el`,
+`bench/worker_vm/egwalk_fiberempty_run.sh` (new).
