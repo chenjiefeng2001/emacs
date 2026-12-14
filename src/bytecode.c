@@ -529,6 +529,8 @@ struct crdt_bfiber
   union specbinding *res_specpdl_ptr;
   struct handler *res_handlerlist;
   struct handler *res_handlerlist_sentinel;
+	struct bc_thread_state *res_bc;
+	struct crdt_bfiber *res_cur;
   struct handler *segentry_handlerlist;
 };
 static struct crdt_bfiber *crdt_bfiber_registry[64];
@@ -1997,6 +1999,41 @@ DEFUN ("crdt--bfiber-yield", Fcrdt__bfiber_yield, Scrdt__bfiber_yield, 1, 1, 0,
 	fiber's final value.  Fiber errors propagate without
 	restoring resumer segments (section 182 limitation).  */
 #ifdef HAVE_MPS
+/* Section 193: catch-all around the fiber exec segment.
+	On an uncaught fiber error, restore the resumer's
+	segments from the fiber's res_* fields, mark the
+	fiber done (its exec frame has been unwound), and
+	re-signal with the original error data into the
+	restored resumer context.  Previously the error
+	longjmped past resume_one with segments swapped.  */
+static Lisp_Object
+crdt_bfiber_resume_error_handler (Lisp_Object err)
+{
+	struct crdt_bfiber *f = crdt_bfiber_current;
+	if (f)
+		{
+			current_thread->bc = f->res_bc;
+			crdt_bfiber_current = f->res_cur;
+			specpdl = f->res_specpdl;
+			specpdl_end = f->res_specpdl_end;
+			specpdl_ptr = f->res_specpdl_ptr;
+			handlerlist = f->res_handlerlist;
+			handlerlist_sentinel = f->res_handlerlist_sentinel;
+			f->done = true;
+			f->suspended = false;
+			f->yield_requested = false;
+		}
+	Fsignal (XCAR (err), XCDR (err));
+	return Qnil;
+}
+
+static Lisp_Object
+crdt_bfiber_exec_wrapper (Lisp_Object fun)
+{
+	Lisp_Object tmpl = AREF (fun, CLOSURE_ARGLIST);
+	return exec_byte_code (fun, XFIXNUM (tmpl), 0, NULL);
+}
+
 static Lisp_Object
 crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 {
@@ -2008,6 +2045,8 @@ crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 		error ("bfiber already done");
 	struct bc_thread_state *saved_bc = current_thread->bc;
 	struct crdt_bfiber *saved_cur = crdt_bfiber_current;
+	f->res_bc = saved_bc;
+	f->res_cur = saved_cur;
 	current_thread->bc = f->bc;
 	crdt_bfiber_current = f;
 	f->res_specpdl = specpdl;
@@ -2023,8 +2062,9 @@ crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 	f->segentry_handlerlist = handlerlist;
 	f->started = true;
 	f->suspended = false;
-	Lisp_Object tmpl = AREF (f->fun, CLOSURE_ARGLIST);
-	Lisp_Object r = exec_byte_code (f->fun, XFIXNUM (tmpl), 0, NULL);
+	Lisp_Object r = internal_condition_case_1 (
+	  crdt_bfiber_exec_wrapper, f->fun, Qt,
+	  crdt_bfiber_resume_error_handler);
 	crdt_bfiber_current = saved_cur;
 	current_thread->bc = saved_bc;
 	specpdl = f->res_specpdl;
@@ -2166,7 +2206,9 @@ DEFUN ("crdt--bfiber-schedule", Fcrdt__bfiber_schedule,
 										ctx.cancelled = true;
 										break;
 									}
-								if (SYMBOLP (ctx.cur_var))
+								if (SYMBOLP (ctx.cur_var) && !NILP (ctx.cur_var)
+									&& !EQ (ctx.cur_var, Qunbound)
+									&& !EQ (ctx.cur_var, Qt))
 									set_internal (ctx.cur_var, make_fixnum (i),
 																Qnil, SET_INTERNAL_SET);
 								bool suspended;

@@ -11082,3 +11082,37 @@ bfiber path with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 193. Uncaught bfiber errors restore resumer segments (2026-12-15)
+
+Section 182 limitation closed: `crdt_bfiber_resume_one'
+now runs the fiber exec under internal_condition_case_1
+with a catch-all (Qt) handler.  On an uncaught fiber
+error the handler restores the bc arena, specpdl,
+handlerlist and current-fiber from the fiber's res_*
+fields (res_bc/res_cur added), marks the fiber done,
+and re-signals the original error data into the
+restored resumer context.  Previously the error
+longjmped past resume with segments still swapped.
+
+Bench (egwalk_bfibererr): main catches bfiber-err with
+data `(bfiber-err payload)' intact after one yield;
+post-error health checks GC, let bindings, a fresh
+fiber running to completion, the C scheduler, and a
+clean free of the errored fiber; nested case: inner
+errors, outer fiber's condition-case catches it
+in-segment, outer yields `(caught t)' and returns
+normally.  Pre-fix binary dies mid-scenario with no
+output; post-fix bad=0 twice.  Also fixed en passant:
+the section 191 scheduler's cur-var guard accepted
+nil/Qunbound (nil is a symbol; setting it signals
+setting-constant) -- now NILP/Qunbound/Qt are excluded;
+the 191 bench always passed a real symbol, hiding it.
+
+All bfiber benches green; suites buffer 444/0/1,
+thread 58/0.
+
+Files: `src/bytecode.c` (error handler, exec wrapper,
+res_bc/res_cur fields, cur-var guard),
+`bench/worker_vm/egwalk_bfibererr.el`,
+`bench/worker_vm/egwalk_bfibererr_run.sh` (new).
