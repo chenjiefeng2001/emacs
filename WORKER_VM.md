@@ -11378,3 +11378,19 @@ untested (batch builds here never enter it).
 
 Files: `bench/worker_vm/egwalk_bfiberreplay2.el`,
 `bench/worker_vm/egwalk_bfiberreplay2_run.sh` (new).
+
+### 204. Full sweep after replay edges (2026-12-15)
+
+Capstone pass on current HEAD (after section 203): all
+74 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 73 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 202 and green: egwalk_bfiberreplay2
+(203), bench-only; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
