@@ -9732,3 +9732,21 @@ through a pipe/socket instead of file polling.
 
 Files: `bench/worker_vm/egwalk_isosvc.el` (CRDT_PATCHES
 parameterizes batch + pipeline phases).
+
+### 144. Full sweep after conccompare + C scheduler (2026-12-14)
+
+Capstone pass on current HEAD (after sections 140-143):
+all 53 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 52 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 139 and green: egwalk_conccompare
+(all four modes incl. the section 141 C scheduler),
+and the isosvc CRDT_PATCHES parameterization (143,
+default 20 in the sweep).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
