@@ -2485,7 +2485,7 @@ static dump_off
 dump_blv (struct dump_context *ctx,
           const struct Lisp_Buffer_Local_Value *blv)
 {
-#if CHECK_STRUCTS && !defined HASH_Lisp_Buffer_Local_Value_B1EFDA61AE
+#if CHECK_STRUCTS && !defined HASH_Lisp_Buffer_Local_Value_0FEA825EF8
 # error "Lisp_Buffer_Local_Value changed. See CHECK_STRUCTS comment in config.h."
 #endif
   struct Lisp_Buffer_Local_Value out;
@@ -2999,10 +2999,10 @@ dump_obarray (struct dump_context *ctx, Lisp_Object object)
 static dump_off
 dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
 {
-#if CHECK_STRUCTS && !defined HASH_buffer_46DA92A241
+#if CHECK_STRUCTS && !defined HASH_buffer_BB3548F357
 # error "buffer changed. See CHECK_STRUCTS comment in config.h."
 #endif
-#if CHECK_STRUCTS && !defined HASH_buffer_text_1C0C734C65
+#if CHECK_STRUCTS && !defined HASH_buffer_text_02746A734F
 # error "buffer_text changed. See CHECK_STRUCTS comment in config.h."
 #endif
 
@@ -3146,6 +3146,12 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
      per-buffer variable block.  It is always nil in dumped buffers, but
      dumping it keeps the field's relocation explicit.  */
   dump_field_lv (ctx, out, buffer, &buffer->syntax_props_, WEIGHT_NORMAL);
+  /* Section 134: same treatment for the section 89 fields next to
+     syntax_props_.  Both are nil in dumped buffers today, but
+     explicit relocation keeps a custom dump honest (a published
+     root must stay reachable if it is ever dumped).  */
+  dump_field_lv (ctx, out, buffer, &buffer->owner_vm_, WEIGHT_NORMAL);
+  dump_field_lv (ctx, out, buffer, &buffer->published_snap_, WEIGHT_STRONG);
   dump_field_lv (ctx, out, buffer, &buffer->undo_list_,
                  WEIGHT_STRONG);
   dump_off offset = finish_dump_pvec (ctx, &out->header);
@@ -3284,7 +3290,7 @@ dump_vectorlike (struct dump_context *ctx,
                  Lisp_Object lv,
                  dump_off offset)
 {
-#if CHECK_STRUCTS && !defined HASH_pvec_type_25F765A72F
+#if CHECK_STRUCTS && !defined HASH_pvec_type_7A3749BA33
 # error "pvec_type changed. See CHECK_STRUCTS comment in config.h."
 #endif
   const struct Lisp_Vector *v = XVECTOR (lv);

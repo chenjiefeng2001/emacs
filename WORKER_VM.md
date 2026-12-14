@@ -9409,3 +9409,41 @@ tree: capability benches and thread suite included.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 134. CHECK_STRUCTS build: hash refresh + igc tracing gap (2026-12-14)
+
+First `--enable-checking=structs` build since section 99
+(separate tree copy `~/emacs-worker-chk`, removed after;
+main tree untouched until the fix).  It failed at the
+pdumper/igc struct-hash guards for five structures this
+branch changed: Lisp_Buffer_Local_Value (main_cache,
+section 43), buffer (owner_vm_/published_snap_,
+section 89), buffer_text (rope fields), pvec_type
+(PVEC_BUFFER_SNAPSHOT), and image (header drift).
+Regenerated `dmpstruct.h` in the build tree and updated
+the five hash suffixes in src/pdumper.c and src/igc.c.
+
+The review the hashes exist to force found two real
+gaps, both for the section 89 fields (they sit outside
+the per-buffer variable block next to syntax_props_):
+
+  * pdumper.c dump_buffer never dumped owner_vm_ /
+    published_snap_ (raw struct copy would leave stale
+    pointers after undump).  Added dump_field_lv calls
+    mirroring syntax_props_ (NORMAL/STRONG).  The rope
+    fields and BLV main_cache were already dumped.
+  * igc.c fix_buffer never traced the two fields, so
+    under MPS the collector would neither move-fix nor
+    keep alive a published root reachable only from its
+    buffer (alloc.c mark_buffer already marked them for
+    the non-MPS collector).  Added IGC_FIX12_OBJ x2.
+
+Verification: checking build passes buffer 444/0/1
+skipped and thread 58/0; owner / pubroot / capcopy /
+ropebare / ropeinc and the full gc_cost bench green
+under the checking binary (WVM_EMACS override).  Main
+tree rebuilt with the same changes; owner / pubroot /
+buffer suite green there too.
+
+Files: `src/pdumper.c` (hashes + dump_buffer fields),
+`src/igc.c` (hashes + fix_buffer tracing).

@@ -142,7 +142,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Float_4F10F019A4
 #  error "struct Lisp_Float changed"
 # endif
-# ifndef HASH_Lisp_Buffer_Local_Value_B1EFDA61AE
+# ifndef HASH_Lisp_Buffer_Local_Value_0FEA825EF8
 #  error "struct Lisp_Buffer_Local_Value changed"
 # endif
 # ifndef HASH_handler_18D8F45D0F
@@ -169,7 +169,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Weak_Hash_Table_Weak_Part_23119F9924
 #  error "struct Lisp_Weak_Hash_Table_Weak_Part changed"
 # endif
-# ifndef HASH_buffer_text_1C0C734C65
+# ifndef HASH_buffer_text_02746A734F
 #  error "struct buffer changed"
 # endif
 # ifndef HASH_glyph_pool_FE89FC9050
@@ -211,7 +211,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Native_Comp_Unit_B617D9AE7C
 #  error "struct Lisp_Native_Comp_Unit changed"
 # endif
-# ifndef HASH_pvec_type_25F765A72F
+# ifndef HASH_pvec_type_7A3749BA33
 #  error "enum pvec_type changed"
 # endif
 # ifndef HASH_Lisp_Type_45F0582FD7
@@ -223,7 +223,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_itree_tree_A8CE87B78A
 #  error "struct itree_tree changed"
 # endif
-# ifndef HASH_image_5576A094B1
+# ifndef HASH_image_3C8DF4B60F
 #  error "struct image changed"
 # endif
 # ifndef HASH_image_cache_3EC6F9D296
@@ -2810,6 +2810,13 @@ fix_buffer (mps_ss_t ss, struct buffer *b)
     IGC_FIX12_OBJ (ss, &b->own_text.rope);
     IGC_FIX12_HEADER (ss, &b->overlays);
     IGC_FIX12_OBJ (ss, &b->syntax_props_);
+    /* Section 134 review: the section 89 fields sit next to
+       syntax_props_, outside the per-buffer variable block;
+       without these the MPS collector would not fix (or keep
+       alive) the owner identity or the published root.  The
+       non-MPS marker in alloc.c mark_buffer already did.  */
+    IGC_FIX12_OBJ (ss, &b->owner_vm_);
+    IGC_FIX12_OBJ (ss, &b->published_snap_);
     IGC_FIX12_OBJ (ss, &b->undo_list_);
 
     IGC_FIX12_PVEC (ss, &b->base_buffer);
