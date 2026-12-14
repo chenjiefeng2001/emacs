@@ -658,7 +658,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 	  crdt_bfiber_current->f_specpdl = specpdl;
 	  crdt_bfiber_current->f_specpdl_end = specpdl_end;
 	  crdt_bfiber_current->f_specpdl_ptr = specpdl_ptr;
-	  crdt_bfiber_current->f_handlerlist = handlerlist;
+	  crdt_bfiber_current->f_handlerlist = handlerlist == crdt_bfiber_current->segentry_handlerlist ? crdt_bfiber_current->segentry_handlerlist->next : handlerlist;
 	  crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel;
 	  return Qnil;
 	}
@@ -698,7 +698,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
       crdt_bfiber_current->f_specpdl = specpdl; \
       crdt_bfiber_current->f_specpdl_end = specpdl_end; \
       crdt_bfiber_current->f_specpdl_ptr = specpdl_ptr; \
-      crdt_bfiber_current->f_handlerlist = handlerlist; \
+      crdt_bfiber_current->f_handlerlist = handlerlist == crdt_bfiber_current->segentry_handlerlist ? crdt_bfiber_current->segentry_handlerlist->next : handlerlist; \
       crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel; \
       return Qnil; } \
     goto *(targets[op = FETCH]); } while (0)
@@ -1965,8 +1965,19 @@ DEFUN ("crdt--bfiber-new", Fcrdt__bfiber_new, Scrdt__bfiber_new, 1, 1, 0,
 	  f->f_specpdl_ptr = f->f_specpdl;
 	  igc_register_vm_root (pdlvec, 51 * sizeof *pdlvec, "bfiber-specpdl");
 	  f->f_handlerlist_sentinel = igc_alloc_handler ();
-	  f->f_handlerlist = f->f_handlerlist_sentinel->nextfree
-	    = f->f_handlerlist_sentinel;
+	  /* Section 197: mirror init_eval's dummy catcher: the
+	     sentinel is a CATCHER for Qunbound with an empty
+	     freelist.  nextfree pointing at itself made the
+	     first push_handler reuse the sentinel as its
+	     node, leaving handlerlist unchanged and silently
+	     bypassing the yield guard.  Cannot call
+	     push_handler here: it would act on the resumer's
+	     installed handlerlist, and creation may nest.  */
+	  f->f_handlerlist_sentinel->type = CATCHER;
+	  f->f_handlerlist_sentinel->tag_or_ch = Qunbound;
+	  f->f_handlerlist_sentinel->next = NULL;
+	  f->f_handlerlist_sentinel->nextfree = NULL;
+	  f->f_handlerlist = f->f_handlerlist_sentinel;
 	}
 	f->fun = fun;
 	/* Root the fiber struct so its segment pointers stay
@@ -2030,6 +2041,14 @@ crdt_bfiber_resume_error_handler (Lisp_Object err)
 static Lisp_Object
 crdt_bfiber_exec_wrapper (Lisp_Object fun)
 {
+	/* Section 197: segentry is the handlerlist inside the
+	   section 193 catch-all frame (pushed by
+	   internal_condition_case_1 before this runs), so the
+	   yield guard compares against the catch-all node.
+	   Before the sentinel fix, the catch-all push reused
+	   the sentinel node and left handlerlist unchanged,
+	   masking the mismatch.  */
+	crdt_bfiber_current->segentry_handlerlist = handlerlist;
 	Lisp_Object tmpl = AREF (fun, CLOSURE_ARGLIST);
 	return exec_byte_code (fun, XFIXNUM (tmpl), 0, NULL);
 }

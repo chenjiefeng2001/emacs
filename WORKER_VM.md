@@ -11172,3 +11172,44 @@ New since section 194 and green: egwalk_bfibercancel
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 197. Yield guard actually enforced: sentinel init fix (2026-12-15)
+
+The guard-matrix bench found the section 182 yield
+guard was not firing at all: a yield inside
+condition-case suspended normally (pre-fix probe:
+r1=(yield never), handler never ran).  Two masked
+bugs:
+
+  * Fiber sentinel init set nextfree=self but never
+    the init_eval dummy-catcher resets (nextfree/next
+    = NULL after pushing a Qunbound CATCHER).  The
+    first push_handler inside a fiber therefore reused
+    the sentinel itself as its node, leaving
+    handlerlist pointer-identical -- guard bypassed.
+  * Section 193's catch-all wrapper pushes a handler
+    before exec, but segentry was recorded before that
+    push.  The first bug masked the second: the
+    catch-all push also reused the sentinel, so
+    handlerlist stayed == segentry by accident.
+
+Fixes (src/bytecode.c): sentinel fields mirror
+init_eval (type CATCHER, tag Qunbound, next/nextfree
+NULL) without calling push_handler (that would act on
+the resumer's installed handlerlist; creation may
+nest, section 189); the exec wrapper records segentry
+after the catch-all push; suspend saves strip the
+catch-all node (store segentry->next), so saved chains
+exclude dead-jmp nodes and do not grow per resume.
+
+Post-fix matrix (egwalk_bfiberguard): plain yield
+suspends; unwind-protect yield suspends with cleanup
+running; condition-case yield signals an ordinary
+error caught in-fiber, fiber then yields legally and
+completes; catch yield escapes via section 193
+recovery, fiber done, re-resume signals.  All bfiber
+benches + suites buffer 444/0/1, thread 58/0 green.
+
+Files: `src/bytecode.c` (sentinel init, wrapper
+segentry, suspend strip), `bench/worker_vm/egwalk_bfiberguard.el`,
+`bench/worker_vm/egwalk_bfiberguard_run.sh` (new).
