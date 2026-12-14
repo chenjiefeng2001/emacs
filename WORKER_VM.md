@@ -10334,3 +10334,19 @@ atom-light fibers it is the cheaper scheduler.
 
 Files: `bench/worker_vm/egwalk_fiberempty.el`,
 `bench/worker_vm/egwalk_fiberempty_run.sh` (new).
+
+### 167. Full sweep after fiberempty (2026-12-14)
+
+Capstone pass on current HEAD (after section 166): all
+62 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 61 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 165 and green: egwalk_fiberempty
+(166).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
