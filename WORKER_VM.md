@@ -14096,3 +14096,21 @@ Files: `src/buffer.h`, `src/buffer.c` (iterator
 export), `src/search.c` (both branches via
 iterator), `bench/worker_vm/egwalk_searchrope.el`,
 `bench/worker_vm/egwalk_searchrope_run.sh` (new).
+
+### 328. Full sweep after searchrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 327): all
+121 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 120 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 326 and green: egwalk_searchrope
+(327), bench plus the search.c iterator wiring; no
+regressions observed anywhere.  This closes the
+batch-reachable class-A sites from section 292.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
