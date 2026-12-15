@@ -11,7 +11,10 @@
 ;;     deliver (loader mask wins over the variable);
 ;;   env=deliver: probe passes the gate (fails later
 ;;     on nil args, distinguishable message);
-;;   no env: unrestricted as before.
+;;   no env: unrestricted as before;
+;;   env= (empty): grants nothing, both probes denied;
+;;   env=publish,deliver: both granted, gate passes;
+;;   env="publish, deliver": blanks trimmed (239).
 
 (require 'cl-lib)
 
@@ -90,6 +93,26 @@ to `process-environment' (nil means inherit unchanged)."
   (egr--check "isocapmask-none-status" 0
               (icm--run-worker worker out-file nil))
   (egr--check "isocapmask-none-verdict"
+              "P1 past-gate\nP2 past-gate\n"
+              (funcall read-out))
+  ;; Empty env value grants nothing (both probes denied).
+  (egr--check "isocapmask-empty-status" 0
+              (icm--run-worker worker out-file
+                               '("EMACS_CRDT_CAP_MASK=")))
+  (egr--check "isocapmask-empty-verdict" "P1 denied\nP2 denied\n"
+              (funcall read-out))
+  ;; Both grants together pass the gate.
+  (egr--check "isocapmask-both-status" 0
+              (icm--run-worker worker out-file
+                               '("EMACS_CRDT_CAP_MASK=publish,deliver")))
+  (egr--check "isocapmask-both-verdict"
+              "P1 past-gate\nP2 past-gate\n"
+              (funcall read-out))
+  ;; Blanks around names are trimmed by the parser.
+  (egr--check "isocapmask-spaces-status" 0
+              (icm--run-worker worker out-file
+                               '("EMACS_CRDT_CAP_MASK=publish, deliver")))
+  (egr--check "isocapmask-spaces-verdict"
               "P1 past-gate\nP2 past-gate\n"
               (funcall read-out))
   (delete-directory dir t)

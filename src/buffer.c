@@ -5682,10 +5682,18 @@ crdt_init_process_cap_mask (void)
   crdt_process_cap_mask = Qnil;
   staticpro (&crdt_process_cap_mask);
   char *copy = xstrdup (env);
-  for (char *tok = strtok (copy, ","); tok; tok = strtok (NULL, ","))
-    if (*tok)
-      crdt_process_cap_mask
-	= Fcons (list2 (intern (tok), Qt), crdt_process_cap_mask);
+	for (char *tok = strtok (copy, ","); tok; tok = strtok (NULL, ","))
+	  {
+	    /* Section 239: trim blanks around each name.  */
+	    while (*tok == ' ' || *tok == '\t')
+	      tok++;
+	    char *end = tok + strlen (tok);
+	    while (end > tok && (end[-1] == ' ' || end[-1] == '\t'))
+	      *--end = '\0';
+	    if (*tok)
+	      crdt_process_cap_mask
+		= Fcons (list2 (intern (tok), Qt), crdt_process_cap_mask);
+	  }
   xfree (copy);
 }
 static void

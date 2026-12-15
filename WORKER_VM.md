@@ -12212,3 +12212,22 @@ and no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 239. Process cap-mask parsing edge cases (2026-12-15)
+
+Section 237's parser hardened and extended:
+whitespace around comma-separated names is trimmed
+(a token like " deliver" previously interned a
+distinct symbol and would have been denied), empty
+tokens are skipped, and the empty env value grants
+nothing (mask set, empty alist -- every gated entry
+denied regardless of the caps variable).
+
+Bench (egwalk_isocapmask extended): env="" denies
+both probes; env="publish,deliver" passes the gate
+for both; env="publish, deliver" (blank after comma)
+passes after trimming.  Exact twice; isolate/cap
+benches green.
+
+Files: `src/buffer.c` (token trimming),
+`bench/worker_vm/egwalk_isocapmask.el` (extra cases).
