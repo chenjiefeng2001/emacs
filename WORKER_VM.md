@@ -14268,3 +14268,22 @@ thread 58/0; main build rebuilt and bench green.
 Files: `src/decompress.c` (copy-out + unwind free),
 `bench/worker_vm/egwalk_zlibrope.el`,
 `bench/worker_vm/egwalk_zlibrope_run.sh` (new).
+
+### 335. Full sweep after zlibrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 334): all
+124 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 123 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+egwalk_zlibrope passes vacuously on this no-zlib
+build (verified for real on the zlib build in 334).
+
+New since section 333 and green: egwalk_zlibrope
+(334), bench plus the decompress.c copy-out wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
