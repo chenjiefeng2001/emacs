@@ -13832,3 +13832,20 @@ Exact twice.  Suites buffer 444/0/1, thread 58/0.
 Files: `src/casefiddle.c` (decode via rope),
 `bench/worker_vm/egwalk_casefiddle.el`,
 `bench/worker_vm/egwalk_casefiddle_run.sh` (new).
+
+### 316. Full sweep after casefiddle (2026-12-16)
+
+Capstone pass on current HEAD (after section 315): all
+116 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 115 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 314 and green: egwalk_casefiddle
+(315), bench plus the casefiddle.c decode wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
