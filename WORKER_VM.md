@@ -14114,3 +14114,33 @@ batch-reachable class-A sites from section 292.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 329. Post-wiring BYTE_POS_ADDR recount (2026-12-16)
+
+Recount of section 292's census after sections
+309-327: BYTE_POS_ADDR occurrences in src/*.c fell
+79 -> 69 real sites (70 textual, one being a
+comment in buffer.c).  Multiset diff against the
+section 292 list confirms exactly ten decode sites
+migrated: composite head+tail (309/321), coding
+Qdos (313), casefiddle decode (315), editfns
+check_translation (319), indent widths x3 (325),
+search fwd/back (327).  BUF_BYTE_ADDRESS fell
+15 -> 13 (lread x2 wired, 323); CHAR_POS_ADDR
+unchanged at 9.
+
+Remaining 69 by section 292 bucket: A 8 (bidi 2,
+xdisp 5, insdel 1 -- display-hot or mutation-engine,
+deferred on purpose), B 7 (transpose_regions
+memmove x6, casify memcpy x1; two retained
+write-side gap pointers in translate/substchar sit
+beside them), C 13 span-to-callee (copy-out exists
+since 295 but each callee needs its own call-shape
+change), D 35 bounded walks (iterator exists since
+297/301/327; each loop needs its own wiring), E 4
+composite cur.p iterator state.  The migration
+frontier is now exactly the hot/display and
+span/walk sites; every cold read site on the
+section 292 list is wired.  Audit only.
+
+Files: none (audit; `WORKER_VM.md` records the result).
