@@ -566,9 +566,11 @@ crdt_bfiber_try_grow (union specbinding *old_pdlvec,
     return false;
   ptrdiff_t old_entries = f->f_specpdl_end - f->f_specpdl + 1;
   memcpy (new_pdlvec, old_pdlvec, old_entries * sizeof *old_pdlvec);
+#ifdef HAVE_MPS
   igc_destroy_root_with_start (old_pdlvec);
   igc_register_vm_root (new_pdlvec, new_entries * sizeof *new_pdlvec,
 			"bfiber-specpdl");
+#endif
   f->f_specpdl = new_pdlvec + 1;
   f->f_specpdl_end = new_pdlvec + new_entries;
   return true;

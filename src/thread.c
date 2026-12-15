@@ -222,9 +222,6 @@ vm_remove_thread (struct thread_state *ts, bool reset_current)
 	    /* Stop using it before it is freed.  */
 	    if (reset_current && current_vm == vm)
 	      current_vm = &main_vm_ctx;
-#ifdef HAVE_MPS
-	    /* The root was registered with START = VM (the whole
-	       context, including the override table).  */
 		    /* Section 284: propagate first definitions to the
 		       shared cells before the VM goes away.  A plain
 		       defvar first executed in this VM recorded only
@@ -259,6 +256,11 @@ vm_remove_thread (struct thread_state *ts, bool reset_current)
 			|| BASE_EQ (sym->u.s.val.value, Qunbound)))
 		  sym->u.s.val.value = XCDR (entry);
 		      }
+		    /* Section 305: hoisted out of HAVE_MPS so non-MPS
+		       builds flush at exit too.  */
+#ifdef HAVE_MPS
+	    /* The root was registered with START = VM (the whole
+	       context, including the override table).  */
 	    igc_destroy_root_with_start (vm);
 #endif
 	    xfree (vm);

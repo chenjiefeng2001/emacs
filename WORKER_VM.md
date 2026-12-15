@@ -13562,3 +13562,38 @@ thread.c) show no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 305. Non-MPS build repair + flush hoist (2026-12-15)
+
+Verification build in an independent copy (deleted
+after), configured --without-mps
+--enable-checking=structs: it exposed a real bug --
+non-MPS builds have failed to link since section
+189, because crdt_bfiber_try_grow called
+igc_destroy_root_with_start/igc_register_vm_root
+unconditionally (all other bfiber igc calls are
+already HAVE_MPS-guarded, including the section 189
+free path).  Guarded both calls in bytecode.c; the
+memcpy/pointer-swap logic is MPS-independent.
+
+Also hoisted the section 284/303 exit flush out of
+its #ifdef HAVE_MPS block in vm_remove_thread
+(thread.c) so the flush is unconditional C: inert
+today (vm_create_isolated itself errors without
+MPS, as the chk isopublive run confirms), but the
+structure no longer hides a required step inside
+the MPS root teardown.
+
+Results: structs-checking non-MPS build clean (the
+section 303 emacs_vm_ctx field is outside the
+dmpstruct set -- pdumper reaches globals by offset
+into the untouched emacs_globals -- and no dumped
+hash moved); suites in chk buffer 444/0/1, thread
+40 passed + 18 MPS-gated skipped; bfiber and
+isopublive benches on chk error gracefully ("bfibers
+require the MPS garbage collector" / "Isolated VMs
+require...").  Main MPS build rebuilt; bfiber,
+isoflusherr, isopublive green.  No suite changes.
+
+Files: `src/bytecode.c` (try_grow HAVE_MPS guard),
+`src/thread.c` (flush hoist out of HAVE_MPS).
