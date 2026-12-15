@@ -14325,3 +14325,27 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 338. M1 wiring: detect-coding-region copy-out (2026-12-16)
+
+Next class-C site: Fdetect_coding_region (coding.c)
+moved the gap to the region end and analyzed the
+BYTE_POS_ADDR span.  It now analyzes a
+buffer_rope_substring_bytes copy-out of the span
+(section 330 helper) with the same
+(nchars, nbytes, multibyte) triple; the move_gap
+is retained (harmless) to keep behavior otherwise
+identical.
+
+Bench (egwalk_detectrope), coding lists probed
+pre-change: ASCII (undecided-unix), multibyte
+(utf-8-unix utf-8-auto-unix iso-2022-7bit-unix),
+highest-only returns utf-8-unix, ASCII subrange
+and empty region (undecided), gap-inside region
+after goto-char, unibyte raw UTF-8 bytes (the
+9-entry priority list).  Exact twice.  Suites
+buffer 444/0/1, thread 58/0, coding 9/0.
+
+Files: `src/coding.c` (detect via copy-out),
+`bench/worker_vm/egwalk_detectrope.el`,
+`bench/worker_vm/egwalk_detectrope_run.sh` (new).

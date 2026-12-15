@@ -9065,12 +9065,17 @@ highest priority.  */)
   if (from < GPT && to >= GPT)
     move_gap_both (to, to_byte);
 
-  return detect_coding_system (BYTE_POS_ADDR (from_byte),
-			       to - from, to_byte - from_byte,
-			       !NILP (highest),
-			       !NILP (BVAR (current_buffer
-				      , enable_multibyte_characters)),
-			       Qnil);
+	  /* Section 338 (M1 wiring): analyze a rope copy-out
+	     instead of the gap span.  */
+	  Lisp_Object src = buffer_rope_substring_bytes (current_buffer,
+						       from_byte - BEG_BYTE,
+						       to_byte - BEG_BYTE);
+	  return detect_coding_system (SDATA (src),
+				       to - from, SBYTES (src),
+				       !NILP (highest),
+				       !NILP (BVAR (current_buffer
+						      , enable_multibyte_characters)),
+				       Qnil);
 }
 
 DEFUN ("detect-coding-string", Fdetect_coding_string, Sdetect_coding_string,
