@@ -2446,6 +2446,67 @@ rope_byte_to_char (Lisp_Object root, ptrdiff_t bytepos)
   return acc;
 }
 
+/* Section 297 (M1c): byte iterator over a rope root -- the
+   replacement for the section 292 class-D bounded-walk idiom
+   (local pointer advanced against a companion limit pointer).
+   State: the containing leaf string, the absolute byte offset
+   of the leaf's first byte, and the absolute offset of the
+   next byte to read.  Seeking descends by ROPE_BYTES counts
+   (O(depth)); advancing within a leaf is O(1) per char, and
+   crossing a leaf end refills by re-seeking the next byte --
+   leaves split at char boundaries, so a character is always
+   whole inside one leaf and refill never splits a char.  */
+typedef struct
+{
+  Lisp_Object root;
+  Lisp_Object leaf;
+  ptrdiff_t leaf_start;
+  ptrdiff_t bytepos;
+  ptrdiff_t total;
+} crdt_rope_biter;
+
+static void
+crdt_rope_biter_seek (crdt_rope_biter *it, ptrdiff_t bytepos)
+{
+  it->leaf_start = 0;
+  it->bytepos = bytepos;
+  it->leaf = it->root;
+  while (!NILP (it->leaf) && !STRINGP (it->leaf))
+    {
+      eassert (rope_node_p (it->leaf));
+      Lisp_Object left = AREF (it->leaf, ROPE_LEFT);
+      ptrdiff_t lb = rope_bytes (left);
+      if (bytepos < it->leaf_start + lb)
+	it->leaf = left;
+      else
+	{
+	  it->leaf_start += lb;
+	  it->leaf = AREF (it->leaf, ROPE_RIGHT);
+	}
+    }
+}
+
+/* Return the next character code and advance, or -1 at end.  */
+static int
+crdt_rope_biter_next (crdt_rope_biter *it)
+{
+  if (it->bytepos >= it->total)
+    return -1;
+  if (NILP (it->leaf)
+      || it->bytepos - it->leaf_start >= SBYTES (it->leaf))
+    crdt_rope_biter_seek (it, it->bytepos);
+  ptrdiff_t off = it->bytepos - it->leaf_start;
+  if (STRING_MULTIBYTE (it->leaf))
+    {
+      int len;
+      int ch = string_char_and_length (SDATA (it->leaf) + off, &len);
+      it->bytepos += len;
+      return ch;
+    }
+  it->bytepos += 1;
+  return SDATA (it->leaf)[off];
+}
+
 static ptrdiff_t
 rope_leaf_count (Lisp_Object root)
 {
@@ -3105,6 +3166,57 @@ DEFUN ("crdt--rope-substring-bytes", Fcrdt__rope_substring_bytes,
   bool mb = !NILP (BVAR (current_buffer, enable_multibyte_characters));
   return rope_substring (root, rope_byte_to_char (root, a),
 			 rope_byte_to_char (root, b), mb);
+}
+
+/* Section 297 (M1c prototype): like crdt--rope-substring-bytes
+   but materialized char-by-char through crdt_rope_biter --
+   the walk class-D sites (search/coding/indent loops) would
+   drive this iterator instead of a gap pointer pair.  Same
+   bounds contract.  */
+DEFUN ("crdt--rope-iter-substring", Fcrdt__rope_iter_substring,
+       Scrdt__rope_iter_substring, 2, 2, 0,
+       doc: /* Return text in byte range [FROM,TO) via rope iterator.  */)
+  (Lisp_Object from, Lisp_Object to)
+{
+  CHECK_FIXNUM (from);
+  CHECK_FIXNUM (to);
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  ptrdiff_t a = XFIXNUM (from), b = XFIXNUM (to);
+  ptrdiff_t total = rope_bytes (root);
+  if (! (0 <= a && a <= b && b <= total))
+    args_out_of_range (from, to);
+  bool mb = !NILP (BVAR (current_buffer, enable_multibyte_characters));
+  ptrdiff_t nbytes = b - a;
+  if (nbytes == 0)
+    return mb ? make_uninit_multibyte_string (0, 0) : make_string ("", 0);
+  unsigned char *buf = xmalloc (nbytes);
+  crdt_rope_biter it = { .root = root, .total = total };
+  crdt_rope_biter_seek (&it, a);
+  ptrdiff_t used = 0, nchars = 0;
+  int ch;
+  while (it.bytepos < b)
+    {
+      ch = crdt_rope_biter_next (&it);
+      eassert (ch >= 0);
+      nchars++;
+    }
+  (void) ch;
+  /* Second pass: copy each char's bytes out of its leaf.  */
+  crdt_rope_biter_seek (&it, a);
+  while (it.bytepos < b)
+    {
+      ptrdiff_t before = it.bytepos;
+      ch = crdt_rope_biter_next (&it);
+      eassert (ch >= 0);
+      ptrdiff_t len = it.bytepos - before;
+      memcpy (buf + used, SDATA (it.leaf) + (before - it.leaf_start), len);
+      used += len;
+    }
+  eassert (used == nbytes);
+  Lisp_Object result = mb ? make_multibyte_string ((char *) buf, nchars, nbytes)
+    : make_string ((char *) buf, nbytes);
+  xfree (buf);
+  return result;
 }
 
 DEFUN ("buffer-snapshot-diff", Fbuffer_snapshot_diff,
@@ -10807,6 +10919,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_substring);
   defsubr (&Scrdt__rope_char_at);
   defsubr (&Scrdt__rope_substring_bytes);
+  defsubr (&Scrdt__rope_iter_substring);
   defsubr (&Sbuffer_snapshot_diff);
   defsubr (&Sbuffer_snapshot_diff_hunks);
   defsubr (&Sbuffer_snapshot_fork);

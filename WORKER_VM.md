@@ -13351,3 +13351,35 @@ anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 297. M1c rope byte iterator prototype (2026-12-15)
+
+Third slice from section 292's order, for class D
+(bounded walk, 35 sites).  crdt_rope_biter
+(src/buffer.c) carries {root, leaf, leaf_start,
+bytepos, total}: seek descends by ROPE_BYTES counts
+(O(depth)); next decodes inside the current leaf
+(string_char_and_length for multibyte) and refills
+by re-seeking when the leaf is exhausted -- leaves
+split at char boundaries, so refill never splits a
+character.  crdt--rope-iter-substring FROM TO
+materializes a span through it (two passes: count
+chars, then copy each char's bytes from its leaf),
+same bounds contract as section 295.
+
+Bench (egwalk_ropeiter): 134 boundary spans equal
+buffer-substring -- seed pairs; a buffer whose
+1024th char is multibyte (leaf-end char, refilled
+on the next char); a 5000-char multi-leaf buffer;
+full/empty spans; unibyte buffer; three
+out-of-range shapes signal.  Exact twice.  Suites
+buffer 444/0/1, thread 58/0.  (First build passed
+make_multibyte_string args in the wrong order --
+data is the first parameter -- and died memory-
+exhausted on span (0 1); fixed before benching.)
+Not yet wired into production class-D loops.
+
+Files: `src/buffer.c` (crdt_rope_biter +
+crdt--rope-iter-substring),
+`bench/worker_vm/egwalk_ropeiter.el`,
+`bench/worker_vm/egwalk_ropeiter_run.sh` (new).
