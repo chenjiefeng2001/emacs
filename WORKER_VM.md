@@ -13247,3 +13247,38 @@ family, ~130 mediated sites per section 236) ride
 along with A.  Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 293. M1a rope char-at-bytepos prototype (2026-12-15)
+
+First implementation slice from section 292's order.
+rope_char_at_byte (src/buffer.c) descends a rope root
+by ROPE_BYTES counts to the containing leaf and
+decodes inside it; leaf-local decoding is exact
+because leaves are built at char boundaries
+(rope_leaf_from_buffer takes char positions), so no
+character straddles a leaf.  Exposed as
+crdt--rope-char-at BYTEPOS on the current buffer,
+0-based from text start, BYTEPOS at a char boundary,
+args-out-of-range outside.  It goes through
+buffer_rope_sync: the mirror is built on first use
+and maintained incrementally after (section 210);
+the raw text->rope field is nil until built (the
+first bench run failed args-out-of-range (0 0) on
+exactly this, fixed by syncing).
+
+Bench (egwalk_ropecharat): every position's rope
+read equals the gap read (char-after via
+position-bytes), rechecked after seed text, four
+edit shapes, a 5000-char multi-leaf buffer with
+multibyte sprinkled throughout, and a 2503-char
+deletion -- 7527 comparisons, exact twice; bounds
+-1/end/empty-buffer signal args-out-of-range.
+Suites buffer 444/0/1, thread 58/0.  Not yet wired
+into production class-A sites: those still read the
+gap, and rewiring needs the rope-live invariant
+confirmed per site (all run outside edit signals,
+where the already-synced mirror is exact).
+
+Files: `src/buffer.c` (rope_char_at_byte +
+crdt--rope-char-at), `bench/worker_vm/egwalk_ropecharat.el`,
+`bench/worker_vm/egwalk_ropecharat_run.sh` (new).

@@ -2377,6 +2377,39 @@ rope_substring (Lisp_Object root, ptrdiff_t from, ptrdiff_t to, bool mb)
   return s;
 }
 
+/* Section 293 (M1a): return the character at byte offset BYTEPOS
+   (0-based from the start of ROOT's text) in ROPE ROOT, descending
+   by ROPE_BYTES counts to the containing leaf and decoding inside
+   it.  Leaves are built at char boundaries
+   (rope_leaf_from_buffer takes char positions), so a multibyte
+   character never straddles a leaf and leaf-local decoding is
+   exact.  Caller guarantees BYTEPOS is within [0, rope_bytes)
+   and at a char boundary.  This is the rope counterpart of the
+   section 292 class-A BYTE_POS_ADDR sites (char-at-pos).  */
+static int
+rope_char_at_byte (Lisp_Object root, ptrdiff_t bytepos)
+{
+  while (!STRINGP (root))
+    {
+      eassert (rope_node_p (root));
+      Lisp_Object left = AREF (root, ROPE_LEFT);
+      ptrdiff_t lb = rope_bytes (left);
+      if (bytepos < lb)
+	root = left;
+      else
+	{
+	  root = AREF (root, ROPE_RIGHT);
+	  bytepos -= lb;
+	}
+    }
+  if (STRING_MULTIBYTE (root))
+    {
+      int len;
+      return string_char_and_length (SDATA (root) + bytepos, &len);
+    }
+  return SDATA (root)[bytepos];
+}
+
 static ptrdiff_t
 rope_leaf_count (Lisp_Object root)
 {
@@ -2986,6 +3019,31 @@ range from the immutable rope, not the whole text.  */)
   if (! (0 <= a && a <= b && b <= n))
     args_out_of_range (from, to);
   return rope_substring (snap->rope, a, b, !NILP (snap->multibyte));
+}
+
+/* Section 293 (M1a prototype): return the character at 0-based
+   byte offset BYTEPOS in the current buffer's rope-mirror text.
+   BYTEPOS must be at a char boundary; signal
+   `args-out-of-range' outside [0, rope bytes).  The rope mirror
+   is maintained incrementally on every edit (section 210), so
+   this reads the same text as the gap buffer without touching
+   it -- the read path a future main-storage rope would expose
+   to the class-A sites of section 292.  */
+DEFUN ("crdt--rope-char-at", Fcrdt__rope_char_at, Scrdt__rope_char_at,
+       1, 1, 0,
+       doc: /* Return character at 0-based byte offset BYTEPOS.  */)
+  (Lisp_Object bytepos)
+{
+  CHECK_FIXNUM (bytepos);
+  /* buffer_rope_sync builds the mirror on first use and returns
+     the incrementally maintained root afterwards (section 210);
+     the raw text->rope field is nil until then.  */
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  ptrdiff_t n = XFIXNUM (bytepos);
+  ptrdiff_t total = rope_bytes (root);
+  if (! (0 <= n && n < total))
+    args_out_of_range (bytepos, make_fixnum (total));
+  return make_fixnum (rope_char_at_byte (root, n));
 }
 
 DEFUN ("buffer-snapshot-diff", Fbuffer_snapshot_diff,
@@ -10686,6 +10744,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_newlines);
   defsubr (&Sbuffer_snapshot_text);
   defsubr (&Sbuffer_snapshot_substring);
+  defsubr (&Scrdt__rope_char_at);
   defsubr (&Sbuffer_snapshot_diff);
   defsubr (&Sbuffer_snapshot_diff_hunks);
   defsubr (&Sbuffer_snapshot_fork);
