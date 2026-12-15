@@ -12784,3 +12784,18 @@ New since section 265 and green: egwalk_pubcost
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 268. Process mask parsed once at startup (2026-12-15)
+
+The loader mask is read once (sections 237/244:
+eager init in init_buffer, lazy backstop); changing
+EMACS_CRDT_CAP_MASK via setenv inside the process
+afterwards has no effect in either direction.
+Bench (egwalk_isocapmaskenv), exact twice:
+env=publish child stays denied-process after setenv
+to deliver and after setenv to empty; env-unset
+child stays past-gate after setenv to deliver and
+to empty.  Bench-only; no C changes.
+
+Files: `bench/worker_vm/egwalk_isocapmaskenv.el`,
+`bench/worker_vm/egwalk_isocapmaskenv_run.sh` (new).
