@@ -60,6 +60,8 @@ struct bc_thread_state {
   char *stack_end;
 };
 
+struct crdt_bfiber;
+
 struct thread_state
 {
   struct vectorlike_header header;
@@ -126,6 +128,13 @@ struct thread_state
 
   struct handler *m_handlerlist_sentinel;
 #define handlerlist_sentinel (current_thread->m_handlerlist_sentinel)
+
+	/* Section 252: this thread's currently running bytecode
+	   fiber (defined in bytecode.c), or NULL.  Per-thread
+	   because a thread switch mid-segment must not
+	   cross-contaminate another thread's resume state.  */
+	struct crdt_bfiber *m_bfiber_current;
+#define crdt_bfiber_current (current_thread->m_bfiber_current)
 
   /* Pointer to beginning of specpdl.  */
   union specbinding *m_specpdl;

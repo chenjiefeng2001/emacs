@@ -12474,6 +12474,38 @@ Bench-only characterization; no C changes.
 Files: `bench/worker_vm/egwalk_bfiberxerr.el`,
 `bench/worker_vm/egwalk_bfiberxerr_run.sh` (new).
 
+### 252. Per-thread current-fiber pointer (2026-12-15)
+
+Two plain threads each running their own fiber with
+sleep-for inside the bodies (forcing switches
+mid-segment) corrupted each other's runs: results
+crossed between threads, one died with "bfiber yield
+outside fiber".  Cause: crdt_bfiber_current was a
+single global; a thread switch inside a segment let
+the other thread's resume overwrite it, so yields,
+suspend saves and restores hit the wrong fiber.
+
+Fix: the current-fiber pointer moves to
+thread_state (m_bfiber_current macro, handlerlist
+pattern; thread.h forward-declares crdt_bfiber), and
+each fiber gains a running_thread field: resume_one
+refuses when another thread is mid-resume
+("bfiber already running", cleared on normal return
+and in the section 193 handler), and free refuses
+for any running fiber in any thread.
+
+Bench (egwalk_bfiberthreads; runner byte-compiled --
+interpreted locals showed a separate cross-thread
+env quirk in probes, recorded here as a boundary):
+each thread's join result is exactly its own tagged
+yield sequence plus done.  Exact twice; suites
+buffer 444/0/1, thread 58/0 green.
+
+Files: `src/thread.h` (per-thread field),
+`src/bytecode.c` (global removed, running_thread
+checks), `bench/worker_vm/egwalk_bfiberthreads.el`,
+`bench/worker_vm/egwalk_bfiberthreads_run.sh` (new).
+
 ### 251. Full sweep after bfiberxerr (2026-12-15)
 
 Capstone pass on current HEAD (after section 250): all

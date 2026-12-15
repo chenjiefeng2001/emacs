@@ -535,6 +535,7 @@ struct crdt_bfiber
   struct handler *res_handlerlist_sentinel;
 	struct bc_thread_state *res_bc;
 	struct crdt_bfiber *res_cur;
+	struct thread_state *running_thread;
   struct handler *segentry_handlerlist;
 	struct handler *susp_segentry;
 	/* Section 215: eval-depth delta held while suspended. */
@@ -547,7 +548,6 @@ struct crdt_bfiber
    virtual size (~8 MiB/fiber) are the bounds.  */
 #define CRDT_BFIBER_MAX 512
 static struct crdt_bfiber *crdt_bfiber_registry[CRDT_BFIBER_MAX];
-static struct crdt_bfiber *crdt_bfiber_current;
 static Lisp_Object crdt_bfiber_roots;
 /* Section 189: grow hook for fiber specpdl segments.
    igc_replace_specpdl assumes the thread's own array (it
@@ -2111,6 +2111,7 @@ crdt_bfiber_resume_error_handler (Lisp_Object err)
 			handlerlist = f->res_handlerlist;
 			handlerlist_sentinel = f->res_handlerlist_sentinel;
 	      lisp_eval_depth = f->res_eval_depth;
+	      f->running_thread = NULL;
 			f->done = true;
 			f->suspended = false;
 			f->yield_requested = false;
@@ -2167,6 +2168,10 @@ crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 	for (struct crdt_bfiber *p = crdt_bfiber_current; p; p = p->res_cur)
 	  if (p == f)
 	    error ("bfiber already running");
+	/* Section 252: refuse concurrent cross-thread resume.  */
+	if (f->running_thread)
+	  error ("bfiber already running");
+	f->running_thread = current_thread;
 	struct bc_thread_state *saved_bc = current_thread->bc;
 	struct crdt_bfiber *saved_cur = crdt_bfiber_current;
 	f->res_bc = saved_bc;
@@ -2192,6 +2197,7 @@ crdt_bfiber_resume_one (ptrdiff_t i, bool *suspended)
 	  crdt_bfiber_exec_wrapper, f->fun, Qt,
 	  crdt_bfiber_resume_error_handler);
 	crdt_bfiber_current = saved_cur;
+	f->running_thread = NULL;
 	current_thread->bc = saved_bc;
 	specpdl = f->res_specpdl;
 	specpdl_end = f->res_specpdl_end;
@@ -2242,6 +2248,8 @@ DEFUN ("crdt--bfiber-free", Fcrdt__bfiber_free, Scrdt__bfiber_free, 1, 1, 0,
 	      for (struct crdt_bfiber *p = crdt_bfiber_current; p; p = p->res_cur)
 		if (p == f)
 		  error ("cannot free running bfiber");
+	      if (f->running_thread)
+		error ("cannot free running bfiber");
 #ifdef HAVE_MPS
       igc_destroy_root_with_start (f->bc->stack);
       igc_destroy_root_with_start (f->f_specpdl - 1);
