@@ -339,6 +339,14 @@ struct buffer_text
 extern void buffer_rope_before_change (struct buffer *);
 extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
 				      ptrdiff_t);
+/* Section 309 (M1 wiring): rope-mirror read path for class-A
+   BYTE_POS_ADDR sites.  buffer_rope_sync returns the root
+   matching B's current text (building/incrementally
+   maintained); rope_char_at_byte decodes the character at a
+   0-based byte offset inside its leaf.  Implemented in
+   buffer.c.  */
+extern Lisp_Object buffer_rope_sync (struct buffer *);
+extern int rope_char_at_byte (Lisp_Object, ptrdiff_t);
 
 /* Worker-VM v2.0: an opaque, immutable buffer snapshot.  It holds the
    source buffer, the immutable rope root, the character-change tick and

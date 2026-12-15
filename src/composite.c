@@ -1248,13 +1248,19 @@ composition_compute_stop_pos (struct composition_it *cmp_it, ptrdiff_t charpos,
 	      while (! CHAR_HEAD_P (*p))
 		p--, bytepos--;
 	      charpos--;
+	      c = STRING_CHAR (p);
 	    }
 	  else
 	    {
 	      dec_both (&charpos, &bytepos);
-	      p = BYTE_POS_ADDR (bytepos);
+	      /* Section 309 (M1 first wiring): read the char
+		 from the rope mirror instead of the gap pointer
+		 (section 292 class-A site).  bytepos is absolute;
+		 the rope is 0-based from BEG_BYTE.  Sync may
+		 allocate, so decode immediately after it.  */
+	      c = rope_char_at_byte (buffer_rope_sync (current_buffer),
+				     bytepos - BEG_BYTE);
 	    }
-	  c = STRING_CHAR (p);
 	}
       if (cmp_it->ch >= 0)
 	/* We found a position to check.  */

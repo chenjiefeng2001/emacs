@@ -2150,7 +2150,7 @@ static unsigned int rope_rebuild_count;
 
 /* Return the rope matching B's current text, rebuilding it if a change
    was not applied incrementally.  */
-static Lisp_Object
+Lisp_Object
 buffer_rope_sync (struct buffer *b)
 {
   if (b->text->rope_valid
@@ -2386,7 +2386,7 @@ rope_substring (Lisp_Object root, ptrdiff_t from, ptrdiff_t to, bool mb)
    exact.  Caller guarantees BYTEPOS is within [0, rope_bytes)
    and at a char boundary.  This is the rope counterpart of the
    section 292 class-A BYTE_POS_ADDR sites (char-at-pos).  */
-static int
+int
 rope_char_at_byte (Lisp_Object root, ptrdiff_t bytepos)
 {
   while (!STRINGP (root))

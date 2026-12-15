@@ -13656,3 +13656,36 @@ New since section 306 and green: egwalk_isopubedge
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 309. M1 first wiring: composite backward char read (2026-12-15)
+
+First production callsite migrated from section 292's
+class A: in get_composition_it's backward search
+(composite.c), the buffer branch now reads the
+previous character via rope_char_at_byte over
+buffer_rope_sync(current_buffer) at bytepos-BEG_BYTE,
+instead of BYTE_POS_ADDR+STRING_CHAR.  The string
+branch is unchanged.  buffer_rope_sync and
+rope_char_at_byte lose their static (buffer.c) and
+are declared in buffer.h beside the rope hooks;
+sync is cheap after first build (modiff check) and
+returns the incrementally maintained root.
+
+Verification needed care: this path is the reverse
+display iterator's, unreachable in batch
+(auto-composition gated off, no redisplay), and
+find-composition-internal never takes it (property
+search only).  A scratch-only probe DEFUN driving
+composition_compute_stop_pos backward directly
+(instrumented build, since removed) hit the new
+line 7 times on "ab\u00e9\u20ac\u03bb" with a ?b rule:
+(stop 1, ch 98='b', rule 0) at backward positions
+3/5/2, matching the forward call -- the rope read
+returns the same characters the gap pointer did.
+Suites buffer 444/0/1, thread 58/0; redraw and
+ropecharat benches green.  Remaining class-A sites
+still read the gap; each needs its own reachability
+story before wiring.
+
+Files: `src/buffer.c`, `src/buffer.h`,
+`src/composite.c` (backward char read via rope).
