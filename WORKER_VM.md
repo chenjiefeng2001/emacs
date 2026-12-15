@@ -13597,3 +13597,20 @@ isoflusherr, isopublive green.  No suite changes.
 
 Files: `src/bytecode.c` (try_grow HAVE_MPS guard),
 `src/thread.c` (flush hoist out of HAVE_MPS).
+
+### 306. Full sweep after non-MPS repair (2026-12-15)
+
+Capstone pass on current HEAD (after section 305): all
+112 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 111 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+No new runners since section 304; the bytecode.c
+HAVE_MPS guard and thread.c flush hoist (305) show
+no regressions anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
