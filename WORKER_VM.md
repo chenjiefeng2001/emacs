@@ -13739,3 +13739,20 @@ Files: `src/editfns.c` (decode via rope),
 `src/buffer.h` (declaration),
 `bench/worker_vm/egwalk_translaterope.el`,
 `bench/worker_vm/egwalk_translaterope_run.sh` (new).
+
+### 312. Full sweep after translaterope (2026-12-16)
+
+Capstone pass on current HEAD (after section 311): all
+114 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 113 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 310 and green: egwalk_translaterope
+(311), bench plus the editfns.c decode wiring; no
+regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
