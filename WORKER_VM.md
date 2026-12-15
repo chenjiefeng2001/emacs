@@ -12452,3 +12452,24 @@ New since section 247 and green: egwalk_bfiberiso
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 250. Cross-VM bfiber error recovery (2026-12-15)
+
+Uncaught fiber errors recover (section 193 path)
+regardless of creator/resumer VM pairing.
+Bench (egwalk_bfiberxerr), exact twice:
+
+  * A: iso thread creates + suspends a fiber; main
+    resumes and the signal propagates to main's
+    bfiber-err handler; fiber done (second resume
+    signals already-done), main frees it.
+  * B: main creates + suspends; the iso thread
+    resumes and signals -- its section 193 handler
+    restores to the iso segment and re-signals to
+    the thread's own condition-case (result via
+    thread-join); fiber done, main frees it after.
+
+Bench-only characterization; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberxerr.el`,
+`bench/worker_vm/egwalk_bfiberxerr_run.sh` (new).
