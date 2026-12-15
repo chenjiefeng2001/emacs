@@ -2497,6 +2497,23 @@ buffer_rope_substring_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to)
 			 rope_byte_to_char (root, to), mb);
 }
 
+/* Section 332 (M1 wiring): copy bytes [FROM,TO) of B's synced
+   rope into caller DST (room for TO-FROM bytes).  For callees
+   that consume a raw pointer while Lisp may run (process
+   send): a malloc copy cannot be moved by GC, unlike both
+   the gap pointer it replaces and a fresh string's SDATA.  */
+void
+buffer_rope_copy_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to,
+			unsigned char *dst)
+{
+  Lisp_Object root = buffer_rope_sync (b);
+  eassert (0 <= from && from <= to && to <= rope_bytes (root));
+  unsigned char *p = dst;
+  rope_write_range (root, rope_byte_to_char (root, from),
+		    rope_byte_to_char (root, to), &p);
+  eassert (p == dst + (to - from));
+}
+
 /* Section 297 (M1c): byte iterator over a rope root -- the
    replacement for the section 292 class-D bounded-walk idiom
    (local pointer advanced against a companion limit pointer).

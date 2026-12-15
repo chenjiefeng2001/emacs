@@ -7005,8 +7005,18 @@ set up yet, this function will block until socket setup has completed.  */)
   if (NETCONN_P (proc))
     wait_while_connecting (proc);
 
-  send_process (proc, (char *) BYTE_POS_ADDR (start_byte),
-		end_byte - start_byte, Fcurrent_buffer ());
+  /* Section 332 (M1 wiring): copy the span out of the rope
+     mirror into malloc storage first -- send_process may run
+     Lisp (and GC) while consuming the pointer, so neither the
+     gap address nor a fresh string's data is stable enough.  */
+  {
+    ptrdiff_t len = end_byte - start_byte;
+    unsigned char *copy = xmalloc (len > 0 ? len : 1);
+    buffer_rope_copy_bytes (current_buffer, start_byte - BEG_BYTE,
+			    end_byte - BEG_BYTE, copy);
+    send_process (proc, (char *) copy, len, Fcurrent_buffer ());
+    xfree (copy);
+  }
 
   return Qnil;
 }

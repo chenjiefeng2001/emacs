@@ -14189,3 +14189,32 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 332. M1 wiring: process-send-region copy-out (2026-12-16)
+
+Second class-C site: Fprocess_send_region (process.c)
+passed BYTE_POS_ADDR(start_byte) over the gap to
+send_process.  It now copies the span into malloc
+storage via the new buffer_rope_copy_bytes
+(buffer.c/buffer.h: synced root + rope_write_range
+over rope_byte_to_char-converted ends) and sends
+from the copy.  Malloc rather than a fresh string:
+send_process may run Lisp/GC while consuming the
+pointer, which can move both gap text (the original
+hazard, mitigated there by move_gap_both, retained
+here) and a Lisp string's data; malloc storage is
+stable.  C-site count note: BYTE_POS_ADDR falls by
+one more (69 -> 68 at next recount).
+
+Bench (egwalk_sendrope): multibyte text echoed
+through cat -u equals the sent text, a 5000-char
+region, empty region; EOF + await-exit flushes cat
+deterministically and a no-op sentinel keeps the
+exit message out of the capture buffer.  Exact
+three times.  Suites buffer 444/0/1, thread 58/0.
+
+Files: `src/process.c` (send via copy-out),
+`src/buffer.c` (buffer_rope_copy_bytes),
+`src/buffer.h` (declaration),
+`bench/worker_vm/egwalk_sendrope.el`,
+`bench/worker_vm/egwalk_sendrope_run.sh` (new).
