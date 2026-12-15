@@ -12577,3 +12577,19 @@ after an append mis-order was spotted.)
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 256. Scheduler duplicate-index propagation (2026-12-15)
+
+Duplicate indexes in one schedule vector: done is
+tracked per position, so when the shared fiber
+completes at its second position, the first
+position's next-round resume signals "bfiber already
+done" and propagates out of the scheduler (steps
+already taken retained: 3 in the bench).  Empty
+vector returns immediately; a huge quantum completes
+in one round; the scheduler stays usable after the
+duplicate error.  Bench (egwalk_bfiberschedup), exact
+twice.  Bench-only characterization; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberschedup.el`,
+`bench/worker_vm/egwalk_bfiberschedup_run.sh` (new).
