@@ -13874,3 +13874,20 @@ Suites buffer 444/0/1, thread 58/0, editfns 33/0.
 Files: `src/editfns.c` (match-read via rope),
 `bench/worker_vm/egwalk_substchar.el`,
 `bench/worker_vm/egwalk_substchar_run.sh` (new).
+
+### 318. Full sweep after substchar (2026-12-16)
+
+Capstone pass on current HEAD (after section 317): all
+117 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 116 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 316 and green: egwalk_substchar
+(317), bench plus the editfns.c match-read wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
