@@ -13614,3 +13614,29 @@ no regressions anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 307. Publication edge semantics (2026-12-15)
+
+Pins section 303's documented boundaries with
+marker-synchronized threads (egwalk_isopubedge):
+
+  * makunbound of a published variable in the iso
+    thread unbinds the shared cell live (main reads
+    void-variable while the thread is still alive
+    and after join); main can then defvar it fresh.
+  * A let-binding of a published variable inside the
+    iso thread does not propagate: main keeps reading
+    the published value during and after the let
+    (only SET_INTERNAL_SET mirrors, by design).
+  * Two iso threads defvar the same fresh variable:
+    the first publishes 111; the second's defvar/setq
+    (222) stay in its override -- main reads 111
+    during the second thread, after its join (its
+    flush skips: bound and unpublished in that VM),
+    and after the first thread's join (tracked-value
+    flush writes its own 111).
+
+Exact three times.  Bench-only; no C changes.
+
+Files: `bench/worker_vm/egwalk_isopubedge.el`,
+`bench/worker_vm/egwalk_isopubedge_run.sh` (new).
