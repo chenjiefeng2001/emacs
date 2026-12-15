@@ -12506,6 +12506,23 @@ Files: `src/thread.h` (per-thread field),
 checks), `bench/worker_vm/egwalk_bfiberthreads.el`,
 `bench/worker_vm/egwalk_bfiberthreads_run.sh` (new).
 
+### 253. Full sweep after bfiberthreads (2026-12-15)
+
+Capstone pass on current HEAD (after section 252): all
+93 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 92 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 251 and green: egwalk_bfiberthreads
+(252); per-thread current-fiber pointer rides in
+every resume path with no regressions observed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
+
 ### 251. Full sweep after bfiberxerr (2026-12-15)
 
 Capstone pass on current HEAD (after section 250): all
