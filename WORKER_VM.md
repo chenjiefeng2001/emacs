@@ -12248,3 +12248,34 @@ startup parse with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 241. Isolated-VM first-load defvar boundary (2026-12-15)
+
+Found while probing bfibers inside isolated VMs
+(that composition itself works: create/resume/free
+inside an iso thread gave ((yield 1) (done ...)) with
+main-thread fibers unaffected).  The boundary is
+library load order: first-loading bytecomp inside an
+isolated VM registers its defvars only in the child's
+per-VM symbol-value cache (cloned at VM creation,
+sections 131/160/169); the next main-thread
+byte-compile then signals void-variable
+byte-compile-current-file.  Loading/compiling in main
+first makes both orders work (child inherits the
+registered slot at clone time).
+
+Bench (egwalk_isofirstload, one scenario per process
+since load state is process-global): iso-first ->
+main void-variable with the variable named;
+main-first -> all compiles succeed.  Exact twice.
+Workaround until defvar propagation across VMs exists
+(registering new BLVs in all live VMs at defvar time
+is the natural fix, deferred): load libraries in the
+main VM before spawning isolated threads that need
+them -- which is what every existing bench already
+does by compiling bodies in main first.
+
+Bench-only characterization; no C changes.
+
+Files: `bench/worker_vm/egwalk_isofirstload.el`,
+`bench/worker_vm/egwalk_isofirstload_run.sh` (new).
