@@ -13193,3 +13193,57 @@ New since section 289 and green: egwalk_isoflusherr
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 292. BYTE_POS_ADDR site classification for M1 (2026-12-15)
+
+Follow-up census to section 236, classifying all 79
+BYTE_POS_ADDR occurrences in src/*.c by how the
+returned gap pointer is used (each site read in
+context; counts sum to 79):
+
+  * A, char-at-pos (20): pointer dereferenced or fed
+    to string_char_and_length/STRING_CHAR/width
+    macros for the single character at that position
+    (bidi 2, composite 2, xdisp 5, search 2, indent
+    3, editfns 3, casefiddle/coding/insdel 1 each).
+  * B, write-through (7): pointer is a memcpy/memmove
+    destination mutated in place (casefiddle 1,
+    editfns transpose_regions 6 in three blocks).
+  * C, span-to-callee (13): contiguous span handed
+    to one callee with explicit length (memcpy
+    source, base64, zlib next_in, detect_coding,
+    send_process, libxml, find_charsets; includes
+    casefiddle's char-end pointer).
+  * D, bounded walk (35): pointer advanced in a
+    loop against a companion limit pointer or
+    surrogate bytepos (search dumb loops 11,
+    coding scans 5, indent 5, xdisp scan 4,
+    count_combining 7, syntax 2, insdel 1).
+  * E, iterator state (4): stored in composite's
+    cur.p struct field, persistent across calls.
+
+No drop-in rope replacement exists: leaves are
+immutable Lisp strings split at char boundaries, so
+A is leaf-local by construction but C/D spans cross
+leaves and B/E need writable/persistent cursors.
+Existing seams cover part of it: rope_write_range
+(buffer.c) already copies a char range to contiguous
+storage (C ready-made, at copy cost), and
+rope_copy_buffer_bytes shows the gap-side copy-out.
+Missing pieces, in migration order: M1a a rope
+char-at-bytepos fetch for A (leaf-local SDATA fast
+path, zero copy); M1b C via copy-out or per-leaf
+chunked callee calls (leaf-local borrow when the
+span fits one leaf -- same invalidation rules as
+today's gap pointers); M1c D via a byte iterator
+(pos + leaf pointer + leaf end, refill on leaf
+exit) replacing the surrogate-pointer idiom, hardest
+in search.c where limit pointers are recomputed
+after GC-relocating calls; M1d B/E last -- B needs
+edit operations through the insdel engine, not
+pointers, and E changes a struct field type.
+buffer.h's own BYTE_POS_ADDR inlines (FETCH_BYTE
+family, ~130 mediated sites per section 236) ride
+along with A.  Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
