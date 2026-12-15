@@ -111,4 +111,26 @@
               (crdt--bfiber-resume f))
   (crdt--bfiber-free f))
 
+;; Quit signaled from inside a mapcar callback (nested
+;; exec depth 2): the section 193 handler resets
+;; exec_nesting and re-signals to main's quit handler;
+;; the fiber is done and main stays healthy (§276).
+(defvar bcc--quit-fn
+  (byte-compile
+   '(lambda (x)
+      (when (= x 2) (signal 'quit nil))
+      x)))
+(let ((f (crdt--bfiber-new
+          (byte-compile
+           '(lambda ()
+              (mapcar bcc--quit-fn '(1 2 3)))))))
+  (egr--check "bfiberccall-quit" 'caught-quit
+              (condition-case nil
+                  (progn (crdt--bfiber-resume f) 'no-error)
+                (quit 'caught-quit)
+                (error 'other-error)))
+  (egr--check "bfiberccall-quit-done" 'other-error
+              (bcc--try (lambda () (crdt--bfiber-resume f))))
+  (crdt--bfiber-free f))
+
 (princ (format "CRDT|done|bad=%d\n" egr--bad))

@@ -12924,3 +12924,18 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 276. Quit inside nested callback resets nesting (2026-12-15)
+
+Quit signaled from inside a mapcar callback at exec
+depth 2: the section 193 catch-all (Qt) intercepts,
+restores segments, resets exec_nesting (longjmp
+skips the decrement sites), marks the fiber done,
+and re-signals quit to the main thread's quit
+handler.  Bench (egwalk_bfiberccall extended): quit
+caught in main, fiber done (next resume already-
+done), main healthy.  Exact twice.  Bench-only
+extension; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberccall.el`
+(quit case).
