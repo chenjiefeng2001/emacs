@@ -13163,3 +13163,17 @@ New since section 287 and green: egwalk_isolocvar
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+### 290. Flush also runs on iso error exit (2026-12-15)
+
+Section 284's exit flush runs on thread finalization
+however the thread dies: an iso thread that defvars
+a fresh variable and then dies by uncaught error
+still propagates the first definition (main reads
+42 after join).  Bench (egwalk_isoflusherr), exact
+twice.  Threads cannot be killed in Emacs (no
+delete-thread), so normal exit (section 284) and
+error exit are the two flush triggers.  Bench-only;
+no C changes.
+
+Files: `bench/worker_vm/egwalk_isoflusherr.el`,
+`bench/worker_vm/egwalk_isoflusherr_run.sh` (new).
