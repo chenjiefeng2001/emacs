@@ -13849,3 +13849,28 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 317. M1 wiring: subst-char match-read via rope (2026-12-16)
+
+Fifth production class-A site: Fsubst_char_in_region
+(editfns.c) matched each character by comparing
+gap bytes p[0..len) against the from-char encoding.
+In multibyte buffers the match now compares
+rope_char_at_byte_and_len equality (code == fromc
+and byte length == len); unibyte buffers keep the
+direct byte compare.  Substituted bytes still go
+through the gap pointer p, and the loop still
+signals once at the end -- safe for the mirror
+because reads stay ahead of writes (same argument
+as section 315) and a dropped mirror rebuilds from
+the gap on sync.
+
+Bench (egwalk_substchar): e-acute->e-grave and
+sharp-s->a-grave (same byte length) substitutions,
+no-match region unchanged, a 2000-char quoted
+region, and a unibyte buffer.  Exact twice.
+Suites buffer 444/0/1, thread 58/0, editfns 33/0.
+
+Files: `src/editfns.c` (match-read via rope),
+`bench/worker_vm/egwalk_substchar.el`,
+`bench/worker_vm/egwalk_substchar_run.sh` (new).

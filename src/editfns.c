@@ -2383,12 +2383,23 @@ Both characters must have the same length of multi-byte form.  */)
 	pos_byte_next += next_char_len (pos_byte_next);
       else
 	++pos_byte_next;
-      if (pos_byte_next - pos_byte == len
-	  && p[0] == fromstr[0]
-	  && (len == 1
-	      || (p[1] == fromstr[1]
-		  && (len == 2 || (p[2] == fromstr[2]
-				 && (len == 3 || p[3] == fromstr[3]))))))
+	      /* Section 317 (M1 wiring): match-read via the rope
+		 mirror in multibyte buffers (byte compare in
+		 unibyte ones).  Writes below still go through p;
+		 this loop signals once at the end, but reads stay
+		 ahead of writes, and a dropped mirror rebuilds
+		 from the gap.  */
+	      bool match;
+	      if (multibyte_p)
+		{
+		  int clen;
+		  int c = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+					     pos_byte - BEG_BYTE, &clen);
+		  match = (c == fromc && clen == len);
+		}
+	      else
+		match = (p[0] == fromstr[0]);
+	      if (pos_byte_next - pos_byte == len && match)
 	{
 	  if (changed < 0)
 	    /* We've already seen this and run the before-change-function;
