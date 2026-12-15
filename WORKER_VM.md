@@ -12280,6 +12280,48 @@ Bench-only characterization; no C changes.
 Files: `bench/worker_vm/egwalk_isofirstload.el`,
 `bench/worker_vm/egwalk_isofirstload_run.sh` (new).
 
+### 243. Defvar propagation attempt: negative probe (2026-12-15)
+
+Attempted fix for section 241 (first-load defvars in
+an isolated VM invisible in main), scratch builds
+only, repo reverted to the section 241 state after.
+Root mechanism pinned by instrumentation: at the
+void read, redirect is SYMBOL_PLAINVAL (0) in main --
+plain defvars live in per-VM override alists
+(vm_symbol_set_override), and the shared symbol cell
+stays Qunbound when the first definition happens in
+an isolated VM (main-first-load writes the shared
+cell directly, which is why that order works).
+
+Attempts, all in the WSL copy:
+  1. Lazy clone in blv_vm_cache_for's append path:
+     no effect (main VM uses the embedded main_cache,
+     never appends).
+  2. Lazy clone into main_cache when pristine:
+     swap_in_symval_forwarding then overwrites
+     valcell from defcell on load, discarding it.
+  3. swap_in fallback to another VM's bound valcell
+     when defcell is unbound: branch never taken for
+     this variable (wrong layer -- PLAINVAL vars do
+     not go through swap_in at all).
+  4. First-definition propagation in set_internal's
+     PLAINVAL case (write shared cell when still
+     Qunbound, checked directly since SYMBOL_VAL
+     consults the just-written override): changed
+     the failure from void-variable to
+     invalid-function/arrayp inside bytecomp -- the
+     propagated first-definitions are not wholesale
+     correct for variables C startup also initializes.
+
+Verdict: not a one-site fix.  Proper propagation
+belongs at definition sites with discrimination
+between load-time defaults and later sets, deferred
+as future work; section 241's characterization and
+workaround (load in main first) stand unchanged.
+
+Files: none (reverted experiment; `WORKER_VM.md`
+records the result).
+
 ### 242. Full sweep after isofirstload (2026-12-15)
 
 Capstone pass on current HEAD (after section 241): all
