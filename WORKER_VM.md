@@ -12397,3 +12397,19 @@ below both the creation mask and the caps variable.
 
 Files: `bench/worker_vm/egwalk_isocapmaskpub.el`,
 `bench/worker_vm/egwalk_isocapmaskpub_run.sh` (new).
+
+### 247. Full sweep after isocapmaskpub (2026-12-15)
+
+Capstone pass on current HEAD (after section 246): all
+90 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 89 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 245 and green: egwalk_isocapmaskpub
+(246), bench-only; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
