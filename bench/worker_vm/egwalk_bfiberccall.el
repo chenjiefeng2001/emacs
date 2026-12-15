@@ -67,4 +67,19 @@
               (crdt--bfiber-resume f))
   (crdt--bfiber-free f))
 
+;; Funcall form from bc body: still same exec invocation.
+(let ((f (crdt--bfiber-new
+          (byte-compile
+           '(lambda ()
+              (let ((r (funcall bcc--helper 41)))
+                (crdt--bfiber-yield (list 'got r))
+                r))))))
+  (egr--check "bfiberccall-funcall-y1" '(yield 410)
+              (crdt--bfiber-resume f))
+  (egr--check "bfiberccall-funcall-y2" '(yield (got 42))
+              (crdt--bfiber-resume f))
+  (egr--check "bfiberccall-funcall-d" '(done 42)
+              (crdt--bfiber-resume f))
+  (crdt--bfiber-free f))
+
 (princ (format "CRDT|done|bad=%d\n" egr--bad))

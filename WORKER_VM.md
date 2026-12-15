@@ -12859,3 +12859,17 @@ no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 272. Funcall-form yield stays legal (2026-12-15)
+
+Companion case to section 270: a yield through a
+`funcall` form in compiled body code is not a C
+callback -- Bcalln's fast path keeps it in the
+fiber's single exec invocation (exec_nesting stays
+1), so the refusal does not trigger.  Bench
+(egwalk_bfiberccall extended): funcall-helper yields
+410, body receives 42, completes -- exact twice.
+Bench-only; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberccall.el`
+(funcall case).
