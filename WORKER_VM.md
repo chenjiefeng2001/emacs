@@ -13479,3 +13479,20 @@ Files: `src/buffer.c` (crdt_rope_biter_prev +
 crdt--rope-iter-prev-substring),
 `bench/worker_vm/egwalk_ropeiterprev.el`,
 `bench/worker_vm/egwalk_ropeiterprev_run.sh` (new).
+
+### 302. Full sweep after ropeiterprev (2026-12-15)
+
+Capstone pass on current HEAD (after section 301): all
+111 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 110 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 300 and green: egwalk_ropeiterprev
+(301), bench plus the backward iterator in buffer.c;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
