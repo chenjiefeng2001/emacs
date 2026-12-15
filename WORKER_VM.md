@@ -12474,6 +12474,22 @@ Bench-only characterization; no C changes.
 Files: `bench/worker_vm/egwalk_bfiberxerr.el`,
 `bench/worker_vm/egwalk_bfiberxerr_run.sh` (new).
 
+### 251. Full sweep after bfiberxerr (2026-12-15)
+
+Capstone pass on current HEAD (after section 250): all
+92 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 91 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 249 and green: egwalk_bfiberxerr
+(250), bench-only; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
+
 ### 252. Per-thread current-fiber pointer (2026-12-15)
 
 Two plain threads each running their own fiber with
@@ -12542,18 +12558,22 @@ Bench-only characterization; no C changes.
 Files: `bench/worker_vm/egwalk_bfiberxthread.el`,
 `bench/worker_vm/egwalk_bfiberxthread_run.sh` (new).
 
-### 251. Full sweep after bfiberxerr (2026-12-15)
+### 255. Full sweep after bfiberxthread (2026-12-15)
 
-Capstone pass on current HEAD (after section 250): all
-92 egwalk_*_run.sh runners at defaults (cancel at
+Capstone pass on current HEAD (after section 254): all
+94 egwalk_*_run.sh runners at defaults (cancel at
 reduced env), the full gc_cost bench, and fresh
 buffer/thread suites.  Result identical pattern to
-prior sweeps: 91 runners bad=0, gc_cost GCC|done,
+prior sweeps: 93 runners bad=0, gc_cost GCC|done,
 buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
 bad=3 by design (section 65 negative probe).
 
-New since section 249 and green: egwalk_bfiberxerr
-(250), bench-only; no regressions observed anywhere.
+New since section 253 and green: egwalk_bfiberxthread
+(254), bench-only; no regressions observed anywhere.
+(The first sweep attempt was interrupted by an
+environment restart and rerun clean from scratch;
+sections 251-254 were also reordered numerically
+after an append mis-order was spotted.)
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
