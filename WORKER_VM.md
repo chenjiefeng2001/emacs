@@ -12678,3 +12678,19 @@ New since section 259 and green: egwalk_bfiberschedmut
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 262. Scheduler self-inclusion refusal (2026-12-15)
+
+A fiber body scheduling a vector containing itself:
+the scheduler's first resume of the running fiber
+hits the section 234 chain check and signals
+"bfiber already running" out of the nested schedule
+to the body's condition-case (caught symbol `error',
+message verified); the other vector member never
+runs under the scheduler and resumes cleanly by
+hand afterwards.  Bench (egwalk_bfiberschedself),
+exact twice.  Bench-only characterization; no C
+changes.
+
+Files: `bench/worker_vm/egwalk_bfiberschedself.el`,
+`bench/worker_vm/egwalk_bfiberschedself_run.sh` (new).
