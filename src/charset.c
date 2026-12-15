@@ -1526,39 +1526,28 @@ only `ascii' and `eight-bit'.  */)
   (Lisp_Object beg, Lisp_Object end, Lisp_Object table)
 {
   Lisp_Object charsets;
-  ptrdiff_t from, from_byte, to, stop, stop_byte;
+  ptrdiff_t from, from_byte, to;
   int i;
   Lisp_Object val;
   bool multibyte = ! NILP (BVAR (current_buffer, enable_multibyte_characters));
 
   validate_region (&beg, &end);
   from = XFIXNAT (beg);
-  stop = to = XFIXNAT (end);
-
-  if (from < GPT && GPT < to)
-    {
-      stop = GPT;
-      stop_byte = GPT_BYTE;
-    }
-  else
-    stop_byte = CHAR_TO_BYTE (stop);
+  to = XFIXNAT (end);
 
   from_byte = CHAR_TO_BYTE (from);
 
   charsets = make_nil_vector (charset_table.used);
-  while (1)
-    {
-      find_charsets_in_text (BYTE_POS_ADDR (from_byte), stop - from,
-			     stop_byte - from_byte, charsets, table,
-			     multibyte);
-      if (stop < to)
-	{
-	  from = stop, from_byte = stop_byte;
-	  stop = to, stop_byte = CHAR_TO_BYTE (stop);
-	}
-      else
-	break;
-    }
+	  /* Section 336 (M1 wiring): copy the whole span out of
+	     the rope mirror (replaces the two-chunk gap split
+	     below; find_charsets_in_text takes ptr+nchars+nbytes).  */
+	  {
+	    Lisp_Object src = buffer_rope_substring_bytes (current_buffer,
+						       from_byte - BEG_BYTE,
+						       CHAR_TO_BYTE (to) - BEG_BYTE);
+	    find_charsets_in_text (SDATA (src), to - from, SBYTES (src),
+				 charsets, table, multibyte);
+	  }
 
   val = Qnil;
   for (i = charset_table.used - 1; i >= 0; i--)

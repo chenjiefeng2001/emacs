@@ -14287,3 +14287,24 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 336. M1 wiring: find-charset-region copy-out (2026-12-16)
+
+Next class-C site: Ffind_charset_region (charset.c)
+walked the region in two BYTE_POS_ADDR chunks split
+at the gap.  It now copies the whole span once via
+buffer_rope_substring_bytes (section 330) and calls
+find_charsets_in_text on the copy with the same
+(nchars, nbytes) pair; the gap-split loop and its
+stop/stop_byte state are gone.
+
+Bench (egwalk_charsetrope), lists probed
+pre-change: whole multibyte region (ascii unicode),
+ASCII subrange, empty region (ascii), gap-inside
+region after goto-char, unibyte buffer (ascii
+eight-bit), and a 5000-char region.  Exact twice.
+Suites buffer 444/0/1, thread 58/0, coding 9/0.
+
+Files: `src/charset.c` (single copy-out span),
+`bench/worker_vm/egwalk_charsetrope.el`,
+`bench/worker_vm/egwalk_charsetrope_run.sh` (new).
