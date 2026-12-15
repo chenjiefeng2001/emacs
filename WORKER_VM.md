@@ -12107,3 +12107,57 @@ path with no regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 236. Gap-buffer touchpoint census (2026-12-15)
+
+Scoping audit for the multi-week main-storage
+migration (sections 81/210), measured by grep over
+src/*.c on current HEAD.  The storage struct
+(buffer.h `struct buffer_text`) is: beg, gpt, z,
+gpt_byte, z_byte, gap_size, the modiff family
+(modiff, chars_modiff, save_modiff, overlay_modiff,
+compact), the redisplay-unchanged family
+(beg_unchanged, end_unchanged, unchanged_modified,
+overlay_unchanged_modified), plus this branch's rope
+fields.
+
+Where the gap representation is touched:
+
+  * Mutation engine (insdel.c): move_gap_both,
+    insert_1_both, del_range_1/del_range_both/
+    del_range_2, prepare_to_modify_buffer_1,
+    signal_before_change, signal_after_change --
+    the only writers, already rope-synced
+    (sections 124/125/210).
+  * Direct key-field access (text->gpt/beg/
+    gap_size/z_byte): 27 sites, concentrated in
+    buffer.c (21), insdel.c (4), pdumper.c (2).
+  * Address translation primitive BYTE_POS_ADDR:
+    79 sites (editfns 17, search 14, xdisp 9,
+    indent 8, coding 7, composite 6, casefiddle 3).
+  * Character fetch macros FETCH_CHAR/BYTE: 130
+    sites (syntax 40, xdisp 31, editfns 13);
+    BUF_FETCH/BUF_CHAR: 13.
+  * Current-buffer position macros (BEG/Z/GPT and
+    byte variants): 284 sites (insdel 97, xdisp 43,
+    coding 41, buffer 24, fileio 21).
+  * BEGV/ZV family (accessible-range macros, mostly
+    expanding via buffer.h inlines): 1,382 sites
+    (xdisp 448, search 93, editfns 91, treesit 84,
+    textconv 69, buffer 63, fileio 57, insdel 53).
+    buffer.h itself carries the gap arithmetic:
+    GAP_END_ADDR, Z_ADDR, BUF_GAP_SIZE, and the
+    char<->byte gap adjustments.
+
+Migration seam, concretely: buffer.h's accessor
+macros/inlines plus the insdel.c engine (~250 direct
+translation sites, ~1,700 macro-mediated).  Properties,
+overlays, undo and redisplay reach storage only
+through insdel signals and these accessors, which is
+why the incremental rope (section 210 census: zero
+rebuilds across ordinary editing) already captures
+the snapshot-side value without touching main storage.
+The storage swap itself remains the multi-week item;
+this audit changes no code.
+
+Files: none (audit; `WORKER_VM.md` records the result).
