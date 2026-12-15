@@ -13544,3 +13544,21 @@ Files: `src/lisp.h`, `src/thread.c`, `src/eval.c`,
 `src/data.c`, `bench/worker_vm/egwalk_isopublive.el`,
 `bench/worker_vm/egwalk_isopublive_run.sh` (new),
 `bench/worker_vm/egwalk_isoflushlive.el` (expectations).
+
+### 304. Full sweep after isopublive (2026-12-15)
+
+Capstone pass on current HEAD (after section 303): all
+112 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 111 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 302 and green: egwalk_isopublive
+(303) and updated egwalk_isoflushlive expectations;
+the live-publication C changes (lisp.h/data.c/eval.c/
+thread.c) show no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
