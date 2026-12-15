@@ -12741,3 +12741,30 @@ New since section 263 and green: egwalk_isocapmaskpub2
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 266. Publish-edits locality cost remeasured (2026-12-15)
+
+Re-measurement of the section 52-era observation
+(commit path "not yet O(changed leaves)") on the
+current publish path.  Bench (egwalk_pubcost): 8
+buffers x 2000 lines, paired same session, texts
+asserted exact.  Two runs (ms over 8 buffers):
+
+  A localized 1 hunk, first publish:   1.400 / 0.929
+  B spread 200 hunks, first publish:   18.014 / 13.726
+  C chained 1 hunk vs recorded root:    0.062 / 0.070
+
+Reading: chained single-hunk publish is ~8 us per
+buffer -- genuinely O(changed leaves) on the
+persistent rope.  Spread cost is ~11 us/hunk
+amortized (200 hunks x 8 buffers).  First-publish
+localized costs ~120-175 us/buffer, dominated by the
+initial rope build from the live gap text (section
+81's first-snapshot O(buffer)), not by the hunk.
+So the surgical-apply primitive the section 52 note
+called missing now exists for the chained path
+(sections 60/92); what remains first-publish-only is
+the one-time rope materialization.
+
+Files: `bench/worker_vm/egwalk_pubcost.el`,
+`bench/worker_vm/egwalk_pubcost_run.sh` (new).
