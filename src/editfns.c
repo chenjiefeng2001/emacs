@@ -2545,8 +2545,14 @@ It returns the number of characters changed.  */)
       unsigned char buf[MAX_MULTIBYTE_LENGTH];
       int len, oc;
 
+      /* Section 311 (M1 wiring): decode from the rope mirror
+	 (the write side below still uses the gap pointer p, and
+	 every write in this loop signals through the insdel
+	 engine, keeping the mirror in sync for the next read).
+	 The unibyte case keeps the direct byte read.  */
       if (multibyte)
-	oc = string_char_and_length (p, &len);
+	oc = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+					pos_byte - BEG_BYTE, &len);
       else
 	oc = *p, len = 1;
       if (oc < translatable_chars)

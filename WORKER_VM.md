@@ -13706,3 +13706,36 @@ show no regressions anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 311. M1 wiring: translate-region decode via rope (2026-12-16)
+
+Second production class-A site, batch-reachable this
+time: Ftranslate_region_internal's per-character
+decode (editfns.c) now uses
+rope_char_at_byte_and_len (new len out-param over the
+section 293 descent; buffer.c/buffer.h) instead of
+string_char_and_length on the gap pointer.  The
+write side is unchanged: same-length translations
+still write through the gap pointer, different-length
+ones still go through replace_range -- both signal
+through insdel, so the mirror is in sync before the
+next decode (buffer_rope_sync's modiff check makes
+the per-char sync a cheap cache hit; a dropped
+mirror would rebuild from the gap).
+
+Bench (egwalk_translaterope): translation-table
+mapping a->A (same length), x->EURO (length change),
+e-acute->e-grave (same length, multibyte) on a seed
+buffer (count 3, text equal to per-char Elisp
+expectation) and a 2000-char buffer (count computed
+from the table, text equal); unibyte buffer keeps
+the direct byte path (its pre-existing truncation of
+a multibyte target to the last UTF-8 byte pinned as
+found).  Exact twice.  Suites buffer 444/0/1,
+thread 58/0.
+
+Files: `src/editfns.c` (decode via rope),
+`src/buffer.c` (rope_char_at_byte_and_len),
+`src/buffer.h` (declaration),
+`bench/worker_vm/egwalk_translaterope.el`,
+`bench/worker_vm/egwalk_translaterope_run.sh` (new).

@@ -2387,7 +2387,7 @@ rope_substring (Lisp_Object root, ptrdiff_t from, ptrdiff_t to, bool mb)
    and at a char boundary.  This is the rope counterpart of the
    section 292 class-A BYTE_POS_ADDR sites (char-at-pos).  */
 int
-rope_char_at_byte (Lisp_Object root, ptrdiff_t bytepos)
+rope_char_at_byte_and_len (Lisp_Object root, ptrdiff_t bytepos, int *lenp)
 {
   while (!STRINGP (root))
     {
@@ -2405,9 +2405,20 @@ rope_char_at_byte (Lisp_Object root, ptrdiff_t bytepos)
   if (STRING_MULTIBYTE (root))
     {
       int len;
-      return string_char_and_length (SDATA (root) + bytepos, &len);
+      int ch = string_char_and_length (SDATA (root) + bytepos, &len);
+      if (lenp)
+	*lenp = len;
+      return ch;
     }
+  if (lenp)
+    *lenp = 1;
   return SDATA (root)[bytepos];
+}
+
+int
+rope_char_at_byte (Lisp_Object root, ptrdiff_t bytepos)
+{
+  return rope_char_at_byte_and_len (root, bytepos, NULL);
 }
 
 /* Section 295 (M1b): return the char offset of byte offset
