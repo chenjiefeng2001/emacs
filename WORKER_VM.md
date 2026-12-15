@@ -12956,3 +12956,19 @@ anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 278. Callback-internal error catches restore nesting (2026-12-15)
+
+Errors caught *inside* a C callback at exec depth 2
+unwind cleanly: the nested exec exits through its
+exit label (decrement site), mapcar completes with
+the handler's values, and a subsequent body yield is
+legal again.  Bench (egwalk_bfiberccall extended):
+signal caught in-callback -> mapped (101 102 103),
+body yield and done; yield-refusal caught
+in-callback -> fallback values (1001 1002 1003)
+reach mapcar, body yield legal afterwards.  Exact
+twice.  Bench-only extension; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberccall.el`
+(in-callback catch cases).

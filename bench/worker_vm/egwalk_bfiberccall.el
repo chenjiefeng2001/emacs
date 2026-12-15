@@ -21,6 +21,8 @@
     (setq egr--bad (1+ egr--bad))
     (princ (format "CRDT|FAIL|%s\n" name))))
 
+(define-error 'bfiber-err "bfiber test error")
+
 (defvar bcc--fn
   (byte-compile
    '(lambda (x)
@@ -131,6 +133,47 @@
                 (error 'other-error)))
   (egr--check "bfiberccall-quit-done" 'other-error
               (bcc--try (lambda () (crdt--bfiber-resume f))))
+  (crdt--bfiber-free f))
+
+;; Error caught inside the callback itself (depth 2):
+;; nesting unwinds cleanly, mapcar completes, and the
+;; body's own yield afterwards is legal again (§278).
+(defvar bcc--err-fn
+  (byte-compile
+   '(lambda (x)
+      (condition-case nil
+          (progn (signal 'bfiber-err nil) x)
+        (bfiber-err (+ x 100))))))
+(let ((f (crdt--bfiber-new
+          (byte-compile
+           '(lambda ()
+              (let ((r (mapcar bcc--err-fn '(1 2 3))))
+                (crdt--bfiber-yield (list 'mapped r))
+                r))))))
+  (egr--check "bfiberccall-errcaught-y1" '(yield (mapped (101 102 103)))
+              (crdt--bfiber-resume f))
+  (egr--check "bfiberccall-errcaught-d" '(done (101 102 103))
+              (crdt--bfiber-resume f))
+  (crdt--bfiber-free f))
+
+;; Yield refusal caught inside the callback: fallback
+;; values flow to mapcar, body yield afterwards legal.
+(defvar bcc--yield-fn
+  (byte-compile
+   '(lambda (x)
+      (condition-case nil
+          (progn (crdt--bfiber-yield (* x 10)) x)
+        (error (+ x 1000))))))
+(let ((f (crdt--bfiber-new
+          (byte-compile
+           '(lambda ()
+              (let ((r (mapcar bcc--yield-fn '(1 2 3))))
+                (crdt--bfiber-yield (list 'mapped r))
+                r))))))
+  (egr--check "bfiberccall-yieldcaught-y1" '(yield (mapped (1001 1002 1003)))
+              (crdt--bfiber-resume f))
+  (egr--check "bfiberccall-yieldcaught-d" '(done (1001 1002 1003))
+              (crdt--bfiber-resume f))
   (crdt--bfiber-free f))
 
 (princ (format "CRDT|done|bad=%d\n" egr--bad))
