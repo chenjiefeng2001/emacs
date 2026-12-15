@@ -13282,3 +13282,21 @@ where the already-synced mirror is exact).
 Files: `src/buffer.c` (rope_char_at_byte +
 crdt--rope-char-at), `bench/worker_vm/egwalk_ropecharat.el`,
 `bench/worker_vm/egwalk_ropecharat_run.sh` (new).
+
+### 294. Full sweep after ropecharat (2026-12-15)
+
+Capstone pass on current HEAD (after section 293): all
+107 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 106 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 291 and green: egwalk_ropecharat
+(293), the M1a prototype; the new buffer.c primitive
+rides in every process with no regressions observed
+anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
