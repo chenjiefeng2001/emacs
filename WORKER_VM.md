@@ -12436,3 +12436,19 @@ needed.  Bodies are compiled in main first
 
 Files: `bench/worker_vm/egwalk_bfiberiso.el`,
 `bench/worker_vm/egwalk_bfiberiso_run.sh` (new).
+
+### 249. Full sweep after bfiberiso (2026-12-15)
+
+Capstone pass on current HEAD (after section 248): all
+91 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 90 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 247 and green: egwalk_bfiberiso
+(248), bench-only; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
