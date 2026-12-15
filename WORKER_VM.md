@@ -12279,7 +12279,21 @@ Bench-only characterization; no C changes.
 
 Files: `bench/worker_vm/egwalk_isofirstload.el`,
 `bench/worker_vm/egwalk_isofirstload_run.sh` (new).
+### 242. Full sweep after isofirstload (2026-12-15)
 
+Capstone pass on current HEAD (after section 241): all
+88 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 87 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 240 and green: egwalk_isofirstload
+(241), bench-only; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
 ### 243. Defvar propagation attempt: negative probe (2026-12-15)
 
 Attempted fix for section 241 (first-load defvars in
@@ -12322,18 +12336,28 @@ workaround (load in main first) stand unchanged.
 Files: none (reverted experiment; `WORKER_VM.md`
 records the result).
 
-### 242. Full sweep after isofirstload (2026-12-15)
+### 244. Process mask x isolated VM layering (2026-12-15)
 
-Capstone pass on current HEAD (after section 241): all
-88 egwalk_*_run.sh runners at defaults (cancel at
-reduced env), the full gc_cost bench, and fresh
-buffer/thread suites.  Result identical pattern to
-prior sweeps: 87 runners bad=0, gc_cost GCC|done,
-buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
-bad=3 by design (section 65 negative probe).
+Layering of section 237's process mask with section
+132 creation masks, plus a startup-placement fix it
+forced.  Initially the parse was lazy (first gated
+call): when that call happened inside an isolated
+thread, the staticpro registration belonged to the
+child VM and the mask was ineffective thereafter
+(main probe also passed the gate).  Fix: parse
+eagerly in init_buffer (main thread, runtime);
+lazy init remains as backstop.  Direct-shell probes
+confirmed all three probes (main-before, iso thread,
+main-after) deny under env=publish after the fix.
 
-New since section 240 and green: egwalk_isofirstload
-(241), bench-only; no regressions observed anywhere.
+Bench (egwalk_isocapmaskiso; child env=publish or
+deliver, iso thread grants itself deliver via setq,
+result taken from thread-join's return value):
+publish env -> ISO and MAIN both "denied-process";
+deliver env -> both past-gate.  Exact twice;
+isocapmask/isolate/vmflow and suites buffer 444/0/1,
+thread 58/0 green.
 
-Files: none (verification pass; `WORKER_VM.md` records
-the result).
+Files: `src/buffer.c` (eager init in init_buffer),
+`bench/worker_vm/egwalk_isocapmaskiso.el`,
+`bench/worker_vm/egwalk_isocapmaskiso_run.sh` (new).

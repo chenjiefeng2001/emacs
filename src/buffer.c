@@ -9521,6 +9521,16 @@ init_buffer (void)
 {
   Lisp_Object temp;
 
+  /* Section 244: parse the process cap mask here, in the
+     main thread at runtime, so its staticpro registration
+     belongs to the main VM.  (Lazy init on first gated
+     call would run in whatever VM happens to call first;
+     an isolated thread there left the mask unrooted for
+     the main VM.)  The lazy fallback in
+     crdt_check_capability remains as a backstop.  */
+  crdt_process_cap_mask_tried = true;
+  crdt_init_process_cap_mask ();
+
   AUTO_STRING (scratch, "*scratch*");
   Fset_buffer (Fget_buffer_create (scratch, Qnil));
   if (NILP (BVAR (&buffer_defaults, enable_multibyte_characters)))
