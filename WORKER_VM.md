@@ -14144,3 +14144,31 @@ span/walk sites; every cold read site on the
 section 292 list is wired.  Audit only.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 330. M1 wiring: base64 region copy-out (2026-12-16)
+
+First class-C site wired: Fbase64_encode_region and
+Fbase64_decode_region (fns.c) read their input span
+through BYTE_POS_ADDR over the gap.  Both now copy
+the span out of the rope mirror via the new C helper
+buffer_rope_substring_bytes (buffer.c/buffer.h:
+sync + rope_byte_to_char at both ends +
+rope_substring, the section 295 mechanism at C
+level) and pass SDATA to base64_encode_1/_decode_1.
+The move_gap_both calls and all insert/delete
+machinery are unchanged.  (xml.c's libxml spans
+were the other candidate but this build has no
+libxml2, so that site stays unverifiable here.)
+
+Bench (egwalk_base64rope): multibyte-buffer ASCII
+encode/decode roundtrips equal the string variants,
+unibyte buffer with raw UTF-8 bytes, a 1000-char
+region, empty region.  Exact twice.  Suites buffer
+444/0/1, thread 58/0, editfns 33/0.  Note:
+non-ASCII in a multibyte buffer is rejected by
+base64_encode_1 upstream, before and after.
+
+Files: `src/fns.c` (encode/decode region via
+copy-out), `src/buffer.c` (helper), `src/buffer.h`
+(declaration), `bench/worker_vm/egwalk_base64rope.el`,
+`bench/worker_vm/egwalk_base64rope_run.sh` (new).

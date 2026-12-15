@@ -2482,6 +2482,21 @@ rope_byte_to_char (Lisp_Object root, ptrdiff_t bytepos)
   return acc;
 }
 
+/* Section 330 (M1 wiring): C copy-out entry for class-C span
+   sites -- return bytes [FROM,TO) (0-based byte offsets at
+   char boundaries) of B's synced rope as a fresh string.
+   Callers eassert-free: bounds are the caller's contract
+   (validated regions), checked here with eassert.  */
+Lisp_Object
+buffer_rope_substring_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to)
+{
+  Lisp_Object root = buffer_rope_sync (b);
+  eassert (0 <= from && from <= to && to <= rope_bytes (root));
+  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
+  return rope_substring (root, rope_byte_to_char (root, from),
+			 rope_byte_to_char (root, to), mb);
+}
+
 /* Section 297 (M1c): byte iterator over a rope root -- the
    replacement for the section 292 class-D bounded-walk idiom
    (local pointer advanced against a companion limit pointer).
