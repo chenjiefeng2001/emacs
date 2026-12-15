@@ -14418,3 +14418,30 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 342. M1 wiring: replace-match backref copy-out (2026-12-16)
+
+Next class-C site: Freplace_match (search.c) copied
+matched spans (\& and \N, idx>=0) into SUBSTED from
+BYTE_POS_ADDR over the gap (recomputed after xpalloc
+because relocation could stale it).  The idx branch
+now copies straight into SUBSTED via
+buffer_rope_copy_bytes (section 332 helper): SUBSTED
+is malloc storage, immune to relocation during the
+copy, and the read happens before replace_range, so
+the synced mirror is exact.  move_gap_both retained,
+harmless, as in section 338; string mode returns
+earlier and is untouched.
+
+Bench (egwalk_replmatchrope), results probed
+pre-change: group swap, \& whole match, unmatched
+optional group (empty), repeated backrefs, SUBEXP
+arg, gap-inside match after goto-char, multibyte
+span, case conversion off, literal backslash, and a
+4003-char buffer ([MID][MID] at the match); string
+mode controls.  Exact twice.  Suites buffer 444/0/1,
+thread 58/0, search 1/0.
+
+Files: `src/search.c` (idx spans via rope copy),
+`bench/worker_vm/egwalk_replmatchrope.el`,
+`bench/worker_vm/egwalk_replmatchrope_run.sh` (new).

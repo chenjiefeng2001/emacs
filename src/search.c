@@ -2727,8 +2727,6 @@ since only regular expressions have distinguished subexpressions.  */)
 		move_gap_both (search_regs.start[idx], begbyte);
 	    }
 
-	  /* Now the stuff we want to add to SUBSTED
-	     is invariably ADD_LEN bytes starting at ADD_STUFF.  */
 
 	  /* Make sure SUBSTED is big enough.  */
 	  if (substed_alloc_size - substed_len < add_len)
@@ -2737,13 +2735,21 @@ since only regular expressions have distinguished subexpressions.  */)
 		       add_len - (substed_alloc_size - substed_len),
 		       STRING_BYTES_BOUND, 1);
 
-	  /* We compute this after the call to xpalloc, because that
-	     could cause buffer text be relocated when ralloc.c is used.  */
+	  /* Now the stuff we want to add to SUBSTED.  */
 	  if (idx >= 0)
-	    add_stuff = BYTE_POS_ADDR (begbyte);
-
-	  /* Now add to the end of SUBSTED.  */
-	  if (add_stuff)
+	    {
+	      /* Section 342 (M1 wiring): copy the matched span
+		 out of the rope mirror into SUBSTED (malloc
+		 storage, immune to relocation during the copy).
+		 The move_gap_both above is retained, harmless
+		 as in section 338.  */
+	      buffer_rope_copy_bytes (current_buffer,
+				      begbyte - BEG_BYTE,
+				      begbyte - BEG_BYTE + add_len,
+				      substed + substed_len);
+	      substed_len += add_len;
+	    }
+	  else if (add_stuff)
 	    {
 	      memcpy (substed + substed_len, add_stuff, add_len);
 	      substed_len += add_len;
