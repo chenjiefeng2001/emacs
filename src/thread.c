@@ -239,8 +239,24 @@ vm_remove_thread (struct thread_state *ts, bool reset_current)
 		      {
 		Lisp_Object entry = XCAR (tail);
 		struct Lisp_Symbol *sym = XSYMBOL (XCAR (entry));
+		bool published = false;
 		if (sym->u.s.redirect == SYMBOL_PLAINVAL
-		    && BASE_EQ (sym->u.s.val.value, Qunbound))
+		    && !BASE_EQ (sym->u.s.val.value, Qunbound))
+		  /* Section 303: shared cell bound by our own live
+		     publication (tracked value still matches) may
+		     take the VM's final override value; a main-VM
+		     set since then changed the cell and wins.  */
+		  for (Lisp_Object pt = vm->published_firstdefs;
+		       CONSP (pt); pt = XCDR (pt))
+		    {
+		      Lisp_Object pe = XCAR (pt);
+		      if (EQ (XCAR (pe), XCAR (entry))
+			  && BASE_EQ (sym->u.s.val.value, XCDR (pe)))
+			{ published = true; break; }
+		    }
+		if (sym->u.s.redirect == SYMBOL_PLAINVAL
+		    && (published
+			|| BASE_EQ (sym->u.s.val.value, Qunbound)))
 		  sym->u.s.val.value = XCDR (entry);
 		      }
 	    igc_destroy_root_with_start (vm);
@@ -261,6 +277,7 @@ vm_create_isolated (void)
      the globals slots, not of the symbol table (WORKER_VM.md).  */
   vm->globals = current_vm->globals;
   vm->symbol_overrides = Qnil;
+  vm->published_firstdefs = Qnil;
   /* Monotonic per-VM identity for buffer-local-value caches; this
      runs with the global lock held (it allocates below).  The main
      VM is static and keeps serial 0.  */

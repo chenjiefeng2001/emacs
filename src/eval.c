@@ -930,6 +930,29 @@ value.  */)
   return Qnil;
 }
 
+/* Section 303: publish a first definition from an isolated VM
+   into the shared symbol cell immediately, at the definition
+   point.  Only when the shared cell is still unbound: later
+   sets stay in the VM override (isolation), and a bound shared
+   cell is never overwritten.  Complements the section 284
+   exit flush, which remains the backstop for setq-first
+   variables that no defvar ever published.  */
+static void
+defvar_propagate_first (Lisp_Object sym, Lisp_Object val)
+{
+  if (current_vm != &main_vm_ctx)
+    {
+      struct Lisp_Symbol *s = XSYMBOL (sym);
+      if (s->u.s.redirect == SYMBOL_PLAINVAL
+	  && BASE_EQ (s->u.s.val.value, Qunbound))
+	{
+	  s->u.s.val.value = val;
+	  current_vm->published_firstdefs =
+	    Fcons (Fcons (sym, val), current_vm->published_firstdefs);
+	}
+    }
+}
+
 static Lisp_Object
 defvar (Lisp_Object sym, Lisp_Object initvalue, Lisp_Object docstring, bool eval)
 {
@@ -943,7 +966,11 @@ defvar (Lisp_Object sym, Lisp_Object initvalue, Lisp_Object docstring, bool eval
   Finternal__define_uninitialized_variable (sym, docstring);
 
   if (NILP (tem))
-    Fset_default (sym, eval ? eval_sub (initvalue) : initvalue);
+    {
+      Lisp_Object val = eval ? eval_sub (initvalue) : initvalue;
+      Fset_default (sym, val);
+      defvar_propagate_first (sym, val);
+    }
   else
     { /* Check if there is really a global binding rather than just a let
 	     binding that shadows the global unboundness of the var.  */
@@ -1073,6 +1100,7 @@ More specifically, behaves like (defconst SYM \\='INITVALUE DOCSTRING).  */)
   Lisp_Object tem = initvalue;
   Finternal__define_uninitialized_variable (sym, docstring);
   Fset_default (sym, tem);      /* FIXME: set-default-toplevel-value? */
+  defvar_propagate_first (sym, tem);
   Fput (sym, Qrisky_local_variable, Qt); /* FIXME: Why?  */
   return sym;
 }

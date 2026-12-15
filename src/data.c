@@ -1937,7 +1937,41 @@ set_internal (Lisp_Object symbol, Lisp_Object newval, Lisp_Object where,
 	 symbol cell belongs to the main VM.  This is a safe
 	 allocation point, so the override may be created here.  */
       if (current_vm != &main_vm_ctx)
-	vm_symbol_set_override (symbol, newval);
+	{
+	  vm_symbol_set_override (symbol, newval);
+	  /* Section 303: live publication for plain sets.  A
+	     plain SET on a symbol whose shared cell is still
+	     unbound publishes it (covers defcustom's set-default
+	     and setq-first variables, which never pass through
+	     the C defvar helper); a SET on an already-published
+	     symbol mirrors and updates the tracked value.  Only
+	     plain SET binds do this -- let/unlet/thread-switch
+	     restores must not clobber a main-VM set that
+	     intervened.  Safe allocation point (see override).  */
+	  if (bindflag == SET_INTERNAL_SET)
+	    {
+	      bool done = false;
+	      for (Lisp_Object tail = current_vm->published_firstdefs;
+		   CONSP (tail); tail = XCDR (tail))
+		{
+		  Lisp_Object entry = XCAR (tail);
+		  if (EQ (XCAR (entry), symbol))
+		    {
+		      XSETCDR (entry, newval);
+		      sym->u.s.val.value = newval;
+		      done = true;
+		      break;
+		    }
+		}
+	      if (!done && BASE_EQ (sym->u.s.val.value, Qunbound))
+		{
+		  sym->u.s.val.value = newval;
+		  current_vm->published_firstdefs =
+		    Fcons (Fcons (symbol, newval),
+			   current_vm->published_firstdefs);
+		}
+	    }
+	}
       else
 	SET_SYMBOL_VAL (sym, newval);
       return;

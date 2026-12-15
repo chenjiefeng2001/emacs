@@ -969,6 +969,14 @@ struct emacs_vm_ctx
      the VM's ambiguous GC root.  */
   Lisp_Object symbol_overrides;
 
+  /* Alist (SYMBOL . VALUE) of plain variables whose first
+     definition in this VM was published live into the shared
+     symbol cell (section 303): VALUE is the last value
+     propagated, so the exit flush can tell our own published
+     value from a later main-VM set.  Only populated for
+     non-main VMs; scanned as part of the VM's GC root.  */
+  Lisp_Object published_firstdefs;
+
   /* Creation-time capability mask (WORKER_VM.md section 132): a
      spine copy of the creating VM's `crdt-vm-capabilities' alist,
      or nil when the creator was unrestricted.  Consulted by

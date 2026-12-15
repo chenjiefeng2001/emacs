@@ -1,13 +1,14 @@
 ;;; egwalk_isoflushlive.el --- exit-flush timing boundary -*- lexical-binding: t; -*-
 ;;
-;; WORKER_VM.md section 286.  Section 284's flush runs
-;; at isolated-thread exit: while the iso thread is
-;; still alive (sleeping after its byte-compile load),
-;; the main VM still sees byte-compile-current-file
-;; as void; after thread-join (thread exited, flush
-;; ran) main byte-compile succeeds.  Synchronization
-;; via a shared marker buffer the thread writes right
-;; before sleeping.
+;; WORKER_VM.md sections 286/303.  Section 284's flush
+;; ran at isolated-thread exit (main saw void while
+;; the iso thread was alive after its load).  Section
+;; 303 publishes first definitions live at the defvar
+;; point and mirrors plain sets for published vars, so
+;; main byte-compile now succeeds even while the iso
+;; thread is still alive (sleeping), and after join.
+;; Synchronization via a shared marker buffer the
+;; thread writes right before sleeping.
 
 (require 'cl-lib)
 
@@ -37,9 +38,7 @@
                 (not (with-current-buffer logbuf
                        (string-match-p "loaded" (buffer-string)))))
       (sleep-for 0.01)))
-  (egr--check "isoflushlive-during"
-              '(void-variable byte-compile-current-file)
-              (ifl2--try-compile 1))
+  (egr--check "isoflushlive-during" 1 (ifl2--try-compile 1))
   (thread-join th)
   (egr--check "isoflushlive-after" 1 (ifl2--try-compile 1))
   (kill-buffer logbuf))

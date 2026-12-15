@@ -13496,3 +13496,51 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 303. Live first-definition publication (2026-12-15)
+
+Closes section 243's deferred item and supersedes
+section 286's timing: a plain variable first defined
+in an isolated VM is now published into the shared
+cell immediately, not only at thread exit (284).
+
+Mechanism: emacs_vm_ctx gains published_firstdefs
+((SYM . VALUE) alist, VALUE = last propagated value;
+lisp.h/thread.c).  defvar/defconst-1 publish at the
+definition point when the shared cell is unbound
+(eval.c).  set_internal's PLAINVAL branch (data.c)
+publishes on any plain SET whose shared cell is
+still unbound -- covering defcustom (set-default)
+and setq-first variables -- and mirrors later plain
+sets of published variables, updating the tracked
+value.  Only SET_INTERNAL_SET propagates; let/unlet
+and thread-switch restores do not.  The section 284
+exit flush now also fires when the shared cell still
+equals the tracked published value, so final
+override state lands unless main set the variable
+in the meantime (tracked mismatch = main wins).
+
+Failure that shaped this: init-value-only publication
+broke 284's final-state flush (published nils blocked
+it; main byte-compile died arrayp/invalid-function
+with byte-compile-current-file bound nil).  Publishing
+at plain sets plus tracked flush fixed it; during-
+sleep main compile now succeeds (probe: defcustom
+byte-compile-verbose was the last void blocker).
+
+Bench (egwalk_isopublive, marker-synchronized):
+defvar 42 and defconst 7 visible live; setq-first 5
+live; pre-bound main var stays 1 through iso setq 2
+and after join; main set 99 visible, then iso set 44
+mirrors over it (published vars are shared both
+ways; iso reads its override until its next set).
+Exact twice.  egwalk_isoflushlive updated: during
+now compiles.  Suites buffer 444/0/1, thread 58/0.
+Boundaries: localized/alias redirects never publish;
+dual-write coherence for published variables is
+last-plain-set-wins per direction noted above.
+
+Files: `src/lisp.h`, `src/thread.c`, `src/eval.c`,
+`src/data.c`, `bench/worker_vm/egwalk_isopublive.el`,
+`bench/worker_vm/egwalk_isopublive_run.sh` (new),
+`bench/worker_vm/egwalk_isoflushlive.el` (expectations).
