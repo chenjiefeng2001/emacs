@@ -12380,3 +12380,20 @@ corrected in the section 244 commit.)
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 246. Process mask publish side (2026-12-15)
+
+Publish side of sections 237/244, complementing the
+deliver-only probes: in a restricted child,
+set-buffer-owner-vm (publish-gated, section 129) is
+the probe.  With env=publish it passes in both the
+main thread and an isolated thread that grants
+itself publish ("allowed" both); with env=deliver
+both are "denied-process".  Bench
+(egwalk_isocapmaskpub), exact twice.  Together with
+sections 237-244: the loader mask grants exactly the
+env-listed capabilities, in every VM in the process,
+below both the creation mask and the caps variable.
+
+Files: `bench/worker_vm/egwalk_isocapmaskpub.el`,
+`bench/worker_vm/egwalk_isocapmaskpub_run.sh` (new).
