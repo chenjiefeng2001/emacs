@@ -13916,3 +13916,20 @@ buffer 444/0/1, thread 58/0, editfns 33/0.
 Files: `src/editfns.c` (check_translation decode
 via rope), `bench/worker_vm/egwalk_checktrans.el`,
 `bench/worker_vm/egwalk_checktrans_run.sh` (new).
+
+### 320. Full sweep after checktrans (2026-12-16)
+
+Capstone pass on current HEAD (after section 319): all
+118 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 117 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 318 and green: egwalk_checktrans
+(319), bench plus the check_translation wiring; no
+regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
