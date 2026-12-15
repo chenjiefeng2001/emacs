@@ -2386,33 +2386,58 @@ rope_substring (Lisp_Object root, ptrdiff_t from, ptrdiff_t to, bool mb)
    exact.  Caller guarantees BYTEPOS is within [0, rope_bytes)
    and at a char boundary.  This is the rope counterpart of the
    section 292 class-A BYTE_POS_ADDR sites (char-at-pos).  */
-int
-rope_char_at_byte_and_len (Lisp_Object root, ptrdiff_t bytepos, int *lenp)
+/* Section 325: descend ROOT to the leaf containing byte offset
+   BYTEPOS, reporting the leaf's absolute byte start.  Shared by
+   the char/byte-at readers below (indent's width macro needs
+   both the decoded char and its first byte).  */
+static Lisp_Object
+rope_leaf_at_byte (Lisp_Object root, ptrdiff_t bytepos,
+		   ptrdiff_t *leaf_startp)
 {
+  ptrdiff_t start = 0;
   while (!STRINGP (root))
     {
       eassert (rope_node_p (root));
       Lisp_Object left = AREF (root, ROPE_LEFT);
       ptrdiff_t lb = rope_bytes (left);
-      if (bytepos < lb)
+      if (bytepos < start + lb)
 	root = left;
       else
 	{
+	  start += lb;
 	  root = AREF (root, ROPE_RIGHT);
-	  bytepos -= lb;
 	}
     }
-  if (STRING_MULTIBYTE (root))
+  *leaf_startp = start;
+  return root;
+}
+
+int
+rope_char_at_byte_and_len (Lisp_Object root, ptrdiff_t bytepos, int *lenp)
+{
+  ptrdiff_t start;
+  Lisp_Object leaf = rope_leaf_at_byte (root, bytepos, &start);
+  ptrdiff_t off = bytepos - start;
+  if (STRING_MULTIBYTE (leaf))
     {
       int len;
-      int ch = string_char_and_length (SDATA (root) + bytepos, &len);
+      int ch = string_char_and_length (SDATA (leaf) + off, &len);
       if (lenp)
 	*lenp = len;
       return ch;
     }
   if (lenp)
     *lenp = 1;
-  return SDATA (root)[bytepos];
+  return SDATA (leaf)[off];
+}
+
+/* Return the raw byte at byte offset BYTEPOS in ROPE ROOT.  */
+int
+rope_byte_at (Lisp_Object root, ptrdiff_t bytepos)
+{
+  ptrdiff_t start;
+  Lisp_Object leaf = rope_leaf_at_byte (root, bytepos, &start);
+  return SDATA (leaf)[bytepos - start];
 }
 
 int

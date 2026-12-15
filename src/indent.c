@@ -294,6 +294,24 @@ skip_invisible (ptrdiff_t pos, ptrdiff_t *next_boundary_p, ptrdiff_t to, Lisp_Ob
       }									\
   } while (0)
 
+/* Section 325 (M1 wiring): rope-mirror variant for the
+   char-at-bytepos sites below.  Decodes via
+   rope_char_at_byte_and_len and checks the first byte via
+   rope_byte_at (the invalid-sequence test the gap macro
+   makes on *p).  */
+#define MULTIBYTE_BYTES_WIDTH_ROPE(bytepos, dp, bytes, width)		\
+  do {									\
+    Lisp_Object _root = buffer_rope_sync (current_buffer);		\
+    ptrdiff_t _off = (bytepos) - BEG_BYTE;				\
+    int _ch = rope_char_at_byte_and_len (_root, _off, &(bytes));	\
+    if (BYTES_BY_CHAR_HEAD (rope_byte_at (_root, _off)) != (bytes))	\
+      width = (bytes) * 4;						\
+    else if ((dp) != 0 && VECTORP (DISP_CHAR_VECTOR ((dp), _ch)))	\
+      width = sanitize_char_width (ASIZE (DISP_CHAR_VECTOR ((dp), _ch))); \
+    else								\
+      width = CHARACTER_WIDTH (_ch);					\
+  } while (0)
+
 
 DEFUN ("current-column", Fcurrent_column, Scurrent_column, 0, 0, 0,
        doc: /* Return the horizontal position of point.  Beginning of line is column 0.
@@ -584,9 +602,7 @@ check_display_width (Lisp_Object window,
 	      && !NILP (BVAR (current_buffer, enable_multibyte_characters)))
 	    {
 	      int b, wd;
-	      unsigned char *p = BYTE_POS_ADDR (CHAR_TO_BYTE (pos));
-
-	      MULTIBYTE_BYTES_WIDTH (p, buffer_display_table (), b, wd);
+	      MULTIBYTE_BYTES_WIDTH_ROPE (CHAR_TO_BYTE (pos), buffer_display_table (), b, wd);
 	      width *= wd;
 	    }
 	  return width;
@@ -805,11 +821,9 @@ scan_for_column (ptrdiff_t *endpos, EMACS_INT *goalcol,
 	  else if (multibyte && LEADING_CODE_P (c))
 	    {
 	      /* Start of multi-byte form.  */
-	      unsigned char *ptr;
 	      int bytes, width;
 
-	      ptr = BYTE_POS_ADDR (scan_byte);
-	      MULTIBYTE_BYTES_WIDTH (ptr, dp, bytes, width);
+	      MULTIBYTE_BYTES_WIDTH_ROPE (scan_byte, dp, bytes, width);
 	      /* Subtract one to compensate for the increment
 		 that is going to happen below.  */
 	      scan_byte += bytes - 1;
@@ -1800,14 +1814,12 @@ compute_motion (ptrdiff_t from, ptrdiff_t frombyte, EMACS_INT fromvpos,
 	      else if (multibyte && LEADING_CODE_P (c))
 		{
 		  /* Start of multi-byte form.  */
-		  unsigned char *ptr;
 		  int mb_bytes, mb_width;
 
 		  pos_byte--;	/* rewind POS_BYTE */
-		  ptr = BYTE_POS_ADDR (pos_byte);
-		  MULTIBYTE_BYTES_WIDTH (ptr, dp, mb_bytes, mb_width);
+		  MULTIBYTE_BYTES_WIDTH_ROPE (pos_byte, dp, mb_bytes, mb_width);
 		  pos_byte += mb_bytes;
-		  if (mb_width > 1 && BYTES_BY_CHAR_HEAD (*ptr) == mb_bytes)
+		  if (mb_width > 1 && BYTES_BY_CHAR_HEAD (rope_byte_at (buffer_rope_sync (current_buffer), pos_byte - mb_bytes - BEG_BYTE)) == mb_bytes)
 		    wide_column_end_hpos = hpos + mb_width;
 		  hpos += mb_width;
 		}

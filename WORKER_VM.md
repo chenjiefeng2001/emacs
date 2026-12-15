@@ -14019,3 +14019,31 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 325. M1 wiring: indent width reads via rope (2026-12-16)
+
+Ninth production class-A site: indent.c's three
+MULTIBYTE_BYTES_WIDTH uses (:relative-width display
+property width, compute_motion, scan_for_column).
+They now use a new MULTIBYTE_BYTES_WIDTH_ROPE macro:
+decode via rope_char_at_byte_and_len +
+rope_byte_at for the first-byte validity check,
+replicating the gap macro's invalid-sequence width
+rule.  buffer.c gains rope_leaf_at_byte (shared
+descent) and rope_byte_at (buffer.h); the section
+293 reader is refactored onto the same descent
+(ropecharat bench unchanged: 7527 checks).
+
+Bench (egwalk_indentrope), column expectations
+probed pre-change: plain multibyte line (4), tab +
+multibyte (10), wide CJK (4), vertical-motion over
+multibyte lines, custom display-table width 7 for
+e-acute (column 9), and a 3003-column long line.
+Exact twice.  Suites buffer 444/0/1, thread 58/0,
+indent 3/0.
+
+Files: `src/indent.c` (ROPE width macro + 3 sites),
+`src/buffer.c` (rope_leaf_at_byte, rope_byte_at),
+`src/buffer.h` (declaration),
+`bench/worker_vm/egwalk_indentrope.el`,
+`bench/worker_vm/egwalk_indentrope_run.sh` (new).

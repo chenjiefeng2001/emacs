@@ -348,6 +348,7 @@ extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
 extern Lisp_Object buffer_rope_sync (struct buffer *);
 extern int rope_char_at_byte (Lisp_Object, ptrdiff_t);
 extern int rope_char_at_byte_and_len (Lisp_Object, ptrdiff_t, int *);
+extern int rope_byte_at (Lisp_Object, ptrdiff_t);
 
 /* Worker-VM v2.0: an opaque, immutable buffer snapshot.  It holds the
    source buffer, the immutable rope root, the character-change tick and
