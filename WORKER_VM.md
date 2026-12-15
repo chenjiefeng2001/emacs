@@ -13933,3 +13933,26 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 321. M1 wiring: composition head decode via rope (2026-12-16)
+
+Seventh production class-A site, completing
+composite.c's backward search: the head decode of
+the initial character (was BYTE_POS_ADDR +
+string_char_and_length) now uses
+rope_char_at_byte_and_len over buffer_rope_sync in
+the buffer branch; the string branch keeps its
+SDATA pointer walk, and the section 309 tail read
+is unchanged.  Both reads in the backward search
+therefore come from the mirror.
+
+Verification as in section 309 (batch cannot reach
+this path): scratch-only probe DEFUN driving
+composition_compute_stop_pos backward, instrumented
+build since removed -- new head line hit 3 times
+(once per backward call), tail line 7 times, and
+results identical to section 309: (stop 1, ch 98,
+rule 0) at positions 3/5/2 and forward.  Suites
+buffer 444/0/1, thread 58/0; redraw green.
+
+Files: `src/composite.c` (head decode via rope).

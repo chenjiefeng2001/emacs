@@ -1170,10 +1170,18 @@ composition_compute_stop_pos (struct composition_it *cmp_it, ptrdiff_t charpos,
       ptrdiff_t limit;
 
       if (NILP (string))
-	p = BYTE_POS_ADDR (bytepos);
+	{
+	  /* Section 321 (M1 wiring): head decode via the rope
+	     mirror (buffer branch only; string branch below
+	     keeps its SDATA pointer for the backward walk).  */
+	  c = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+					 bytepos - BEG_BYTE, &len);
+	}
       else
-	p = SDATA (string) + bytepos;
-      c = string_char_and_length (p, &len);
+	{
+	  p = SDATA (string) + bytepos;
+	  c = string_char_and_length (p, &len);
+	}
       limit = bytepos + len;
       /* The algorithmic idea behind the loop below is somewhat tricky
          and subtle.  Keep in mind that any arbitrarily long sequence
