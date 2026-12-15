@@ -17,18 +17,24 @@
     (setq egr--bad (1+ egr--bad))
     (princ (format "CRDT|FAIL|%s\n" name))))
 
-(defun sdr--echo (text)
-  "Send TEXT (current buffer content) to cat, return echoed string."
+(defun sdr--echo (_text)
+  "Send current buffer content to cat, return echoed string."
   (let* ((outbuf (get-buffer-create "sdr-out"))
+         (wantlen (length (buffer-string)))
          (proc (make-process :name "sdr-cat" :buffer outbuf
                              :noquery t :command '("cat" "-u")
                              :sentinel (lambda (_proc _event) nil))))
     (set-process-coding-system proc 'utf-8 'utf-8)
     (process-send-region proc (point-min) (point-max))
     (process-send-eof proc)
-    (let ((deadline (+ (float-time) 10)))
+    ;; Exit alone is not enough: the final chunk may still be
+    ;; in flight, so wait for exit AND the full echo.
+    (let ((deadline (+ (float-time) 30)))
       (while (and (< (float-time) deadline)
-                  (not (eq (process-status proc) 'exit)))
+                  (not (and (eq (process-status proc) 'exit)
+                            (>= (with-current-buffer outbuf
+                                  (length (buffer-string)))
+                                wantlen))))
         (accept-process-output proc 0.1)))
     (prog1 (with-current-buffer outbuf (buffer-string))
       (delete-process proc)

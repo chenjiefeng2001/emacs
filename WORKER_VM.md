@@ -14218,3 +14218,23 @@ Files: `src/process.c` (send via copy-out),
 `src/buffer.h` (declaration),
 `bench/worker_vm/egwalk_sendrope.el`,
 `bench/worker_vm/egwalk_sendrope_run.sh` (new).
+
+### 333. Full sweep after sendrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 332): all
+123 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 122 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 331 and green: egwalk_sendrope
+(332).  Honest note: the first sweep pass flaked
+bad=1 on sendrope under load (exit seen before the
+final echoed chunk landed); the bench now waits for
+exit AND full echo (30s), passed 5x standalone, and
+this clean rerun records the hardened version.
+
+Files: `bench/worker_vm/egwalk_sendrope.el`
+(await hardening), `WORKER_VM.md` records the sweep.
