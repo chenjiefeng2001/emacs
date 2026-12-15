@@ -13300,3 +13300,37 @@ anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 295. M1b rope span copy-out prototype (2026-12-15)
+
+Second slice from section 292's order, for class C
+(span-to-callee, 13 sites).  rope_byte_to_char
+(src/buffer.c) descends by ROPE_BYTES accumulating
+ROPE_CHARS of skipped left subtrees and finishes
+with string_byte_to_char inside the leaf;
+crdt--rope-substring-bytes FROM TO (0-based byte
+offsets at char boundaries) converts both ends and
+copies out through the existing rope_substring on
+the synced live-buffer mirror, so a callee needing
+contiguous bytes gets a fresh string's data — one
+copy, replacing the (pointer,length) gap pair.
+(args-out-of-range outside [0, rope bytes]; the
+bytepos == total end lands on the rightmost leaf
+end, and an empty rope converts 0 to 0.)
+
+Bench (egwalk_ropesubbytes): 116 boundary spans --
+all pairs of the seed text, post-edit spans, a
+5000-char multi-leaf buffer at leaf-crossing
+positions (1023/1024/1025 and friends), full span,
+empty spans, a unibyte buffer (result not multibyte)
+-- each equal to buffer-substring; three
+out-of-range shapes signal.  Exact twice.  Suites
+buffer 444/0/1, thread 58/0.  Not yet wired into
+production class-C sites; the zero-copy leaf-local
+borrow (span within one leaf) remains future work,
+as does chunked-callee adaptation.
+
+Files: `src/buffer.c` (rope_byte_to_char +
+crdt--rope-substring-bytes),
+`bench/worker_vm/egwalk_ropesubbytes.el`,
+`bench/worker_vm/egwalk_ropesubbytes_run.sh` (new).

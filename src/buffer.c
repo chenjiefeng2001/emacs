@@ -2410,6 +2410,42 @@ rope_char_at_byte (Lisp_Object root, ptrdiff_t bytepos)
   return SDATA (root)[bytepos];
 }
 
+/* Section 295 (M1b): return the char offset of byte offset
+   BYTEPOS in ROPE ROOT, descending by ROPE_BYTES counts and
+   accumulating ROPE_CHARS of skipped left subtrees; inside the
+   leaf, string_byte_to_char converts.  Caller guarantees
+   BYTEPOS in [0, rope_bytes] at a char boundary (the == total
+   case lands on the rightmost leaf end).  This is the
+   byte-domain entry the section 292 class-C span sites need:
+   their (pointer,length) pairs become (bytepos,length) here
+   and copy out through rope_substring.  */
+static ptrdiff_t
+rope_byte_to_char (Lisp_Object root, ptrdiff_t bytepos)
+{
+  if (NILP (root))
+    return 0;
+  ptrdiff_t acc = 0;
+  while (!STRINGP (root))
+    {
+      eassert (rope_node_p (root));
+      Lisp_Object left = AREF (root, ROPE_LEFT);
+      ptrdiff_t lb = rope_bytes (left);
+      if (bytepos < lb)
+	root = left;
+      else
+	{
+	  acc += rope_chars (left);
+	  bytepos -= lb;
+	  root = AREF (root, ROPE_RIGHT);
+	}
+    }
+  if (STRING_MULTIBYTE (root))
+    acc += string_byte_to_char (root, bytepos);
+  else
+    acc += bytepos;
+  return acc;
+}
+
 static ptrdiff_t
 rope_leaf_count (Lisp_Object root)
 {
@@ -3044,6 +3080,31 @@ DEFUN ("crdt--rope-char-at", Fcrdt__rope_char_at, Scrdt__rope_char_at,
   if (! (0 <= n && n < total))
     args_out_of_range (bytepos, make_fixnum (total));
   return make_fixnum (rope_char_at_byte (root, n));
+}
+
+/* Section 295 (M1b prototype): return the current buffer's text
+   in [FROM,TO) as a fresh string, FROM/TO 0-based byte offsets
+   at char boundaries, copied out of the rope mirror.  This is
+   the copy-out path for section 292 class-C sites (span handed
+   to one callee): a callee needing contiguous bytes gets this
+   string's SDATA, at one copy; the zero-copy leaf-local borrow
+   is a later optimization.  Signal `args-out-of-range' outside
+   [0, rope bytes].  */
+DEFUN ("crdt--rope-substring-bytes", Fcrdt__rope_substring_bytes,
+       Scrdt__rope_substring_bytes, 2, 2, 0,
+       doc: /* Return text in byte range [FROM,TO) as a string.  */)
+  (Lisp_Object from, Lisp_Object to)
+{
+  CHECK_FIXNUM (from);
+  CHECK_FIXNUM (to);
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  ptrdiff_t a = XFIXNUM (from), b = XFIXNUM (to);
+  ptrdiff_t total = rope_bytes (root);
+  if (! (0 <= a && a <= b && b <= total))
+    args_out_of_range (from, to);
+  bool mb = !NILP (BVAR (current_buffer, enable_multibyte_characters));
+  return rope_substring (root, rope_byte_to_char (root, a),
+			 rope_byte_to_char (root, b), mb);
 }
 
 DEFUN ("buffer-snapshot-diff", Fbuffer_snapshot_diff,
@@ -10745,6 +10806,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_text);
   defsubr (&Sbuffer_snapshot_substring);
   defsubr (&Scrdt__rope_char_at);
+  defsubr (&Scrdt__rope_substring_bytes);
   defsubr (&Sbuffer_snapshot_diff);
   defsubr (&Sbuffer_snapshot_diff_hunks);
   defsubr (&Sbuffer_snapshot_fork);
