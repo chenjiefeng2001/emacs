@@ -12413,3 +12413,26 @@ New since section 245 and green: egwalk_isocapmaskpub
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 248. Bfibers inside isolated VMs (2026-12-15)
+
+Composition check: bytecode fibers work inside
+isolated-VM threads and across VM boundaries.
+Bench (egwalk_bfiberiso), exact twice:
+
+  * Internal: an iso thread creates a fiber and runs
+    it to completion ((yield 1) (yield 2)
+    (done xvm-done) via thread-join's return).
+  * Cross-VM: an iso thread creates a fiber and
+    suspends it at the first yield; the main thread
+    resumes it afterwards to (yield 2) and
+    (done xvm-done), then frees it.
+
+Fiber segment state (bc arena, specpdl, handler
+chain) is VM-agnostic: resume swaps against the
+resuming thread's segments, so no affinity is
+needed.  Bodies are compiled in main first
+(section 241 load order).  Bench-only; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberiso.el`,
+`bench/worker_vm/egwalk_bfiberiso_run.sh` (new).
