@@ -13400,3 +13400,31 @@ anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 299. Splice pins M1d-B write-through semantics (2026-12-15)
+
+Last piece of section 292's order that needs no new
+C: the class-B sites (editfns transpose_regions x6,
+casefiddle x1) write through gap pointers, but the
+rope equivalent already exists -- buffer-snapshot-
+replace splices via rope_split/rope_join (sections
+44-45), sharing untouched subtrees and leaving the
+source snapshot immutable.
+
+Bench (egwalk_ropesplice): swapping adjacent ranges
+[2,5) and [5,9) of a multibyte seed by one splice
+round (extract both, replace with concatenation)
+equals the Elisp-computed swap and the gap
+delete+insert mirror on the live buffer; the
+original snapshot is unchanged; swapping back at
+the shifted boundary (segments now [2,6),[6,9))
+roundtrips exactly.  Single-char ASCII upcases as
+1-char splices (casefiddle shape) match the same
+rule computed on the string; empty-replacement
+delete and empty-range insert behave.  Exact twice.
+Bench-only; production B sites still memmove in the
+gap (they must while gap is live storage) -- under
+rope main storage they become splices like these.
+
+Files: `bench/worker_vm/egwalk_ropesplice.el`,
+`bench/worker_vm/egwalk_ropesplice_run.sh` (new).
