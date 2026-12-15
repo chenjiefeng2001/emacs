@@ -13428,3 +13428,22 @@ rope main storage they become splices like these.
 
 Files: `bench/worker_vm/egwalk_ropesplice.el`,
 `bench/worker_vm/egwalk_ropesplice_run.sh` (new).
+
+### 300. Full sweep after ropesplice (2026-12-15)
+
+Capstone pass on current HEAD (after section 299): all
+110 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 109 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 298 and green: egwalk_ropesplice
+(299), bench-only; no regressions observed anywhere.
+This closes the section 292 M1 order: A char fetch
+(293), C span copy-out (295), D byte iterator (297),
+B splice semantics (299).
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
