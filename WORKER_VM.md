@@ -13131,3 +13131,19 @@ New since section 285 and green: egwalk_isoflushlive
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 288. Localized var first load needs no flush (2026-12-15)
+
+Companion to sections 241/284: a buffer-localized
+variable first defined inside an isolated thread is
+visible in main immediately after join, with no
+flush needed -- its default lives in the shared
+defcell and its *scratch* binding in the shared
+buffer's local_var_alist.  Bench
+(egwalk_isolocvar): iso thread defvars 42, makes it
+buffer-local, setq 43 in *scratch*; main reads 43 in
+*scratch* and the default 42 in a fresh temp buffer.
+Exact twice.  Bench-only; no C changes.
+
+Files: `bench/worker_vm/egwalk_isolocvar.el`,
+`bench/worker_vm/egwalk_isolocvar_run.sh` (new).
