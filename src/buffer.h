@@ -349,6 +349,25 @@ extern Lisp_Object buffer_rope_sync (struct buffer *);
 extern int rope_char_at_byte (Lisp_Object, ptrdiff_t);
 extern int rope_char_at_byte_and_len (Lisp_Object, ptrdiff_t, int *);
 extern int rope_byte_at (Lisp_Object, ptrdiff_t);
+/* Section 327 (M1 wiring): rope byte iterator state,
+   exported for walk-style readers (search.c).  Seek
+   descends O(depth); next/prev step O(1) within a leaf
+   (leaves split at char boundaries).  Implemented in
+   buffer.c (sections 297/301).  */
+struct crdt_rope_biter
+{
+  Lisp_Object root;
+  Lisp_Object leaf;
+  ptrdiff_t leaf_start;
+  ptrdiff_t bytepos;
+  ptrdiff_t total;
+};
+typedef struct crdt_rope_biter crdt_rope_biter;
+extern void crdt_rope_biter_init (struct crdt_rope_biter *, Lisp_Object,
+				  ptrdiff_t);
+extern void crdt_rope_biter_seek (struct crdt_rope_biter *, ptrdiff_t);
+extern int crdt_rope_biter_next (struct crdt_rope_biter *);
+extern int crdt_rope_biter_prev (struct crdt_rope_biter *);
 
 /* Worker-VM v2.0: an opaque, immutable buffer snapshot.  It holds the
    source buffer, the immutable rope root, the character-change tick and

@@ -1578,15 +1578,21 @@ simple_search (EMACS_INT n, unsigned char *pat,
 	    ptrdiff_t this_pos_byte = pos_byte;
 	    ptrdiff_t this_len = len;
 	    unsigned char *p = pat;
+	    struct crdt_rope_biter bit;
+	    crdt_rope_biter_init (&bit, buffer_rope_sync (current_buffer),
+			      this_pos_byte - BEG_BYTE);
 	    if (pos + len > lim || pos_byte + len_byte > lim_byte)
 	      goto stop;
 
 	    while (this_len > 0)
 	      {
 		int charlen, pat_ch = string_char_and_length (p, &charlen);
-		int buf_charlen, buf_ch
-		  = string_char_and_length (BYTE_POS_ADDR (this_pos_byte),
-					    &buf_charlen);
+		int buf_charlen, buf_ch;
+		/* Section 327 (M1 wiring): decode via the rope
+		   byte iterator (seek per attempt above).  */
+		{ ptrdiff_t _before = bit.bytepos;
+		  buf_ch = crdt_rope_biter_next (&bit);
+		  buf_charlen = bit.bytepos - _before; }
 		TRANSLATE (buf_ch, trt, buf_ch);
 
 		if (buf_ch != pat_ch)
@@ -1660,6 +1666,9 @@ simple_search (EMACS_INT n, unsigned char *pat,
 	    ptrdiff_t this_pos_byte = pos_byte;
 	    ptrdiff_t this_len = len;
 	    const unsigned char *p = pat + len_byte;
+		struct crdt_rope_biter bit;
+		crdt_rope_biter_init (&bit, buffer_rope_sync (current_buffer),
+				  pos_byte - BEG_BYTE);
 
 	    if (this_pos - len < lim || (pos_byte - len_byte) < lim_byte)
 	      goto stop;
@@ -1671,7 +1680,7 @@ simple_search (EMACS_INT n, unsigned char *pat,
 		dec_both (&this_pos, &this_pos_byte);
 		p -= raw_prev_char_len (p);
 		pat_ch = STRING_CHAR (p);
-		buf_ch = STRING_CHAR (BYTE_POS_ADDR (this_pos_byte));
+		buf_ch = crdt_rope_biter_prev (&bit); /* Section 327.  */
 		TRANSLATE (buf_ch, trt, buf_ch);
 
 		if (buf_ch != pat_ch)

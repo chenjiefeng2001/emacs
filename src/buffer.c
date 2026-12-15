@@ -2492,16 +2492,17 @@ rope_byte_to_char (Lisp_Object root, ptrdiff_t bytepos)
    crossing a leaf end refills by re-seeking the next byte --
    leaves split at char boundaries, so a character is always
    whole inside one leaf and refill never splits a char.  */
-typedef struct
+/* Section 327: struct crdt_rope_biter now lives in buffer.h
+   (exported for search.c); functions below are non-static.  */
+void
+crdt_rope_biter_init (crdt_rope_biter *it, Lisp_Object root, ptrdiff_t bytepos)
 {
-  Lisp_Object root;
-  Lisp_Object leaf;
-  ptrdiff_t leaf_start;
-  ptrdiff_t bytepos;
-  ptrdiff_t total;
-} crdt_rope_biter;
+  it->root = root;
+  it->total = rope_bytes (root);
+  crdt_rope_biter_seek (it, bytepos);
+}
 
-static void
+void
 crdt_rope_biter_seek (crdt_rope_biter *it, ptrdiff_t bytepos)
 {
   it->leaf_start = 0;
@@ -2523,7 +2524,7 @@ crdt_rope_biter_seek (crdt_rope_biter *it, ptrdiff_t bytepos)
 }
 
 /* Return the next character code and advance, or -1 at end.  */
-static int
+int
 crdt_rope_biter_next (crdt_rope_biter *it)
 {
   if (it->bytepos >= it->total)
@@ -2553,7 +2554,7 @@ crdt_rope_biter_next (crdt_rope_biter *it)
    lies whole in the previous leaf.  This is the backward
    half the composite iterator's cur.p state (section 292
    class E) would need over rope storage.  */
-static int
+int
 crdt_rope_biter_prev (crdt_rope_biter *it)
 {
   if (it->bytepos <= 0)

@@ -14064,3 +14064,35 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 327. M1 wiring: string search via rope iterator (2026-12-16)
+
+Last batch-reachable class-A sites: simple_search's
+multibyte forward/backward branches (search.c)
+decoded each candidate character from
+BYTE_POS_ADDR.  The section 297/301 byte iterator
+is now exported (struct + init/seek/next/prev in
+buffer.h, implemented in buffer.c; init captures
+the synced root and total).  Each match attempt
+inits the iterator at the attempt start (forward:
+next per character; backward: prev per character,
+mirroring dec_both bookkeeping), syncing once per
+attempt -- a modiff cache hit in the common case.
+TRANSLATE (case-fold canonicalization) is applied
+to iterator-decoded characters unchanged; the
+unibyte branches and boyer_moore path are untouched.
+
+Bench (egwalk_searchrope): case-fold forward
+(point 5) and backward (point 7) over multibyte
+text with adjacent A/e-acute pairs, exact
+forward/backward, a 5000-char buffer (forward 3,
+backward 4999), unibyte sanity.  Exact twice.
+Suites buffer 444/0/1, thread 58/0, search 1/0.
+(First build failed on the struct/typedef name in
+buffer.h; bench initially ran the stale binary --
+caught by the new binary timestamp, rebuilt.)
+
+Files: `src/buffer.h`, `src/buffer.c` (iterator
+export), `src/search.c` (both branches via
+iterator), `bench/worker_vm/egwalk_searchrope.el`,
+`bench/worker_vm/egwalk_searchrope_run.sh` (new).
