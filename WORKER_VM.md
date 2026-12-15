@@ -13956,3 +13956,20 @@ rule 0) at positions 3/5/2 and forward.  Suites
 buffer 444/0/1, thread 58/0; redraw green.
 
 Files: `src/composite.c` (head decode via rope).
+
+### 322. Full sweep after composition head decode (2026-12-16)
+
+Capstone pass on current HEAD (after section 321): all
+118 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 117 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+No new runners since section 320; the composite.c
+head-decode wiring (321) shows no regressions
+anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
