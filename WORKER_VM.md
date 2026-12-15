@@ -14172,3 +14172,20 @@ Files: `src/fns.c` (encode/decode region via
 copy-out), `src/buffer.c` (helper), `src/buffer.h`
 (declaration), `bench/worker_vm/egwalk_base64rope.el`,
 `bench/worker_vm/egwalk_base64rope_run.sh` (new).
+
+### 331. Full sweep after base64rope (2026-12-16)
+
+Capstone pass on current HEAD (after section 330): all
+122 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 121 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 328 and green: egwalk_base64rope
+(330), bench plus the fns.c copy-out wiring; no
+regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
