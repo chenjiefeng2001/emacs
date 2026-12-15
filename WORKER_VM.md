@@ -12609,3 +12609,16 @@ New since section 255 and green: egwalk_bfiberschedup
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 258. Process cap-mask parser edges (2026-12-15)
+
+Parser edges for section 237's env mask, added to
+egwalk_isocapmask (exact twice): uppercase DELIVER
+does not match the deliver capability (names are
+case-sensitive symbols; both probes denied), a
+trailing comma is skipped (deliver granted), and
+blanks around a lone name are trimmed (granted).
+Bench-only extension; no C changes.
+
+Files: `bench/worker_vm/egwalk_isocapmask.el`
+(parser-edge cases).

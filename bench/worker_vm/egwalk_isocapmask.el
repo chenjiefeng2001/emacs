@@ -115,5 +115,24 @@ to `process-environment' (nil means inherit unchanged)."
   (egr--check "isocapmask-spaces-verdict"
               "P1 past-gate\nP2 past-gate\n"
               (funcall read-out))
+  ;; Parser edges (section 258): names are case-sensitive,
+  ;; trailing commas are skipped, blanks trimmed.
+  (egr--check "isocapmask-upper-status" 0
+              (icm--run-worker worker out-file
+                               '("EMACS_CRDT_CAP_MASK=DELIVER")))
+  (egr--check "isocapmask-upper-verdict" "P1 denied\nP2 denied\n"
+              (funcall read-out))
+  (egr--check "isocapmask-trailcomma-status" 0
+              (icm--run-worker worker out-file
+                               '("EMACS_CRDT_CAP_MASK=deliver,")))
+  (egr--check "isocapmask-trailcomma-verdict"
+              "P1 past-gate\nP2 past-gate\n"
+              (funcall read-out))
+  (egr--check "isocapmask-blanks-status" 0
+              (icm--run-worker worker out-file
+                               '("EMACS_CRDT_CAP_MASK= deliver ")))
+  (egr--check "isocapmask-blanks-verdict"
+              "P1 past-gate\nP2 past-gate\n"
+              (funcall read-out))
   (delete-directory dir t)
   (princ (format "CRDT|done|bad=%d\n" egr--bad)))
