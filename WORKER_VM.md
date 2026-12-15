@@ -13689,3 +13689,20 @@ story before wiring.
 
 Files: `src/buffer.c`, `src/buffer.h`,
 `src/composite.c` (backward char read via rope).
+
+### 310. Full sweep after M1 first wiring (2026-12-15)
+
+Capstone pass on current HEAD (after section 309): all
+113 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 112 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+No new runners since section 308; the composite.c
+rope wiring and buffer.c/buffer.h exports (309)
+show no regressions anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
