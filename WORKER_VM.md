@@ -12361,3 +12361,22 @@ thread 58/0 green.
 Files: `src/buffer.c` (eager init in init_buffer),
 `bench/worker_vm/egwalk_isocapmaskiso.el`,
 `bench/worker_vm/egwalk_isocapmaskiso_run.sh` (new).
+
+### 245. Full sweep after isocapmaskiso (2026-12-15)
+
+Capstone pass on current HEAD (after section 244): all
+89 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 88 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 243 and green: egwalk_isocapmaskiso
+(244); eager init rides in every startup with no
+regressions observed.  (Sections 242/243 appear in
+numeric order again after an append mis-order was
+corrected in the section 244 commit.)
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
