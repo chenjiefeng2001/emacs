@@ -5656,9 +5656,49 @@ crdt_pd_publish (struct crdt_pdeliver_ctx *ctx)
    worker that rewrites its own caps variable can tighten but
    never loosen past the creator's grant at creation.  The main
    VM's mask is never a cons, so main-VM behavior is unchanged.  */
+
+/* Section 237: loader-enforced process capability mask.
+   When the environment variable EMACS_CRDT_CAP_MASK is
+   set (comma-separated capability names granted, empty
+   meaning none), it is parsed once at startup into an
+   alist and consulted by crdt_check_capability in
+   addition to the VM mask and the caps variable, so
+   code inside a restricted child process cannot widen
+   its own grants by rewriting crdt-vm-capabilities
+   (sections 114/131: in-process masks are cooperative;
+   this one is applied by the loader before any Lisp
+   runs).  Unset env leaves behavior unchanged.  */
+static Lisp_Object crdt_process_cap_mask;
+static bool crdt_process_cap_mask_set;
+static bool crdt_process_cap_mask_tried;
+
+static void
+crdt_init_process_cap_mask (void)
+{
+  const char *env = getenv ("EMACS_CRDT_CAP_MASK");
+  if (!env)
+    return;
+  crdt_process_cap_mask_set = true;
+  crdt_process_cap_mask = Qnil;
+  staticpro (&crdt_process_cap_mask);
+  char *copy = xstrdup (env);
+  for (char *tok = strtok (copy, ","); tok; tok = strtok (NULL, ","))
+    if (*tok)
+      crdt_process_cap_mask
+	= Fcons (list2 (intern (tok), Qt), crdt_process_cap_mask);
+  xfree (copy);
+}
 static void
 crdt_check_capability (const char *capname)
 {
+	/* Section 237: lazy init -- syms_of_buffer runs only
+	   at dump-build time, so parse the env on first use
+	   at runtime instead.  */
+	if (!crdt_process_cap_mask_tried)
+	  {
+	    crdt_process_cap_mask_tried = true;
+	    crdt_init_process_cap_mask ();
+	  }
   Lisp_Object mask = current_vm->cap_mask;
   if (CONSP (mask))
     {
@@ -5666,6 +5706,12 @@ crdt_check_capability (const char *capname)
       if (NILP (mentry) || NILP (XCDR (mentry)))
 	error ("crdt: capability denied in this VM: %s", capname);
     }
+	if (crdt_process_cap_mask_set)
+	  {
+	    Lisp_Object pentry = Fassq (intern (capname), crdt_process_cap_mask);
+	    if (NILP (pentry) || NILP (XCDR (pentry)))
+	      error ("crdt: capability denied in this process: %s", capname);
+	  }
   Lisp_Object caps = Vcrdt_vm_capabilities;
   if (NILP (caps))
     return;

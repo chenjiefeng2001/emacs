@@ -12161,3 +12161,36 @@ The storage swap itself remains the multi-week item;
 this audit changes no code.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 237. Loader-enforced child capability mask (2026-12-15)
+
+Closes section 114/131's stated gap for subprocess
+workers: the mask is now applied by the loader, not
+self-applied by child Lisp.  At startup the child
+reads EMACS_CRDT_CAP_MASK (comma-separated granted
+capability names; empty string grants none) into a
+static alist, and crdt_check_capability consults it
+in addition to the VM creation mask (section 132)
+and the crdt-vm-capabilities variable -- AND
+semantics, so in-child setq of the variable can
+tighten but never widen past the loader grant.
+Unset env leaves behavior unchanged.
+
+Implementation note: syms-time initialization does
+not survive pdump (syms_of_buffer runs only while
+generating the dump; the runtime image carries the
+build-time false).  The parse therefore happens
+lazily on first capability check at runtime,
+staticpro'd then.
+
+Bench (egwalk_isocapmask; env passed via let-bound
+process-environment): env=publish child probes
+deliver denied both before and after setq grants;
+env=deliver passes the gate (fails later on nil
+args, distinct message); no env unrestricted.
+Exact twice; isolate/cap suites and buffer/thread
+444/0/1 + 58/0 green.
+
+Files: `src/buffer.c` (process mask parse + check),
+`bench/worker_vm/egwalk_isocapmask.el`,
+`bench/worker_vm/egwalk_isocapmask_run.sh` (new).
