@@ -13100,3 +13100,18 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 286. Exit-flush timing boundary (2026-12-15)
+
+Section 284's flush runs at iso-thread exit, so the
+window is precise: while the iso thread is still
+alive (asleep after loading bytecomp), main still
+sees byte-compile-current-file as void; after
+thread-join (thread exited, flush ran) main
+byte-compile succeeds.  Bench (egwalk_isoflushlive;
+marker buffer signals the load point, thread then
+sleeps 2s keeping the window wide), exact three
+times.  Bench-only; no C changes.
+
+Files: `bench/worker_vm/egwalk_isoflushlive.el`,
+`bench/worker_vm/egwalk_isoflushlive_run.sh` (new).
