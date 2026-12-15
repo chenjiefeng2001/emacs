@@ -13052,3 +13052,33 @@ New since section 281 and green: egwalk_bfiberthrow
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 284. First definitions flush at iso-thread exit (2026-12-15)
+
+Fixes section 241's boundary (section 243's attempts
+at set-time propagation failed; this one flushes at
+thread exit instead).  Mechanism recap from section
+243's instrumentation: plain defvars record per-VM
+overrides (SYMBOL_PLAINVAL); a variable first
+defvar'd inside an isolated VM leaves the shared
+symbol cell unbound, so main void-errors on it.
+
+Fix (src/thread.c): vm_remove_thread, before freeing
+an isolated VM context, walks its symbol_overrides
+and writes each PLAINVAL entry whose shared cell is
+still Qunbound into the shared cell.  First
+definition only: a bound shared cell is never
+overwritten, later sets in the dying VM already went
+to its override table, and main-VM sets never touch
+overrides.  Synchronization point is thread exit
+(thread-join), matching how libraries are loaded by
+worker threads before handoff.
+
+Bench (egwalk_isofirstload updated): iso-first now
+compiles in main after join (result 1, was
+void-variable); main-first unchanged.  Suites buffer
+444/0/1, thread 58/0, vmflow green.
+
+Files: `src/thread.c` (exit flush),
+`bench/worker_vm/egwalk_isofirstload.el` (expectations
+updated).

@@ -225,6 +225,24 @@ vm_remove_thread (struct thread_state *ts, bool reset_current)
 #ifdef HAVE_MPS
 	    /* The root was registered with START = VM (the whole
 	       context, including the override table).  */
+		    /* Section 284: propagate first definitions to the
+		       shared cells before the VM goes away.  A plain
+		       defvar first executed in this VM recorded only
+		       an override here, leaving the shared cell
+		       unbound (void in the creator VM, section 241);
+		       flush overrides whose shared cell is still
+		       unbound.  Later sets already went to this VM's
+		       override only, and a bound shared cell is never
+		       overwritten, so this is first-definition only.  */
+		    for (Lisp_Object tail = vm->symbol_overrides;
+		 CONSP (tail); tail = XCDR (tail))
+		      {
+		Lisp_Object entry = XCAR (tail);
+		struct Lisp_Symbol *sym = XSYMBOL (XCAR (entry));
+		if (sym->u.s.redirect == SYMBOL_PLAINVAL
+		    && BASE_EQ (sym->u.s.val.value, Qunbound))
+		  sym->u.s.val.value = XCDR (entry);
+		      }
 	    igc_destroy_root_with_start (vm);
 #endif
 	    xfree (vm);

@@ -1,16 +1,14 @@
 ;;; egwalk_isofirstload.el --- iso-VM first-load boundary -*- lexical-binding: t; -*-
 ;;
-;; WORKER_VM.md section 241.  First-loading a library
-;; inside an isolated VM does not propagate its
-;; defvars back to the main VM: byte-compiling first
-;; inside the child works there, but the next
-;; main-thread byte-compile signals void-variable
-;; byte-compile-current-file (the defvar registered
-;; only in the child's per-VM symbol-value cache,
-;; cloned at VM creation; sections 131/160).  Loading
-;; in main first (SCEN=main-first) makes both orders
-;; work.  One scenario per process (library load state
-;; is process-global), selected by SCEN env.
+;; WORKER_VM.md sections 241/284.  First-loading a
+;; library inside an isolated VM: plain defvars record
+;; per-VM overrides, leaving shared cells unbound --
+;; main byte-compile used to signal void-variable
+;; byte-compile-current-file.  Section 284 flushes
+;; first definitions into the shared cells at iso
+;; thread exit, so both load orders now work.
+;; One scenario per process (library load state is
+;; process-global), selected by SCEN env.
 
 (require 'cl-lib)
 
@@ -38,9 +36,7 @@
 (if (string= ifl--scen "iso-first")
     (progn
       (egr--check "isofirstload-iso-ok" 7 (ifl--iso-compile 7))
-      (egr--check "isofirstload-main-void"
-                  '(void-variable byte-compile-current-file)
-                  (ifl--try-compile 1)))
+      (egr--check "isofirstload-main-after-iso" 1 (ifl--try-compile 1)))
   (progn
     (egr--check "isofirstload-main-first-ok" 1 (ifl--try-compile 1))
     (egr--check "isofirstload-iso-after-main" 7 (ifl--iso-compile 7))
