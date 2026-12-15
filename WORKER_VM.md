@@ -12231,3 +12231,20 @@ benches green.
 
 Files: `src/buffer.c` (token trimming),
 `bench/worker_vm/egwalk_isocapmask.el` (extra cases).
+
+### 240. Full sweep after cap-mask parsing (2026-12-15)
+
+Capstone pass on current HEAD (after section 239): all
+87 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 86 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 238 and green: egwalk_isocapmask
+extended cases (239); token trimming rides in the
+startup parse with no regressions observed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
