@@ -12890,3 +12890,20 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 274. Sort comparator refused, apply stays legal (2026-12-15)
+
+Boundary of section 270's exec_nesting refusal,
+extended bench (egwalk_bfiberccall): a sort
+comparator yielding is refused like mapcar (C loop
+invokes it at exec depth 2; error propagates through
+sort to the section 193 path).  `apply` of a yielding
+helper from body code -- tail or non-tail -- stays
+legal with correct values (410 delivered, 42
+returned): Fapply's funcall path empirically stays
+within the fiber's exec invocation (depth 1), unlike
+C-loop callbacks.  Exact twice.  Bench-only; no C
+changes.
+
+Files: `bench/worker_vm/egwalk_bfiberccall.el`
+(sort/apply cases).

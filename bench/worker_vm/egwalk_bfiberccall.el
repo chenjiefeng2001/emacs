@@ -82,4 +82,33 @@
               (crdt--bfiber-resume f))
   (crdt--bfiber-free f))
 
+;; Sort comparator: C-invoked nested exec, refused.
+;; Apply: Fapply's funcall path stays in the fiber's
+;; exec invocation (depth 1), so yield stays legal
+;; (section 274).
+(let ((f (crdt--bfiber-new
+          (byte-compile
+           '(lambda ()
+              (sort '(3 1 2)
+                    (lambda (a b)
+                      (crdt--bfiber-yield a)
+                      (< a b))))))))
+  (egr--check "bfiberccall-sort" 'refused-ccallback
+              (bcc--try (lambda () (crdt--bfiber-resume f))))
+  (crdt--bfiber-free f))
+
+(let ((f (crdt--bfiber-new
+          (byte-compile
+           '(lambda ()
+              (let ((r (apply bcc--helper '(41))))
+                (crdt--bfiber-yield (list 'got r))
+                r))))))
+  (egr--check "bfiberccall-apply-y1" '(yield 410)
+              (crdt--bfiber-resume f))
+  (egr--check "bfiberccall-apply-y2" '(yield (got 42))
+              (crdt--bfiber-resume f))
+  (egr--check "bfiberccall-apply-d" '(done 42)
+              (crdt--bfiber-resume f))
+  (crdt--bfiber-free f))
+
 (princ (format "CRDT|done|bad=%d\n" egr--bad))
