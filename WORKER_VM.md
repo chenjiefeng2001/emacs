@@ -12799,3 +12799,19 @@ to empty.  Bench-only; no C changes.
 
 Files: `bench/worker_vm/egwalk_isocapmaskenv.el`,
 `bench/worker_vm/egwalk_isocapmaskenv_run.sh` (new).
+
+### 269. Full sweep after isocapmaskenv (2026-12-15)
+
+Capstone pass on current HEAD (after section 268): all
+100 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 99 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 267 and green: egwalk_isocapmaskenv
+(268), bench-only; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
