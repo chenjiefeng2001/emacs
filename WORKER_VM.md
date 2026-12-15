@@ -12710,3 +12710,18 @@ New since section 261 and green: egwalk_bfiberschedself
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+### 264. Real publish in loader-restricted child (2026-12-15)
+
+Beyond gate probes: end-to-end allowed work inside
+an env-restricted subprocess child.  Bench
+(egwalk_isocapmaskpub2): the child performs two
+buffer-publish-edits calls (first records the root,
+second CAS-publishes against buffer-published-
+snapshot) and reads back the snapshot text.
+env=publish -> "PUB hello new there" with the
+deliver probe denied-process; env=deliver -> publish
+denied-process at the first call, deliver probe
+past-gate.  Exact twice.  Bench-only; no C changes.
+
+Files: `bench/worker_vm/egwalk_isocapmaskpub2.el`,
+`bench/worker_vm/egwalk_isocapmaskpub2_run.sh` (new).
