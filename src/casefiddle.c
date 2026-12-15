@@ -481,7 +481,12 @@ do_casify_multibyte_region (struct casing_context *ctx,
 
   for (; size; --size)
     {
-      int len, ch = string_char_and_length (BYTE_POS_ADDR (pos_byte), &len);
+      /* Section 315 (M1 wiring): decode from the rope mirror.
+	 Reads stay ahead of writes in this forward loop, and
+	 length-changing replacements signal through insdel, so
+	 the mirror is never behind the read position.  */
+      int len, ch = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+					       pos_byte - BEG_BYTE, &len);
       struct casing_str_buf buf;
       if (!case_character (&buf, ctx, ch,
 			   size > 1 ? BYTE_POS_ADDR (pos_byte + len) : NULL))

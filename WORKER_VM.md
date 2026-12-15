@@ -13800,3 +13800,35 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 315. M1 wiring: casify decode via rope (2026-12-16)
+
+Fourth production class-A site:
+do_casify_multibyte_region (casefiddle.c) decoded
+each character with string_char_and_length on
+BYTE_POS_ADDR.  It now decodes via
+rope_char_at_byte_and_len over buffer_rope_sync.
+Writes are unchanged: same-length results still
+memcpy through the gap pointer (the loop's sole
+no-signal write), length-changing results still go
+through replace_range_2.  Safety argument: casify
+signals once for the whole region at the end
+(casify_region), but this loop only moves forward
+and reads strictly ahead of every write, so the
+not-yet-signaled same-length writes never stale a
+later read; length-changing replacements signal
+per character through insdel and keep the mirror
+current.  (The case_character end-pointer argument
+still uses BYTE_POS_ADDR; it bounds the casing
+output buffer, a write-side use.)
+
+Bench (egwalk_casefiddle), expectations probed on
+the pre-change build first: upcase (sharp-s->SS,
+fi->FI length changes; e-acute same-length),
+downcase, capitalize (sharp-s -> Ss), and a
+2000-char upcase region, all byte-identical.
+Exact twice.  Suites buffer 444/0/1, thread 58/0.
+
+Files: `src/casefiddle.c` (decode via rope),
+`bench/worker_vm/egwalk_casefiddle.el`,
+`bench/worker_vm/egwalk_casefiddle_run.sh` (new).
