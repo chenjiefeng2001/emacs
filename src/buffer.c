@@ -2507,6 +2507,41 @@ crdt_rope_biter_next (crdt_rope_biter *it)
   return SDATA (it->leaf)[off];
 }
 
+/* Section 301 (M1d-E): step the iterator backward over the
+   character ending at it->bytepos (exclusive end), returning
+   its code and leaving bytepos at the character's start.
+   Within a leaf, scan back from the last byte to the char
+   head (multibyte continuation bytes are not heads); at a
+   leaf boundary, re-seek the previous byte -- leaves split
+   at char boundaries, so the char ending at the boundary
+   lies whole in the previous leaf.  This is the backward
+   half the composite iterator's cur.p state (section 292
+   class E) would need over rope storage.  */
+static int
+crdt_rope_biter_prev (crdt_rope_biter *it)
+{
+  if (it->bytepos <= 0)
+    return -1;
+  ptrdiff_t end = it->bytepos;
+  if (NILP (it->leaf) || end - 1 < it->leaf_start)
+    crdt_rope_biter_seek (it, end - 1);
+  ptrdiff_t off_end = end - it->leaf_start;
+  ptrdiff_t off = off_end - 1;
+  if (STRING_MULTIBYTE (it->leaf))
+    while (off > 0 && !CHAR_HEAD_P (SDATA (it->leaf)[off]))
+      off--;
+  int ch;
+  if (STRING_MULTIBYTE (it->leaf))
+    {
+      int len;
+      ch = string_char_and_length (SDATA (it->leaf) + off, &len);
+    }
+  else
+    ch = SDATA (it->leaf)[off];
+  it->bytepos = it->leaf_start + off;
+  return ch;
+}
+
 static ptrdiff_t
 rope_leaf_count (Lisp_Object root)
 {
@@ -3213,6 +3248,51 @@ DEFUN ("crdt--rope-iter-substring", Fcrdt__rope_iter_substring,
       used += len;
     }
   eassert (used == nbytes);
+  Lisp_Object result = mb ? make_multibyte_string ((char *) buf, nchars, nbytes)
+    : make_string ((char *) buf, nbytes);
+  xfree (buf);
+  return result;
+}
+
+/* Section 301 (M1d-E prototype): like crdt--rope-iter-substring
+   but walks backward with crdt_rope_biter_prev from TO to
+   FROM.  Same bounds contract.  */
+DEFUN ("crdt--rope-iter-prev-substring", Fcrdt__rope_iter_prev_substring,
+       Scrdt__rope_iter_prev_substring, 2, 2, 0,
+       doc: /* Return text in byte range [FROM,TO) via backward iterator.  */)
+  (Lisp_Object from, Lisp_Object to)
+{
+  CHECK_FIXNUM (from);
+  CHECK_FIXNUM (to);
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  ptrdiff_t a = XFIXNUM (from), b = XFIXNUM (to);
+  ptrdiff_t total = rope_bytes (root);
+  if (! (0 <= a && a <= b && b <= total))
+    args_out_of_range (from, to);
+  bool mb = !NILP (BVAR (current_buffer, enable_multibyte_characters));
+  ptrdiff_t nbytes = b - a;
+  if (nbytes == 0)
+    return mb ? make_uninit_multibyte_string (0, 0) : make_string ("", 0);
+  unsigned char *buf = xmalloc (nbytes);
+  crdt_rope_biter it = { .root = root, .total = total };
+  ptrdiff_t nchars = 0;
+  crdt_rope_biter_seek (&it, b);
+  while (it.bytepos > a)
+    {
+      int ch = crdt_rope_biter_prev (&it);
+      eassert (ch >= 0);
+      nchars++;
+    }
+  crdt_rope_biter_seek (&it, b);
+  while (it.bytepos > a)
+    {
+      ptrdiff_t end = it.bytepos;
+      int ch = crdt_rope_biter_prev (&it);
+      eassert (ch >= 0);
+      ptrdiff_t len = end - it.bytepos;
+      memcpy (buf + (it.bytepos - a),
+	      SDATA (it.leaf) + (it.bytepos - it.leaf_start), len);
+    }
   Lisp_Object result = mb ? make_multibyte_string ((char *) buf, nchars, nbytes)
     : make_string ((char *) buf, nbytes);
   xfree (buf);
@@ -10920,6 +11000,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__rope_char_at);
   defsubr (&Scrdt__rope_substring_bytes);
   defsubr (&Scrdt__rope_iter_substring);
+  defsubr (&Scrdt__rope_iter_prev_substring);
   defsubr (&Sbuffer_snapshot_diff);
   defsubr (&Sbuffer_snapshot_diff_hunks);
   defsubr (&Sbuffer_snapshot_fork);

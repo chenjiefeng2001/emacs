@@ -13447,3 +13447,35 @@ B splice semantics (299).
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 301. M1d-E backward rope iterator prototype (2026-12-15)
+
+Completes section 292's classification: class E
+(composite iterator state, 4 sites) holds a raw
+cur.p pointer walked both directions.  Section 297's
+crdt_rope_biter gains crdt_rope_biter_prev: step over
+the character ending at bytepos by scanning back to
+its head inside the current leaf (CHAR_HEAD_P skips
+continuation bytes), re-seeking the previous leaf
+when bytepos sits at a leaf start -- leaves split at
+char boundaries, so the char ending at a boundary is
+whole in the previous leaf.  crdt--rope-iter-prev-
+substring FROM TO materializes a span backward
+(count pass, then copy each char from its leaf end),
+same bounds contract as sections 295/297.
+
+Bench (egwalk_ropeiterprev): 134 boundary spans
+equal buffer-substring -- seed pairs; a buffer whose
+1024th char is multibyte walked backward across the
+leaf boundary onto it; a 5000-char multi-leaf
+buffer; full/empty spans; unibyte buffer; three
+out-of-range shapes signal.  Exact twice.  Suites
+buffer 444/0/1, thread 58/0.  The four M1 classes
+now all have validated read/edit mechanisms (293/
+295/297/299/301); production sites still use the
+gap, and rewiring remains the storage-swap project.
+
+Files: `src/buffer.c` (crdt_rope_biter_prev +
+crdt--rope-iter-prev-substring),
+`bench/worker_vm/egwalk_ropeiterprev.el`,
+`bench/worker_vm/egwalk_ropeiterprev_run.sh` (new).
