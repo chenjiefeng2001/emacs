@@ -14002,3 +14002,20 @@ passes (current-buffer) explicitly.)
 Files: `src/lread.c` (both sources via rope),
 `bench/worker_vm/egwalk_readrope.el`,
 `bench/worker_vm/egwalk_readrope_run.sh` (new).
+
+### 324. Full sweep after readrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 323): all
+119 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 118 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 322 and green: egwalk_readrope
+(323), bench plus the lread.c source wiring; no
+regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
