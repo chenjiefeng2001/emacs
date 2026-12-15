@@ -14372,3 +14372,30 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 340. M1 wiring: coding-system region checks copy-out (2026-12-16)
+
+Next class-D pair: Ffind_coding_systems_region_internal
+and Fcheck_coding_systems_region (coding.c) walked
+the region over BYTE_POS_ADDR (4 sites; move_gap_both
+made it contiguous).  Both now walk a
+buffer_rope_substring_bytes copy-out (section 330
+helper), sharing the string-argument path; the
+charset_map_loaded recompute refreshes pbeg from
+the copy (SDATA(src_object)) instead of the gap.
+move_gap_both retained, harmless, as in section 338.
+
+Bench (egwalk_checkcoderope), values probed
+pre-change: check alists ((iso-latin-1 6) alone and
+with ascii at 4/6), utf-8-only nil, ASCII subrange
+t/nil, empty region, gap-inside after goto-char,
+find list (length 38, utf-8/raw-text members,
+iso-latin-1 absent; exclude utf-8 gives 37), string
+arguments, ascii/unibyte early returns, and a
+2500-char region (unencodable-char-position as
+unchanged control: first hits 4 9 14).  Exact twice.
+Suites buffer 444/0/1, thread 58/0, coding 9/0.
+
+Files: `src/coding.c` (both walks via copy-out),
+`bench/worker_vm/egwalk_checkcoderope.el`,
+`bench/worker_vm/egwalk_checkcoderope_run.sh` (new).

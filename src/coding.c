@@ -9141,6 +9141,7 @@ DEFUN ("find-coding-systems-region-internal",
   const unsigned char *p, *pbeg, *pend;
   int c;
   Lisp_Object tail, elt, work_table;
+  Lisp_Object src_object = Qnil;
 
   if (STRINGP (start))
     {
@@ -9191,7 +9192,14 @@ DEFUN ("find-coding-systems-region-internal",
   if (STRINGP (start))
     p = pbeg = SDATA (start);
   else
-    p = pbeg = BYTE_POS_ADDR (start_byte);
+    {
+      /* Section 340 (M1 wiring): walk a rope copy-out
+	 instead of the gap span.  */
+      src_object = buffer_rope_substring_bytes (current_buffer,
+						start_byte - BEG_BYTE,
+						end_byte - BEG_BYTE);
+      p = pbeg = SDATA (src_object);
+    }
   pend = p + (end_byte - start_byte);
 
   while (p < pend && ASCII_CHAR_P (*p)) p++;
@@ -9235,7 +9243,7 @@ DEFUN ("find-coding-systems-region-internal",
 	      if (STRINGP (start))
 		pbeg = SDATA (start);
 	      else
-		pbeg = BYTE_POS_ADDR (start_byte);
+		pbeg = SDATA (src_object);
 	      p = pbeg + p_offset;
 	      pend = pbeg + pend_offset;
 	    }
@@ -9394,6 +9402,7 @@ is nil.  */)
   const unsigned char *p, *pbeg, *pend;
   int c;
   Lisp_Object tail, elt, attrs;
+  Lisp_Object src_object = Qnil;
 
   if (STRINGP (start))
     {
@@ -9443,7 +9452,14 @@ is nil.  */)
   if (STRINGP (start))
     p = pbeg = SDATA (start);
   else
-    p = pbeg = BYTE_POS_ADDR (start_byte);
+    {
+      /* Section 340 (M1 wiring): walk a rope copy-out
+	 instead of the gap span.  */
+      src_object = buffer_rope_substring_bytes (current_buffer,
+						start_byte - BEG_BYTE,
+						end_byte - BEG_BYTE);
+      p = pbeg = SDATA (src_object);
+    }
   pend = p + (end_byte - start_byte);
 
   while (p < pend && ASCII_CHAR_P (*p)) p++, pos++;
@@ -9471,7 +9487,7 @@ is nil.  */)
 	      if (STRINGP (start))
 		pbeg = SDATA (start);
 	      else
-		pbeg = BYTE_POS_ADDR (start_byte);
+		pbeg = SDATA (src_object);
 	      p = pbeg + p_offset;
 	      pend = pbeg + pend_offset;
 	    }
