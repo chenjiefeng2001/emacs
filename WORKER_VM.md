@@ -14399,3 +14399,22 @@ Suites buffer 444/0/1, thread 58/0, coding 9/0.
 Files: `src/coding.c` (both walks via copy-out),
 `bench/worker_vm/egwalk_checkcoderope.el`,
 `bench/worker_vm/egwalk_checkcoderope_run.sh` (new).
+
+### 341. Full sweep after checkcoderope (2026-12-16)
+
+Capstone pass on current HEAD (after section 340): all
+126 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 125 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 127 includes gc_cost).
+
+New since section 339 and green: egwalk_checkcoderope
+(340), bench plus the coding.c walk copy-out wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
