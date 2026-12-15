@@ -14238,3 +14238,33 @@ this clean rerun records the hardened version.
 
 Files: `bench/worker_vm/egwalk_sendrope.el`
 (await hardening), `WORKER_VM.md` records the sweep.
+
+### 334. M1 wiring: zlib decompress copy-out (2026-12-16)
+
+Third class-C site: Fzlib_decompress_region
+(decompress.c) pointed inflate's next_in into the
+gap (BYTE_POS_ADDR per 16KiB chunk, with make_gap
+and insert_from_gap moving the gap between chunks).
+It now copies the whole compressed span up front
+via buffer_rope_copy_bytes (section 332) into
+malloc storage owned by unwind_data.input_copy,
+freed by unwind_decompress on success, error, and
+quit alike; next_in walks the copy by offset.  The
+unwind-protect registration precedes the copy so a
+quit during sync still frees it.
+
+The main sweep build has no zlib (decompress.c is
+gated out), so this was verified on an independent
+zlib build (deleted after): bench fixture is a
+143-byte zlib stream expanding to 52000 bytes.
+Bench (egwalk_zlibrope): full roundtrip byte-equal,
+corrupt input returns nil with buffer unchanged,
+truncated allow-partial yields a prefix of the
+plain text, empty region nil/unchanged; passes
+vacuously where zlib is unavailable.  Exact twice
+on the zlib build.  Suites there buffer 444/0/1,
+thread 58/0; main build rebuilt and bench green.
+
+Files: `src/decompress.c` (copy-out + unwind free),
+`bench/worker_vm/egwalk_zlibrope.el`,
+`bench/worker_vm/egwalk_zlibrope_run.sh` (new).

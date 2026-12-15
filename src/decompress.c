@@ -172,6 +172,9 @@ struct decompress_unwind_data
 {
   ptrdiff_t old_point, orig, start, nbytes;
   z_stream *stream;
+  /* Section 334: malloc copy of the compressed input span,
+     freed by unwind_decompress on every exit path.  */
+  unsigned char *input_copy;
 };
 
 static void
@@ -179,6 +182,7 @@ unwind_decompress (void *ddata)
 {
   struct decompress_unwind_data *data = ddata;
   inflateEnd (data->stream);
+  xfree (data->input_copy);
 
   /* Delete any uncompressed data already inserted on error, but
      without calling the change hooks.  */
@@ -282,7 +286,17 @@ This function can be called only in unibyte buffers.  */)
   unwind_data.stream = &stream;
   unwind_data.old_point = PT;
   unwind_data.nbytes = 0;
+  unwind_data.input_copy = NULL;
   record_unwind_protect_ptr (unwind_decompress, &unwind_data);
+
+  /* Section 334 (M1 wiring): copy the compressed span out of
+     the rope mirror up front; the inflate loop then reads
+     from stable malloc storage (insert_from_gap below moves
+     the gap, and sync may have relocated things).  Freed by
+     unwind_decompress on success, error, and quit alike.  */
+  unwind_data.input_copy = xmalloc (iend - istart > 0 ? iend - istart : 1);
+  buffer_rope_copy_bytes (current_buffer, istart - BEG_BYTE,
+			  iend - BEG_BYTE, unwind_data.input_copy);
 
   /* Insert the decompressed data at the end of the compressed data.  */
   SET_PT (iend);
@@ -301,7 +315,7 @@ This function can be called only in unibyte buffers.  */)
 
       if (GAP_SIZE < avail_out)
 	make_gap (avail_out - GAP_SIZE);
-      stream.next_in = BYTE_POS_ADDR (pos_byte);
+      stream.next_in = unwind_data.input_copy + (pos_byte - istart);
       stream.avail_in = avail_in;
       stream.next_out = GPT_ADDR;
       stream.avail_out = avail_out;
