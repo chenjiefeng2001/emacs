@@ -343,9 +343,11 @@ source_buffer_get (source_t *src)
   int c;
   if (src->multibyte)
     {
-      unsigned char *p = BUF_BYTE_ADDRESS (b, pt_byte);
+      /* Section 323 (M1 wiring): decode from the rope mirror
+	 (any-buffer variant of the class-A sites).  */
       int clen;
-      c = string_char_and_length (p, &clen);
+      c = rope_char_at_byte_and_len (buffer_rope_sync (b),
+				     pt_byte - BUF_BEG_BYTE (b), &clen);
       pt_byte += clen;
     }
   else
@@ -381,9 +383,10 @@ source_marker_get (source_t *src)
   int c;
   if (src->multibyte)
     {
-      unsigned char *p = BUF_BYTE_ADDRESS (b, bytepos);
+      /* Section 323 (M1 wiring): decode from the rope mirror.  */
       int clen;
-      c = string_char_and_length (p, &clen);
+      c = rope_char_at_byte_and_len (buffer_rope_sync (b),
+				     bytepos - BUF_BEG_BYTE (b), &clen);
       bytepos += clen;
     }
   else

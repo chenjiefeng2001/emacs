@@ -13973,3 +13973,32 @@ anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 323. M1 wiring: reader sources via rope (2026-12-16)
+
+Eighth production class-A site, first any-buffer
+ones: lread's buffer and marker sources
+(source_buffer_get/source_marker_get) decoded
+multibyte characters via BUF_BYTE_ADDRESS +
+string_char_and_length.  Both now decode via
+rope_char_at_byte_and_len over
+buffer_rope_sync(b) at bytepos-BUF_BEG_BYTE(b);
+the unibyte branches (BUF_FETCH_BYTE) are
+unchanged.  The reader is a cold path, so
+per-character descent costs nothing measurable,
+and ungetc paths are untouched.
+
+Bench (egwalk_readrope): seven sequential forms
+read from a multibyte buffer equal the
+string-source parses (multibyte list, keyword,
+escaped string, vector, quoted form, symbol);
+EOF signals end-of-file; reads via a marker
+match forms 1-3; unibyte buffer read unchanged.
+Exact twice.  Suites buffer 444/0/1, thread 58/0,
+lread 55/0.  (Bench note: batch (read) with no
+argument reads the load stream, so the bench
+passes (current-buffer) explicitly.)
+
+Files: `src/lread.c` (both sources via rope),
+`bench/worker_vm/egwalk_readrope.el`,
+`bench/worker_vm/egwalk_readrope_run.sh` (new).
