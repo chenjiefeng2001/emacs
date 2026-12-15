@@ -12523,6 +12523,25 @@ every resume path with no regressions observed.
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
 
+### 254. Cross-thread same-fiber refusal (2026-12-15)
+
+While thread A is mid-segment inside a fiber
+(sleeping in the body), thread B must not resume or
+free that same fiber.  Bench (egwalk_bfiberxthread;
+A sets a flag right before its second resume, main
+polls it, attempts both operations inside the sleep
+window, then joins A): both attempts refused
+("bfiber already running" / "cannot free running
+bfiber" via the section 252 running_thread field),
+A's own run then completes undisturbed
+((yield second) (done xthread-done) via join), main
+frees the fiber afterwards.  Exact three times.
+
+Bench-only characterization; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberxthread.el`,
+`bench/worker_vm/egwalk_bfiberxthread_run.sh` (new).
+
 ### 251. Full sweep after bfiberxerr (2026-12-15)
 
 Capstone pass on current HEAD (after section 250): all
