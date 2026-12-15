@@ -1,0 +1,70 @@
+;;; egwalk_bfiberccall.el --- yield inside C callbacks -*- lexical-binding: t; -*-
+;;
+;; WORKER_VM.md section 270.  Yielding from a lambda
+;; invoked by C code (mapcar) used to be silently
+;; swallowed: the inner exec suspended, mapcar took
+;; nil as the element result and ran to completion
+;; in one resume.  exec_nesting (counted in
+;; exec_byte_code) now lets yield refuse at depth != 1
+;; with "bfiber yield inside C callback unsupported";
+;; the error propagates through mapcar to the fiber
+;; handler path (section 193: fiber done, main
+;; catches).  Controls: direct body yield and nested
+;; bc-call yield (same exec invocation) still work.
+
+(require 'cl-lib)
+
+(defvar egr--bad 0)
+
+(defun egr--check (name expected actual)
+  (unless (equal expected actual)
+    (setq egr--bad (1+ egr--bad))
+    (princ (format "CRDT|FAIL|%s\n" name))))
+
+(defvar bcc--fn
+  (byte-compile
+   '(lambda (x)
+      (crdt--bfiber-yield (* x 10))
+      (+ x 1))))
+
+(defun bcc--try (thunk)
+  (condition-case e
+      (progn (funcall thunk) 'no-error)
+    (error (if (string-match-p "C callback"
+                               (error-message-string e))
+               'refused-ccallback
+             'other-error))))
+
+;; C callback (mapcar) yield refused.
+(let ((f (crdt--bfiber-new
+          (byte-compile
+           '(lambda ()
+              (mapcar bcc--fn '(1 2 3)))))))
+  (egr--check "bfiberccall-mapcar" 'refused-ccallback
+              (bcc--try (lambda () (crdt--bfiber-resume f))))
+  (egr--check "bfiberccall-mapcar-done" 'other-error
+              (bcc--try (lambda () (crdt--bfiber-resume f))))
+  (crdt--bfiber-free f))
+
+;; Nested bc call yield still works (same exec invocation).
+(defvar bcc--helper
+  (byte-compile
+   '(lambda (x)
+      (crdt--bfiber-yield (* x 10))
+      (+ x 1))))
+(fset 'bcc--helper bcc--helper)
+(let ((f (crdt--bfiber-new
+          (byte-compile
+           '(lambda ()
+              (let ((r (bcc--helper 41)))
+                (crdt--bfiber-yield (list 'got r))
+                r))))))
+  (egr--check "bfiberccall-nested-y1" '(yield 410)
+              (crdt--bfiber-resume f))
+  (egr--check "bfiberccall-nested-y2" '(yield (got 42))
+              (crdt--bfiber-resume f))
+  (egr--check "bfiberccall-nested-d" '(done 42)
+              (crdt--bfiber-resume f))
+  (crdt--bfiber-free f))
+
+(princ (format "CRDT|done|bad=%d\n" egr--bad))

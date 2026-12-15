@@ -536,6 +536,7 @@ struct crdt_bfiber
 	struct bc_thread_state *res_bc;
 	struct crdt_bfiber *res_cur;
 	struct thread_state *running_thread;
+	int exec_nesting;
   struct handler *segentry_handlerlist;
 	struct handler *susp_segentry;
 	/* Section 215: eval-depth delta held while suspended. */
@@ -583,6 +584,8 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
   int volatile this_op = 0;
 #endif
   unsigned char quitcounter = 1;
+	if (crdt_bfiber_current)
+	  crdt_bfiber_current->exec_nesting++;
 	bool bfiber_resumed_entry = false;
   struct bc_thread_state *bc = current_thread->bc;
 
@@ -730,6 +733,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
 	  crdt_bfiber_current->susp_segentry = crdt_bfiber_current->segentry_handlerlist;
 	  crdt_bfiber_current->depth_delta = lisp_eval_depth - crdt_bfiber_current->res_eval_depth;
 	  crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel;
+	  crdt_bfiber_current->exec_nesting--;
 	  return Qnil;
 	}
       bfiber_dispatch: ;
@@ -773,6 +777,7 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
       crdt_bfiber_current->susp_segentry = crdt_bfiber_current->segentry_handlerlist; \
       crdt_bfiber_current->depth_delta = lisp_eval_depth - crdt_bfiber_current->res_eval_depth; \
       crdt_bfiber_current->f_handlerlist_sentinel = handlerlist_sentinel; \
+	      crdt_bfiber_current->exec_nesting--; \
       return Qnil; } \
     goto *(targets[op = FETCH]); } while (0)
       /* FIRST is like NEXT, but is only used at the start of the
@@ -1999,6 +2004,8 @@ exec_byte_code (Lisp_Object fun, ptrdiff_t args_template,
     }
 
  exit:
+	if (crdt_bfiber_current)
+	  crdt_bfiber_current->exec_nesting--;
 
   bc->fp = bc->fp->saved_fp;
 
@@ -2079,6 +2086,12 @@ DEFUN ("crdt--bfiber-yield", Fcrdt__bfiber_yield, Scrdt__bfiber_yield, 1, 1, 0,
 	/* Section 201: no fence check -- handlers active at a
 	   yield are saved with the segment and refreshed on
 	   resume (loop-head setjmp in exec_byte_code).  */
+	/* Section 270: yielding from a nested exec invocation
+	   (e.g. a lambda invoked by C code such as mapcar)
+	   would suspend only that inner invocation and be
+	   swallowed as a nil result; refuse it instead.  */
+	if (crdt_bfiber_current->exec_nesting != 1)
+	  error ("bfiber yield inside C callback unsupported");
   crdt_bfiber_current->yield_value = value;
   crdt_bfiber_current->yield_requested = true;
   return Qnil;
@@ -2112,6 +2125,7 @@ crdt_bfiber_resume_error_handler (Lisp_Object err)
 			handlerlist_sentinel = f->res_handlerlist_sentinel;
 	      lisp_eval_depth = f->res_eval_depth;
 	      f->running_thread = NULL;
+			f->exec_nesting = 0;
 			f->done = true;
 			f->suspended = false;
 			f->yield_requested = false;

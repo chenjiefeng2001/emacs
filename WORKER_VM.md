@@ -12815,3 +12815,30 @@ New since section 267 and green: egwalk_isocapmaskenv
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 270. Yield inside C callbacks refused (2026-12-15)
+
+Yielding from a lambda invoked by C code (mapcar)
+was silently swallowed: the inner exec suspended,
+mapcar took nil as the element result and ran to
+completion in a single resume (probe: one resume
+returned the whole body with (nil nil nil), element
+yields lost).  Fix: exec_nesting counts nested
+exec_byte_code activations of the fiber's segment
+(increment at exec entry, decrement at both suspend
+returns and the exit label, reset by the section 193
+handler on error paths); crdt--bfiber-yield signals
+"bfiber yield inside C callback unsupported" when
+the count is not exactly 1.  Nested bc-to-bc calls
+share the fiber's single exec invocation (count 1)
+and still yield legally.
+
+Bench (egwalk_bfiberccall): mapcar yield refused
+with the callback message, fiber done via section
+193, main catches; nested bc helper yield works
+with correct arithmetic through the suspend.  Exact
+twice; suites buffer 444/0/1, thread 58/0 green.
+
+Files: `src/bytecode.c` (exec_nesting + yield check),
+`bench/worker_vm/egwalk_bfiberccall.el`,
+`bench/worker_vm/egwalk_bfiberccall_run.sh` (new).
