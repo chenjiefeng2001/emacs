@@ -13018,3 +13018,21 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 282. Throw across the resume boundary (2026-12-15)
+
+A throw from inside a fiber body targeting a catch
+in the resumer does not cross the segment boundary:
+the fiber's handler chain has no such catch, so it
+becomes no-catch, taken by the section 193 recovery
+(fiber done, segments restored) and signaled in the
+resumer, whose catch does not intercept errors.
+Bench (egwalk_bfiberthrow): main's catch around the
+resume does not deliver the thrown value; the
+no-catch error reaches main's error handler, the
+fiber is done (next resume already-done), main
+state healthy.  Exact twice.  Bench-only; no C
+changes.
+
+Files: `bench/worker_vm/egwalk_bfiberthrow.el`,
+`bench/worker_vm/egwalk_bfiberthrow_run.sh` (new).
