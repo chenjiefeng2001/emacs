@@ -12639,3 +12639,26 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 260. Scheduler vector mutation mid-schedule (2026-12-15)
+
+The scheduler reads each vector slot fresh at its
+turn, so bodies mutating the vector mid-schedule
+(via a global alias) change subsequent scheduling.
+Bench (egwalk_bfiberschedmut), exact twice:
+
+  * Slot replaced with invalid 999 by fiber 0's first
+    step: next visit signals "invalid bfiber index"
+    out of the scheduler; prior step retained (1).
+  * Slot replaced with another live fiber: the
+    replacement runs and completes in that slot;
+    the displaced fiber never ran under the scheduler
+    and resumes cleanly by hand afterwards.
+  * Non-cons cancel cell (a symbol) is ignored:
+    cancel only takes effect via a cons cell
+    (sections 191/195), run completes normally.
+
+Bench-only characterization; no C changes.
+
+Files: `bench/worker_vm/egwalk_bfiberschedmut.el`,
+`bench/worker_vm/egwalk_bfiberschedmut_run.sh` (new).
