@@ -12989,3 +12989,15 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 280. Process cap-mask empty-token edges (2026-12-15)
+
+Parser edges, bench extension (egwalk_isocapmask):
+env="," (only separators) grants nothing -- both
+deliver probes denied-process; env="publish,,deliver"
+(doubled comma) passes the gate for deliver -- empty
+tokens are skipped by strtok exactly like single
+separators.  Exact twice.  Bench-only; no C changes.
+
+Files: `bench/worker_vm/egwalk_isocapmask.el`
+(empty-token cases).

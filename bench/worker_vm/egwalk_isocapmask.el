@@ -134,5 +134,19 @@ to `process-environment' (nil means inherit unchanged)."
   (egr--check "isocapmask-blanks-verdict"
               "P1 past-gate\nP2 past-gate\n"
               (funcall read-out))
+  ;; Empty tokens only (section 280): "," grants nothing.
+  (egr--check "isocapmask-commaonly-status" 0
+              (icm--run-worker worker out-file
+                               '("EMACS_CRDT_CAP_MASK=,")))
+  (egr--check "isocapmask-commaonly-verdict" "P1 denied\nP2 denied\n"
+              (funcall read-out))
+  ;; Doubled comma between names is skipped like a single
+  ;; separator.
+  (egr--check "isocapmask-doublecomma-status" 0
+              (icm--run-worker worker out-file
+                               '("EMACS_CRDT_CAP_MASK=publish,,deliver")))
+  (egr--check "isocapmask-doublecomma-verdict"
+              "P1 past-gate\nP2 past-gate\n"
+              (funcall read-out))
   (delete-directory dir t)
   (princ (format "CRDT|done|bad=%d\n" egr--bad)))
