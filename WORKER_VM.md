@@ -13891,3 +13891,28 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 319. M1 wiring: check_translation decode via rope (2026-12-16)
+
+Sixth production class-A site: check_translation
+(editfns.c), the multi-character rule matcher used
+by Ftranslate_region_internal, decoded buffer
+characters into its cache with
+string_char_and_length on BYTE_POS_ADDR.  It now
+uses rope_char_at_byte_and_len over
+buffer_rope_sync (the gap pointer local is gone).
+The helper is read-only and its cursor is local;
+the caller's per-character replacements signal
+through insdel, keeping the mirror current.
+
+Bench (egwalk_checktrans), expectations probed on
+the pre-change build: alist rule axy->XYZ applied
+twice in one buffer alongside e-acute->e-grave, a
+2000-char region of the same pattern, and a
+no-match alist leaving text unchanged.  Exact
+twice; egwalk_translaterope still green.  Suites
+buffer 444/0/1, thread 58/0, editfns 33/0.
+
+Files: `src/editfns.c` (check_translation decode
+via rope), `bench/worker_vm/egwalk_checktrans.el`,
+`bench/worker_vm/egwalk_checktrans_run.sh` (new).

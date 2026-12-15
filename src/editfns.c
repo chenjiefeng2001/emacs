@@ -2487,7 +2487,6 @@ check_translation (ptrdiff_t pos, ptrdiff_t pos_byte, ptrdiff_t end,
 	    {
 	      if (buf_used <= i)
 		{
-		  unsigned char *p = BYTE_POS_ADDR (pos_byte);
 		  int len1;
 
 		  if (buf_used == buf_size)
@@ -2498,7 +2497,13 @@ check_translation (ptrdiff_t pos, ptrdiff_t pos_byte, ptrdiff_t end,
 			memcpy (bufalloc, buf, sizeof initial_buf);
 		      buf = bufalloc;
 		    }
-		  buf[buf_used++] = string_char_and_length (p, &len1);
+		  /* Section 319 (M1 wiring): decode from the rope
+		     mirror (read-only helper; pos_byte is local
+		     cursor state, mirror synced by the caller's
+		     per-char signals).  */
+		  buf[buf_used++] =
+		    rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+					       pos_byte - BEG_BYTE, &len1);
 		  pos_byte += len1;
 		}
 	      if (XFIXNUM (AREF (elt, i)) != buf[i])
