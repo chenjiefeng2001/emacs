@@ -13756,3 +13756,30 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 313. M1 wiring: DOS EOL decode reads via rope (2026-12-16)
+
+Third production class-A site: decode_eol's Qdos
+loop (coding.c) scanned the just-decoded buffer
+region through BYTE_POS_ADDR, deleting CRs of CRLF
+pairs via del_range_2.  The reads now go through
+rope_char_at_byte_and_len over buffer_rope_sync
+(re-synced per iteration: each del_range_2 signals
+through insdel and replaces the mirror root, and
+the sync modiff check makes the common case a cache
+hit); the CRLF lookahead reads the next character
+from the same root.  Deletions, the Qmac write loop,
+and the heap-destination path are unchanged.
+
+Bench (egwalk_dosrope): utf-8-dos decode-region of
+CRLF multibyte text (CRs removed, stray CRs kept,
+500-line region byte-identical), unibyte buffer
+decode, and decode-coding-string sanity.  Exact
+twice.  Suites buffer 444/0/1, thread 58/0, coding
+9/0.  (Search's hot translate loop stays on the gap
+for now: per-char descent there belongs behind the
+section 297 iterator, not a sync+descend per char.)
+
+Files: `src/coding.c` (Qdos loop reads via rope),
+`bench/worker_vm/egwalk_dosrope.el`,
+`bench/worker_vm/egwalk_dosrope_run.sh` (new).

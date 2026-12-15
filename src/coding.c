@@ -6863,15 +6863,18 @@ decode_eol (struct coding_system *coding)
 
       while (pos_byte < pos_end)
 	{
+	  /* Section 313 (M1 wiring): read chars from the rope
+	     mirror (class-A byte reads); deletions still go
+	     through del_range_2, which signals and keeps the
+	     mirror in sync.  Re-sync per iteration since a
+	     deletion replaces the root.  */
+	  Lisp_Object root = buffer_rope_sync (current_buffer);
 	  int incr;
+	  int ch = rope_char_at_byte_and_len (root, pos_byte - BEG_BYTE,
+					       &incr);
 
-	  p = BYTE_POS_ADDR (pos_byte);
-	  if (coding->dst_multibyte)
-	    incr = BYTES_BY_CHAR_HEAD (*p);
-	  else
-	    incr = 1;
-
-	  if (*p == '\r' && p[1] == '\n')
+	  if (ch == '\r'
+	      && rope_char_at_byte (root, pos_byte + 1 - BEG_BYTE) == '\n')
 	    {
 	      del_range_2 (pos, pos_byte, pos + 1, pos_byte + 1, 0);
 	      n++;
