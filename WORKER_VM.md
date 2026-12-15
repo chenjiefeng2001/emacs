@@ -12090,3 +12090,20 @@ twice; suites buffer 444/0/1, thread 58/0 green.
 Files: `src/bytecode.c` (resume_one chain check),
 `bench/worker_vm/egwalk_bfiberselfresume.el`,
 `bench/worker_vm/egwalk_bfiberselfresume_run.sh` (new).
+
+### 235. Full sweep after bfiberselfresume (2026-12-15)
+
+Capstone pass on current HEAD (after section 234): all
+86 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 85 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 233 and green: egwalk_bfiberselfresume
+(234); resume-chain check rides in every bfiber resume
+path with no regressions observed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
