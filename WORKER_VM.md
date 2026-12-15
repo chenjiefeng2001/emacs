@@ -13334,3 +13334,20 @@ Files: `src/buffer.c` (rope_byte_to_char +
 crdt--rope-substring-bytes),
 `bench/worker_vm/egwalk_ropesubbytes.el`,
 `bench/worker_vm/egwalk_ropesubbytes_run.sh` (new).
+
+### 296. Full sweep after ropesubbytes (2026-12-15)
+
+Capstone pass on current HEAD (after section 295): all
+108 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 107 runners bad=0, gc_cost GCC|done,
+buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid
+bad=3 by design (section 65 negative probe).
+
+New since section 294 and green: egwalk_ropesubbytes
+(295), the M1b prototype; no regressions observed
+anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
