@@ -15002,3 +15002,32 @@ is hot display/search, write-side, and engine
 sites.  Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 364. M1 wiring: find_newline1 leaf-segment scan (2026-12-16)
+
+Next search site: find_newline1 (search.c, the
+cache-free forward newline scan behind
+newline-cache-check and two xdisp callers) scanned
+gap-ceiling segments with memchr.  It now scans
+rope-leaf segments: memchr runs within the current
+leaf (biter leaf_start/SDATA), refilling by seek at
+leaf ends, capped by end_byte.  Count, counted,
+bytepos-out and return semantics are unchanged, as
+are the BYTE_TO_CHAR conversions; the leaf is the
+contiguity unit the gap ceiling used to provide.
+
+Bench (egwalk_newline1rope), newline-cache-check
+results probed pre-change: the direct-scan vector
+must equal both the cache vector and the probed
+positions for small (4 newlines), 200-line, no-
+trailing-newline, empty-lines, no-newline
+multibyte and unibyte buffers, and a narrowed
+region; no-cache and empty buffers return nil.
+Exact twice.  Suites buffer 444/0/1, thread 58/0,
+coding 9/0.  The cached find_newline twin keeps
+its gap-ceiling loops for now (hotter, cache-
+interleaved); only the cache-free scan migrated.
+
+Files: `src/search.c` (find_newline1 via leaves),
+`bench/worker_vm/egwalk_newline1rope.el`,
+`bench/worker_vm/egwalk_newline1rope_run.sh` (new).

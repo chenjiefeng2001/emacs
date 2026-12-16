@@ -3245,59 +3245,53 @@ find_newline1 (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
     *counted = count;
 
   if (count > 0)
-    while (start != end)
-      {
-        /* Our innermost scanning loop is very simple; it doesn't know
-           about gaps, buffer ends, or the newline cache.  ceiling is
-           the position of the last character before the next such
-           obstacle --- the last character the dumb search loop should
-           examine.  */
-	ptrdiff_t tem, ceiling_byte = end_byte - 1;
+    {
+      /* Section 364 (M1 wiring): scan by leaf segments
+	 of the rope mirror (was gap-ceiling memchr).  The
+	 leaf is the contiguity unit now; BYTE_TO_CHAR
+	 conversions and count/bytepos semantics unchanged.  */
+      Lisp_Object root = buffer_rope_sync (current_buffer);
+      struct crdt_rope_biter it;
 
-	if (start_byte == -1)
-	  start_byte = CHAR_TO_BYTE (start);
+      if (start_byte == -1)
+	start_byte = CHAR_TO_BYTE (start);
+      crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
 
-        /* The dumb loop can only scan text stored in contiguous
-           bytes. BUFFER_CEILING_OF returns the last character
-           position that is contiguous, so the ceiling is the
-           position after that.  */
-	tem = BUFFER_CEILING_OF (start_byte);
-	ceiling_byte = min (tem, ceiling_byte);
+      while (start != end)
+	{
+	  ptrdiff_t seg_end_byte =
+	    min (end_byte, BEG_BYTE + it.leaf_start + SBYTES (it.leaf));
+	  unsigned char *p = SDATA (it.leaf)
+	    + (start_byte - BEG_BYTE - it.leaf_start);
+	  ptrdiff_t remaining = seg_end_byte - start_byte;
 
-        {
-          /* The termination address of the dumb loop.  */
-	  unsigned char *lim_addr = BYTE_POS_ADDR (ceiling_byte) + 1;
-	  ptrdiff_t lim_byte = ceiling_byte + 1;
-
-	  /* Nonpositive offsets (relative to LIM_ADDR and LIM_BYTE)
-	     of the base, the cursor, and the next line.  */
-	  ptrdiff_t base = start_byte - lim_byte;
-	  ptrdiff_t cursor, next;
-
-	  for (cursor = base; cursor < 0; cursor = next)
+	  while (remaining > 0)
 	    {
-              /* The dumb loop.  */
-	      unsigned char *nl = memchr (lim_addr + cursor, '\n', - cursor);
-	      next = nl ? nl - lim_addr : 0;
+	      unsigned char *nl = memchr (p, '\n', remaining);
 
-              if (! nl)
+	      if (!nl)
 		break;
-	      next++;
+	      remaining -= (nl - p) + 1;
+	      p = nl + 1;
 
 	      if (--count == 0)
 		{
+		  ptrdiff_t found_byte = (nl - SDATA (it.leaf))
+		    + it.leaf_start + BEG_BYTE;
+
 		  if (bytepos)
-		    *bytepos = lim_byte + next;
-		  return BYTE_TO_CHAR (lim_byte + next);
+		    *bytepos = found_byte + 1;
+		  return BYTE_TO_CHAR (found_byte + 1);
 		}
 	      if (allow_quit)
 		maybe_quit ();
-            }
+	    }
 
-	  start_byte = lim_byte;
+	  start_byte = seg_end_byte;
 	  start = BYTE_TO_CHAR (start_byte);
-        }
-      }
+	  crdt_rope_biter_seek (&it, start_byte - BEG_BYTE);
+	}
+    }
 
   if (counted)
     *counted -= count;
