@@ -15031,3 +15031,22 @@ interleaved); only the cache-free scan migrated.
 Files: `src/search.c` (find_newline1 via leaves),
 `bench/worker_vm/egwalk_newline1rope.el`,
 `bench/worker_vm/egwalk_newline1rope_run.sh` (new).
+
+### 365. Full sweep after newline1rope (2026-12-16)
+
+Capstone pass on current HEAD (after section 364): all
+137 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 136 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 138 includes gc_cost).
+
+New since section 362 and green: egwalk_newline1rope
+(364), bench plus the search.c leaf-scan wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
