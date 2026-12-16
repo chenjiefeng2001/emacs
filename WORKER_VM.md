@@ -15246,3 +15246,41 @@ narrowed buffer, gap-inside, multi-leaf buffer,
 unibyte buffer.
 
 Files: none (audit; `WORKER_VM.md` records the design).
+
+### 370. M1 wiring: boyer_moore bytepos arm (2026-12-16)
+
+Implementation of section 369's design:
+boyer_moore (search.c) now dispatches to a new
+bytepos arm, boyer_moore_rope, when the mirror is
+current; the original surrogate-pointer BM is
+retained unchanged as fallback.  The bytepos arm
+is single-pass (segments collapse): cursor/p2/
+p_limit become absolute bytepos integers, the
+position formula keeps its seg_base form, and
+the REL_ALLOC pointer-recompute block is dropped
+(integers cannot be relocated).  Fetches go
+through bm_rope_fetch, a leaf-local fast path
+over the biter (seek only on leaf exit), with a
+-1 sentinel before BEG_BYTE for the
+translate_prev_byte compares.  The translated
+match check is restructured into named
+subexpressions (at_char_end / prev_match) with
+identical short-circuit semantics; the BM table
+build is copied verbatim.
+
+Bench (egwalk_bmrope), results probed
+pre-change: literal finds/misses both directions,
+overlapping patterns, buffer start/end patterns,
+multibyte patterns, case-fold translated patterns
+(ASCII and multibyte char_base arms),
+multi-match counts, inhibit-changing-match-data,
+narrowed/gap-inside/multi-leaf/unibyte buffers,
+fresh-buffer fallback cases, and informational
+latency prints (1MB literal search: fresh ~0.5ms,
+bytepos arm ~0.7ms in this session).  Exact twice.
+Suites buffer 444/0/1, thread 58/0, coding 9/0,
+search 1/0; egwalk_searchrope green twice.
+
+Files: `src/search.c` (boyer_moore_rope +
+dispatch), `bench/worker_vm/egwalk_bmrope.el`,
+`bench/worker_vm/egwalk_bmrope_run.sh` (new).

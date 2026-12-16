@@ -1881,6 +1881,293 @@ simple_search (EMACS_INT n, unsigned char *pat,
     return n;
 }
 
+/* Section 370 (M1 wiring): byte fetch for the bytepos
+   Boyer-Moore arm.  Leaf-local fast path via the biter;
+   positions before BEG_BYTE yield -1 (never equal to a
+   translate_prev_byte value), positions at/after the
+   last leaf byte read the terminating NUL (a head).  */
+static inline int
+bm_rope_fetch (struct crdt_rope_biter *it, ptrdiff_t bytepos)
+{
+  ptrdiff_t off = bytepos - BEG_BYTE;
+
+  if (off < 0)
+    return -1;
+  if (NILP (it->leaf)
+      || off < it->leaf_start
+      || off >= it->leaf_start + SBYTES (it->leaf))
+    crdt_rope_biter_seek (it, off);
+  return SDATA (it->leaf)[off - it->leaf_start];
+}
+
+/* Section 370 (M1 wiring): bytepos Boyer-Moore over the
+   rope mirror (design: section 369).  Single pass over
+   [pos_byte, lim_byte]: the gap segments collapse, and
+   surrogate-pointer arithmetic becomes absolute bytepos
+   arithmetic (seg_base = entry pos_byte, mirroring the
+   original p2).  The BM table build below is verbatim
+   from boyer_moore.  */
+static EMACS_INT
+boyer_moore_rope (EMACS_INT n, unsigned char *base_pat,
+		  ptrdiff_t len_byte,
+		  Lisp_Object trt, Lisp_Object inverse_trt,
+		  ptrdiff_t pos_byte, ptrdiff_t lim_byte,
+		  int char_base)
+{
+  int direction = ((n > 0) ? 1 : -1);
+  register ptrdiff_t dirlen;
+  ptrdiff_t limit;
+  int stride_for_teases = 0;
+  int BM_tab[0400];
+  register ptrdiff_t i;
+  register int j;
+  unsigned char *pat, *pat_end;
+  bool multibyte = ! NILP (BVAR (current_buffer, enable_multibyte_characters));
+  unsigned char simple_translate[0400];
+  int translate_prev_byte1 = 0;
+  int translate_prev_byte2 = 0;
+  int translate_prev_byte3 = 0;
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  struct crdt_rope_biter it;
+  ptrdiff_t cpos;
+  ptrdiff_t seg_base;
+
+  dirlen = len_byte * direction;
+
+  /* Record position after the end of the pattern.  */
+  pat_end = base_pat + len_byte;
+  /* BASE_PAT points to a character that we start scanning from.
+     It is the first character in a forward search,
+     the last character in a backward search.  */
+  if (direction < 0)
+    base_pat = pat_end - 1;
+
+  /* A character that does not appear in the pattern induces a
+     stride equal to the pattern length.  */
+  for (i = 0; i < 0400; i++)
+    BM_tab[i] = dirlen;
+
+  /* We use this for translation, instead of TRT itself.
+     We fill this in to handle the characters that actually
+     occur in the pattern.  Others don't matter anyway!  */
+  for (i = 0; i < 0400; i++)
+    simple_translate[i] = i;
+
+  if (char_base)
+    {
+      /* Setup translate_prev_byte1/2/3/4 from CHAR_BASE.  Only a
+	 byte following them are the target of translation.  */
+      eassume (0x80 <= char_base && char_base <= MAX_CHAR);
+      unsigned char str[MAX_MULTIBYTE_LENGTH];
+      int cblen = CHAR_STRING (char_base, str);
+
+      translate_prev_byte1 = str[cblen - 2];
+      if (cblen > 2)
+	{
+	  translate_prev_byte2 = str[cblen - 3];
+	  if (cblen > 3)
+	    translate_prev_byte3 = str[cblen - 4];
+	}
+    }
+
+  i = 0;
+  while (i != dirlen)
+    {
+      unsigned char *ptr = base_pat + i;
+      i += direction;
+      if (! NILP (trt))
+	{
+	  /* If the byte currently looking at is the last of a
+	     character to check case-equivalents, set CH to that
+	     character.  An ASCII character and a non-ASCII character
+	     matching with CHAR_BASE are to be checked.  */
+	  int ch = -1;
+
+	  if (ASCII_CHAR_P (*ptr) || ! multibyte)
+	    ch = *ptr;
+	  else if (char_base
+		   && ((pat_end - ptr) == 1 || CHAR_HEAD_P (ptr[1])))
+	    {
+	      unsigned char *charstart = ptr - 1;
+
+	      while (! (CHAR_HEAD_P (*charstart)))
+		charstart--;
+	      ch = STRING_CHAR (charstart);
+	      if (char_base != (ch & ~0x3F))
+		ch = -1;
+	    }
+
+	  if (ch >= 0200 && multibyte)
+	    j = (ch & 0x3F) | 0200;
+	  else
+	    j = *ptr;
+
+	  if (i == dirlen)
+	    stride_for_teases = BM_tab[j];
+
+	  BM_tab[j] = dirlen - i;
+	  /* A translation table is accompanied by its inverse -- see
+	     comment following downcase_table for details.  */
+	  if (ch >= 0)
+	    {
+	      int starting_ch = ch;
+	      int starting_j = j;
+
+	      while (1)
+		{
+		  TRANSLATE (ch, inverse_trt, ch);
+		  if (ch >= 0200 && multibyte)
+		    j = (ch & 0x3F) | 0200;
+		  else
+		    j = ch;
+
+		  /* For all the characters that map into CH,
+		     set up simple_translate to map the last byte
+		     into STARTING_J.  */
+		  simple_translate[j] = starting_j;
+		  if (ch == starting_ch)
+		    break;
+		  BM_tab[j] = dirlen - i;
+		}
+	    }
+	}
+      else
+	{
+	  j = *ptr;
+
+	  if (i == dirlen)
+	    stride_for_teases = BM_tab[j];
+	  BM_tab[j] = dirlen - i;
+	}
+      /* stride_for_teases tells how much to stride if we get a
+	 match on the far character but are subsequently
+	 disappointed, by recording what the stride would have been
+	 for that character if the last character had been
+	 different.  */
+    }
+  pos_byte += dirlen - ((direction > 0) ? direction : 0);
+  seg_base = pos_byte;
+  crdt_rope_biter_init (&it, root, pos_byte - BEG_BYTE);
+  limit = (direction > 0) ? lim_byte - 1 : lim_byte;
+
+  while (n != 0)
+    {
+      if ((lim_byte - pos_byte - ((direction > 0) ? 1 : 0)) * direction
+	  < 0)
+	return (n * (0 - direction));
+      maybe_quit ();
+      pat = base_pat;
+      cpos = pos_byte;
+
+      while (1)
+	{
+	  if (direction > 0) /* worth duplicating */
+	    {
+	      while (cpos <= limit)
+		{
+		  int bc = bm_rope_fetch (&it, cpos);
+
+		  if (BM_tab[bc] == 0)
+		    goto hit;
+		  cpos += BM_tab[bc];
+		}
+	    }
+	  else
+	    {
+	      while (cpos >= limit)
+		{
+		  int bc = bm_rope_fetch (&it, cpos);
+
+		  if (BM_tab[bc] == 0)
+		    goto hit;
+		  cpos += BM_tab[bc];
+		}
+	    }
+	  /* Cursor is beyond the searched region.  */
+	  break;
+
+	hit:
+	  i = dirlen - direction;
+	  if (! NILP (trt))
+	    {
+	      while ((i -= direction) + direction != 0)
+		{
+		  int ch;
+		  cpos -= direction;
+		  /* Translate only the last byte of a character. */
+		  {
+		    int bc = bm_rope_fetch (&it, cpos);
+		    bool want_translate;
+
+		    if (!multibyte)
+		      want_translate = true;
+		    else
+		      {
+			bool at_char_end = (cpos >= Z_BYTE
+					  || CHAR_HEAD_P (bm_rope_fetch (&it, cpos + 1)));
+			bool prev_match
+			  = (translate_prev_byte1 == bm_rope_fetch (&it, cpos - 1)
+			     && (CHAR_HEAD_P (translate_prev_byte1)
+				 || (translate_prev_byte2
+				     == bm_rope_fetch (&it, cpos - 2)
+				     && (CHAR_HEAD_P (translate_prev_byte2)
+					 || translate_prev_byte3
+					    == bm_rope_fetch (&it, cpos - 3)))));
+
+			want_translate = (at_char_end
+					  && (CHAR_HEAD_P (bc) || prev_match));
+		      }
+		    ch = want_translate ? simple_translate[bc] : bc;
+		  }
+		  if (pat[i] != ch)
+		    break;
+		}
+	    }
+	  else
+	    {
+	      while ((i -= direction) + direction != 0)
+		{
+		  cpos -= direction;
+		  if (pat[i] != bm_rope_fetch (&it, cpos))
+		    break;
+		}
+	    }
+	  cpos += dirlen - i - direction;	/* fix cursor */
+	  if (i + direction == 0)
+	    {
+	      ptrdiff_t position, start, end;
+
+	      cpos -= direction;
+
+	      position = seg_base + (cpos - seg_base)
+		+ ((direction > 0) ? 1 - len_byte : 0);
+	      set_search_regs (position, len_byte);
+
+	      if (NILP (Vinhibit_changing_match_data))
+		{
+		  start = search_regs.start[0];
+		  end = search_regs.end[0];
+		}
+	      else
+		{
+		  start = BYTE_TO_CHAR (position);
+		  end = BYTE_TO_CHAR (position + len_byte);
+		}
+
+	      if ((n -= direction) != 0)
+		cpos += dirlen; /* to resume search */
+	      else
+		return direction > 0 ? end : start;
+	    }
+	  else
+	    cpos += stride_for_teases; /* <sigh> we lose -  */
+	}
+      pos_byte = cpos;
+      seg_base = pos_byte;
+    }
+  return (n * (0 - direction));
+}
+
 /* Do Boyer-Moore search N times for the string BASE_PAT,
    whose length is LEN_BYTE,
    from buffer position POS_BYTE until LIM_BYTE.
@@ -1943,6 +2230,11 @@ boyer_moore (EMACS_INT n, unsigned char *base_pat,
      distance to propose a match that superimposes it on the last
      instance of a character that matches it (per trt), or misses
      it entirely if there is none. */
+
+  /* Section 370 (M1 wiring): conditional bytepos arm.  */
+  if (buffer_rope_is_current (current_buffer))
+    return boyer_moore_rope (n, base_pat, len_byte, trt, inverse_trt,
+			     pos_byte, lim_byte, char_base);
 
   dirlen = len_byte * direction;
 
