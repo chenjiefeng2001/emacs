@@ -15303,3 +15303,36 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 372. M1 wiring: count_combining scans via rope (2026-12-16)
+
+Next insdel sites: count_combining_before/after
+(insdel.c) scan buffer bytes around the insertion
+point (backward to a head byte; head check at POS;
+backward scan in the all-continuation subcase;
+forward continuation count) with BYTE_POS_ADDR and
+BEG_ADDR gap pointers during insert/delete entry.
+All four buffer-side scans now read over the rope
+mirror when it is current (buffer_rope_is_current,
+section 366), with the original gap code retained
+as fallback (mid-edit callers may find the mirror
+dropped).  The string-side logic and return
+formulas are unchanged; the all-continuation
+subcase now computes in absolute bytepos (abs_head)
+equivalent to the old BEG_ADDR index arithmetic.
+
+Bench (egwalk_combiningrope), contents and
+mirror-consistency probed pre-change (consistency
+via position-bytes, not char indices): decomposed
+sequence insert at end, delete of base char before
+a combining char, insert of base char before an
+existing combining char, delete of the combining
+char, fresh-buffer fallback variant, and an
+8191-byte decode chunk-split read (e-acute across
+the chunk boundary) with mirror pre-built.  Exact
+twice.  Suites buffer 444/0/1, thread 58/0,
+coding 9/0.
+
+Files: `src/insdel.c` (count_combining via rope),
+`bench/worker_vm/egwalk_combiningrope.el`,
+`bench/worker_vm/egwalk_combiningrope_run.sh` (new).

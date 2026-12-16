@@ -807,12 +807,27 @@ count_combining_before (const unsigned char *string, ptrdiff_t length,
   if (pos_byte == BEG_BYTE)	/* case (2) */
     return 0;
   len = 1;
-  p = BYTE_POS_ADDR (pos_byte - 1);
-  while (! CHAR_HEAD_P (*p)) p--, len++;
-  if (! LEADING_CODE_P (*p)) /* case (3) */
-    return 0;
+  /* Section 372 (M1 wiring): scan back over the rope
+     mirror when it is current; gap pointer fallback
+     otherwise (mid-edit callers may have it dropped).  */
+  if (buffer_rope_is_current (current_buffer))
+    {
+      Lisp_Object root = buffer_rope_sync (current_buffer);
+      ptrdiff_t off = pos_byte - 1 - BEG_BYTE;
+      unsigned char lead_byte;
 
-  combining_bytes = BYTES_BY_CHAR_HEAD (*p) - len;
+      while (! CHAR_HEAD_P ((lead_byte = rope_byte_at (root, off))))
+	off--, len++;
+      if (! LEADING_CODE_P (lead_byte)) return 0;
+      combining_bytes = BYTES_BY_CHAR_HEAD (lead_byte) - len;
+    }
+  else
+    {
+      p = BYTE_POS_ADDR (pos_byte - 1);
+      while (! CHAR_HEAD_P (*p)) p--, len++;
+      if (! LEADING_CODE_P (*p)) return 0;
+      combining_bytes = BYTES_BY_CHAR_HEAD (*p) - len;
+    }
   if (combining_bytes <= 0)
     /* The character preceding POS is, complete and no room for
        combining bytes (combining_bytes == 0), or an independent 8-bit
@@ -854,8 +869,14 @@ count_combining_after (const unsigned char *string,
     return 0;
   if (pos_byte == Z_BYTE)	/* case (2) */
     return 0;
-  bufp = BYTE_POS_ADDR (pos_byte);
-  if (CHAR_HEAD_P (*bufp))	/* case (3) */
+  /* Section 372 (M1 wiring): rope reads when the mirror
+     is current, gap reads otherwise (see _before).  */
+  bool use_rope = buffer_rope_is_current (current_buffer);
+  Lisp_Object root = use_rope ? buffer_rope_sync (current_buffer) : Qnil;
+
+  if (use_rope
+      ? CHAR_HEAD_P (rope_byte_at (root, pos_byte - BEG_BYTE))
+      : (bufp = BYTE_POS_ADDR (pos_byte), CHAR_HEAD_P (*bufp)))
     return 0;
 
   i = length - 1;
@@ -868,22 +889,47 @@ count_combining_after (const unsigned char *string,
       /* All characters in STRING are not character head.  We must
 	 check also preceding bytes at POS.  We are sure that the gap
 	 is at POS.  */
-      unsigned char *p = BEG_ADDR;
-      i = pos_byte - 2;
-      while (i >= 0 && ! CHAR_HEAD_P (p[i]))
-	i--;
-      if (i < 0 || !LEADING_CODE_P (p[i]))
-	return 0;
+      ptrdiff_t abs_head;
 
-      bytes = BYTES_BY_CHAR_HEAD (p[i]);
-      return (bytes <= pos_byte - 1 - i + length
+      if (use_rope)
+	{
+	  ptrdiff_t off = pos_byte - 1 - BEG_BYTE;
+
+	  while (off >= 0 && ! CHAR_HEAD_P (rope_byte_at (root, off)))
+	    off--;
+	  if (off < 0) return 0;
+	  abs_head = BEG_BYTE + off;
+	  if (!LEADING_CODE_P (rope_byte_at (root, off))) return 0;
+	  bytes = BYTES_BY_CHAR_HEAD (rope_byte_at (root, off));
+	}
+      else
+	{
+	  unsigned char *p = BEG_ADDR;
+	  i = pos_byte - 2;
+	  while (i >= 0 && ! CHAR_HEAD_P (p[i]))
+	    i--;
+	  if (i < 0 || !LEADING_CODE_P (p[i]))
+	    return 0;
+	  abs_head = i + 1;
+	  bytes = BYTES_BY_CHAR_HEAD (p[i]);
+	}
+      return (bytes <= pos_byte - abs_head + length
 	      ? 0
-	      : bytes - (pos_byte - 1 - i + length));
+	      : bytes - (pos_byte - abs_head + length));
     }
   if (!LEADING_CODE_P (string[i]))
     return 0;
 
   bytes = BYTES_BY_CHAR_HEAD (string[i]) - (length - i);
+  if (use_rope)
+    {
+      /* First byte at POS is known non-head (checked above). */
+      ptrdiff_t off = pos_byte - BEG_BYTE + 1;
+
+      while (!CHAR_HEAD_P (rope_byte_at (root, off)))
+	off++;
+      return min (bytes, (BEG_BYTE + off) - opos_byte);
+    }
   bufp++, pos_byte++;
   while (!CHAR_HEAD_P (*bufp)) bufp++, pos_byte++;
 
