@@ -15050,3 +15050,58 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 366. M1 wiring: find_newline conditional leaf segments (2026-12-16)
+
+Next search sites: find_newline's dumb loops
+(search.c, the cached scan) memchr/memrchr'd
+gap-ceiling/floor segments in both directions.
+Both now scan rope-leaf segments when the mirror
+is already current (buffer_rope_is_current, new in
+buffer.c/h), with the original gap loops retained
+as fallback otherwise -- forcing a build on every
+first newline scan would tax a hot path (the
+section 357 discipline).  know_region_cache
+marking ranges are kept exact in the leaf path
+(forward [start_byte, nl_byte], backward
+[nl_byte+1, cursor_byte] with the seg_lo sentinel
+mirroring prev=-1); cache-consult blocks are
+unchanged.  find_newline1 (section 364) gets the
+same conditional treatment retroactively, its gap
+loop restored as fallback.
+
+First full buffer-suite run segfaulted at test
+403 under the unconditional version: a buffer
+narrowed empty at its end had built a nil mirror
+(valid + current), then widened, and the forward
+segment dereferenced the nil leaf.  Root fix in
+buffer_rope_sync: the fast path now also validates
+rope char/byte sizes against the current accessible
+range (narrowing/widening does not bump
+chars_modiff), rebuilding on mismatch -- this
+protects every rope reader.  The unconditional
+version also broke egwalk_ropebare's section 125
+rebuild accounting (decode work buffer first-build
+via find_newline); the conditional form restores
+it (delta 0 again).
+
+Bench (egwalk_findnewlinerope), values probed
+pre-change: forward-line/line-number-at-pos/
+count-lines/cache-check with cache on and off
+(off forces the dumb loops), fresh-buffer fallback
+cases, gap-inside, 5000-char multi-leaf lines both
+directions, narrowed region, empty lines,
+no-newline buffer, and the narrowed-empty-build-
+then-widen sequence (forward and backward).
+egwalk_newline1rope gains built-mirror cases for
+its leaf path.  Exact twice each.  Suites buffer
+444/0/1 (segfault at 403 before the sync fix),
+thread 58/0, coding 9/0.
+
+Files: `src/search.c` (conditional leaf segments
+in find_newline/find_newline1), `src/buffer.c`,
+`src/buffer.h` (sync validation +
+buffer_rope_is_current),
+`bench/worker_vm/egwalk_findnewlinerope.el`,
+`bench/worker_vm/egwalk_findnewlinerope_run.sh` (new;
+egwalk_newline1rope.el extended).

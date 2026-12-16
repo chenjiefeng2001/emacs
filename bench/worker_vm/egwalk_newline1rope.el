@@ -2,7 +2,8 @@
 ;;
 ;; WORKER_VM.md section 364 (M1 wiring).
 ;; find_newline1 (search.c) now scans by rope-leaf
-;; segments (memchr within the current leaf)
+;; segments when the mirror is current (memchr
+;; within the current leaf; gap loop fallback)
 ;; instead of gap-ceiling segments.  Bench:
 ;; newline-cache-check results probed pre-change —
 ;; the second vector is built by find_newline1
@@ -33,6 +34,7 @@
   (insert "one\ntwo\nthree\nfour\n")
   (goto-char (point-max))
   (forward-line -3)
+  (crdt--rope-char-at 0)
   (egr--check "newline1rope-small" (egr--vec2 '(4 8 14 19))
               (newline-cache-check)))
 
@@ -41,6 +43,7 @@
   (insert (apply #'concat (make-list 200 "line\n")))
   (goto-char (point-min))
   (forward-line 199)
+  (crdt--rope-char-at 0)
   (let ((v (newline-cache-check))
         (expected (make-vector 200 0))
         (i 0))
@@ -79,6 +82,7 @@
   (insert "caf" #xE9 "\n" #x20AC "x\n")
   (goto-char (point-max))
   (forward-line -1)
+  (crdt--rope-char-at 0)
   (egr--check "newline1rope-mb" (egr--vec2 '(5 8))
               (newline-cache-check)))
 

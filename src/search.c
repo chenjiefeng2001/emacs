@@ -711,7 +711,7 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
            the position of the last character before the next such
            obstacle --- the last character the dumb search loop should
            examine.  */
-	ptrdiff_t tem, ceiling_byte = end_byte - 1;
+	ptrdiff_t ceiling_byte = end_byte - 1;
 
         /* If we're using the newline cache, consult it to see whether
            we can avoid some scanning.  */
@@ -784,6 +784,70 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 	else if (start_byte == -1)
 	  start_byte = CHAR_TO_BYTE (start);
 
+        /* Section 366 (M1 wiring): the dumb loop scans
+           rope-leaf segments when the mirror is already
+           current; forcing a build here would tax every
+           first newline scan of a buffer, so the gap loop
+           remains as the fallback when it is not.
+           ceiling_byte from the cache consult above bounds
+           both paths.  */
+	if (buffer_rope_is_current (current_buffer))
+	  {
+	{
+	  Lisp_Object root = buffer_rope_sync (current_buffer);
+	  struct crdt_rope_biter it;
+	  ptrdiff_t lim_byte;
+	  unsigned char *p;
+	  ptrdiff_t remaining;
+
+	  crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
+	  lim_byte = min (ceiling_byte + 1,
+			  BEG_BYTE + it.leaf_start + SBYTES (it.leaf));
+	  p = SDATA (it.leaf) + (start_byte - BEG_BYTE - it.leaf_start);
+	  remaining = lim_byte - start_byte;
+
+	  while (remaining > 0)
+	    {
+	      unsigned char *nl = memchr (p, '\n', remaining);
+	      ptrdiff_t nl_byte = nl
+		? (nl - SDATA (it.leaf)) + it.leaf_start + BEG_BYTE
+		: lim_byte;
+
+	      /* If we're using the newline cache, cache the fact that
+		 the region we just traversed is free of newlines. */
+	      if (newline_cache && start_byte != nl_byte)
+		{
+		  know_region_cache (cache_buffer, newline_cache,
+				     BYTE_TO_CHAR (start_byte),
+				     BYTE_TO_CHAR (nl_byte));
+		}
+
+	      if (!nl)
+		break;
+	      /* know_region_cache can relocate buffer text;
+		 recompute p from the leaf.  */
+	      p = SDATA (it.leaf)
+		+ (nl_byte + 1 - BEG_BYTE - it.leaf_start);
+	      start_byte = nl_byte + 1;
+	      remaining = lim_byte - start_byte;
+
+	      if (--count == 0)
+		{
+		  if (bytepos)
+		    *bytepos = start_byte;
+		  return BYTE_TO_CHAR (start_byte);
+		}
+	      if (allow_quit)
+		maybe_quit ();
+	    }
+
+	  start_byte = lim_byte;
+	  start = BYTE_TO_CHAR (start_byte);
+	}
+	  }
+	else
+	  {
+	    ptrdiff_t tem;
         /* The dumb loop can only scan text stored in contiguous
            bytes. BUFFER_CEILING_OF returns the last character
            position that is contiguous, so the ceiling is the
@@ -835,12 +899,13 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 	  start_byte = lim_byte;
 	  start = BYTE_TO_CHAR (start_byte);
         }
+	  }
       }
   else
     while (start > end)
       {
         /* The last character to check before the next obstacle.  */
-	ptrdiff_t tem, ceiling_byte = end_byte;
+	ptrdiff_t ceiling_byte = end_byte;
 
         /* Consult the newline cache, if appropriate.  */
         if (newline_cache)
@@ -896,6 +961,64 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 	else if (start_byte == -1)
 	  start_byte = CHAR_TO_BYTE (start);
 
+        /* Section 366 (M1 wiring): backward half, same
+           conditional leaf scan with gap fallback as
+           the forward dumb loop above.  */
+	if (buffer_rope_is_current (current_buffer))
+	  {
+	{
+	  Lisp_Object root = buffer_rope_sync (current_buffer);
+	  struct crdt_rope_biter it;
+	  ptrdiff_t cursor_byte = start_byte;
+
+	  crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
+
+	  while (cursor_byte > ceiling_byte)
+	    {
+	      ptrdiff_t leaf_lo_byte, seg_lo_byte, nl_byte;
+	      unsigned char *leafp, *nl;
+
+	      crdt_rope_biter_seek (&it, cursor_byte - 1 - BEG_BYTE);
+	      leaf_lo_byte = BEG_BYTE + it.leaf_start;
+	      seg_lo_byte = max (ceiling_byte, leaf_lo_byte);
+	      leafp = SDATA (it.leaf);
+	      nl = memrchr (leafp + (seg_lo_byte - leaf_lo_byte), '\n',
+			    cursor_byte - seg_lo_byte);
+	      /* nl_byte + 1 is the cache-region start (seg_lo_byte
+		 when no newline is in this leaf segment).  */
+	      nl_byte = nl ? leaf_lo_byte + (nl - leafp) : seg_lo_byte - 1;
+
+	      /* If we're looking for newlines, cache the fact that
+		 this line's region is free of them. */
+	      if (newline_cache && cursor_byte != nl_byte + 1)
+		know_region_cache (cache_buffer, newline_cache,
+				   BYTE_TO_CHAR (nl_byte + 1),
+				   BYTE_TO_CHAR (cursor_byte));
+
+	      if (!nl)
+		{
+		  cursor_byte = seg_lo_byte;
+		  continue;
+		}
+
+	      if (++count >= 0)
+		{
+		  if (bytepos)
+		    *bytepos = nl_byte + 1;
+		  return BYTE_TO_CHAR (nl_byte + 1);
+		}
+	      if (allow_quit)
+		maybe_quit ();
+	      cursor_byte = nl_byte;
+	    }
+
+	  start_byte = ceiling_byte;
+	  start = BYTE_TO_CHAR (start_byte);
+	}
+	  }
+	else
+	  {
+	    ptrdiff_t tem;
         /* Stop scanning before the gap.  */
 	tem = BUFFER_FLOOR_OF (start_byte - 1);
 	ceiling_byte = max (tem, ceiling_byte);
@@ -942,6 +1065,7 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 	  start_byte = ceiling_byte;
 	  start = BYTE_TO_CHAR (start_byte);
         }
+	  }
       }
 
   if (counted)
@@ -3246,6 +3370,11 @@ find_newline1 (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 
   if (count > 0)
     {
+      /* Section 366: leaf scan only when the mirror is
+	 already current (no forced build on display paths);
+	 the gap loop remains as the fallback.  */
+      if (buffer_rope_is_current (current_buffer))
+	{
       /* Section 364 (M1 wiring): scan by leaf segments
 	 of the rope mirror (was gap-ceiling memchr).  The
 	 leaf is the contiguity unit now; BYTE_TO_CHAR
@@ -3290,6 +3419,63 @@ find_newline1 (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 	  start_byte = seg_end_byte;
 	  start = BYTE_TO_CHAR (start_byte);
 	  crdt_rope_biter_seek (&it, start_byte - BEG_BYTE);
+	}
+	}
+      else
+	{
+    while (start != end)
+      {
+        /* Our innermost scanning loop is very simple; it doesn't know
+           about gaps, buffer ends, or the newline cache.  ceiling is
+           the position of the last character before the next such
+           obstacle --- the last character the dumb search loop should
+           examine.  */
+	ptrdiff_t tem, ceiling_byte = end_byte - 1;
+
+	if (start_byte == -1)
+	  start_byte = CHAR_TO_BYTE (start);
+
+        /* The dumb loop can only scan text stored in contiguous
+           bytes. BUFFER_CEILING_OF returns the last character
+           position that is contiguous, so the ceiling is the
+           position after that.  */
+	tem = BUFFER_CEILING_OF (start_byte);
+	ceiling_byte = min (tem, ceiling_byte);
+
+        {
+          /* The termination address of the dumb loop.  */
+	  unsigned char *lim_addr = BYTE_POS_ADDR (ceiling_byte) + 1;
+	  ptrdiff_t lim_byte = ceiling_byte + 1;
+
+	  /* Nonpositive offsets (relative to LIM_ADDR and LIM_BYTE)
+	     of the base, the cursor, and the next line.  */
+	  ptrdiff_t base = start_byte - lim_byte;
+	  ptrdiff_t cursor, next;
+
+	  for (cursor = base; cursor < 0; cursor = next)
+	    {
+              /* The dumb loop.  */
+	      unsigned char *nl = memchr (lim_addr + cursor, '\n', - cursor);
+	      next = nl ? nl - lim_addr : 0;
+
+              if (! nl)
+		break;
+	      next++;
+
+	      if (--count == 0)
+		{
+		  if (bytepos)
+		    *bytepos = lim_byte + next;
+		  return BYTE_TO_CHAR (lim_byte + next);
+		}
+	      if (allow_quit)
+		maybe_quit ();
+            }
+
+	  start_byte = lim_byte;
+	  start = BYTE_TO_CHAR (start_byte);
+        }
+      }
 	}
     }
 

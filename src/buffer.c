@@ -2148,13 +2148,30 @@ rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
    atomically; it is diagnostic, and a relaxed order is enough.  */
 static unsigned int rope_rebuild_count;
 
+/* Section 366: true when B's mirror is built, in step with
+   chars_modiff, and covers exactly the current accessible
+   range.  Narrowing/widening does not bump chars_modiff, so
+   a mirror built for a different range (possibly empty,
+   root nil) can look current while covering the wrong span;
+   the size checks catch that.  Hot readers that must not
+   force a build (find_newline segments) test this first
+   and fall back to the gap when it is false.  */
+bool
+buffer_rope_is_current (struct buffer *b)
+{
+  return (b->text->rope_valid
+	  && b->text->rope_modiff == b->text->chars_modiff
+	  && rope_chars (b->text->rope) == BUF_Z (b) - BUF_BEG (b)
+	  && rope_bytes (b->text->rope)
+	       == BUF_Z_BYTE (b) - BUF_BEG_BYTE (b));
+}
+
 /* Return the rope matching B's current text, rebuilding it if a change
    was not applied incrementally.  */
 Lisp_Object
 buffer_rope_sync (struct buffer *b)
 {
-  if (b->text->rope_valid
-      && b->text->rope_modiff == b->text->chars_modiff)
+  if (buffer_rope_is_current (b))
     return b->text->rope;
 
   __atomic_add_fetch (&rope_rebuild_count, 1, __ATOMIC_RELAXED);
