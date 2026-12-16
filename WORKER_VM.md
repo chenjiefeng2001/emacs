@@ -14684,3 +14684,22 @@ Suites buffer 444/0/1, thread 58/0, coding 9/0.
 Files: `src/character.c` (get-byte via rope),
 `bench/worker_vm/egwalk_getbyterope.el`,
 `bench/worker_vm/egwalk_getbyterope_run.sh` (new).
+
+### 352. Full sweep after getbyterope (2026-12-16)
+
+Capstone pass on current HEAD (after section 351): all
+131 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 130 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 132 includes gc_cost).
+
+New since section 349 and green: egwalk_getbyterope
+(351), bench plus the character.c rope-read wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
