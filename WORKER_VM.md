@@ -14602,3 +14602,22 @@ indent 3/0.
 Files: `src/indent.c` (fast path via biter),
 `bench/worker_vm/egwalk_curcolrope.el`,
 `bench/worker_vm/egwalk_curcolrope_run.sh` (new).
+
+### 349. Full sweep after curcolrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 348): all
+130 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 129 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 131 includes gc_cost).
+
+New since section 347 and green: egwalk_curcolrope
+(348), bench plus the indent.c fast-path wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
