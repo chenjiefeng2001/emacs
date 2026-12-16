@@ -15416,3 +15416,42 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 376. M1 wiring: composition iterator via rope (2026-12-16)
+
+Class-E site (section 292's last non-display,
+non-write entry): find_automatic_composition
+(composite.c) kept a gap pointer cur.p in
+position_record across its walk.  position_record
+gains a rope root; buffer reads go through
+POS_CHAR/POS_BYTE_AT (rope_char_at_byte /
+rope_byte_at), and FORWARD_CHAR/BACKWARD_CHAR lose
+the gap-stop dance in that arm (the mirror is
+contiguous by construction).  String walks keep
+the pointer path verbatim (root nil).  The
+post-Lisp-call re-sync sites re-sync the root
+instead of re-reading BYTE_POS_ADDR.  The rope is
+obtained via buffer_rope_sync (build on demand):
+unlike the per-line hot paths of sections 366/370
+this walk is already the expensive composition
+search, and it re-syncs after every Lisp callback
+anyway.
+
+Batch reachability was established first: with the
+buffer shown in the selected window,
+find-composition-internal drives both static and
+automatic compositions in batch mode.  Bench
+(egwalk_comprope) pins projections that were
+probed pre-change and then A/B'd old-vs-new binary
+(13 lines identical): static composition and its
+start, no composition, automatic combining
+composition (plain, gap-inside, after-gap,
+multibyte tail, narrowed, backward limit), unibyte
+buffer, string argument, and a multi-leaf large
+buffer.  Exact twice.  Suites buffer 444/0/1,
+thread 58/0, coding 9/0.  (No composite test file
+exists in this tree.)
+
+Files: `src/composite.c` (position_record root +
+macros), `bench/worker_vm/egwalk_comprope.el`,
+`bench/worker_vm/egwalk_comprope_run.sh` (new).

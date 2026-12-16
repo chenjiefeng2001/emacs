@@ -1571,35 +1571,65 @@ composition_update_it (struct composition_it *cmp_it, ptrdiff_t charpos, ptrdiff
 struct position_record
 {
   ptrdiff_t pos, pos_byte;
+  /* Section 376 (M1 wiring): buffer reads go through the rope
+     mirror ROOT (p unused there); string reads keep the pointer
+     path (ROOT nil).  */
   unsigned char *p;
+  Lisp_Object root;
 };
+
+#define POS_BYTE_AT(POSITION)					\
+  (NILP ((POSITION).root)					\
+   ? *((POSITION).p)						\
+   : rope_byte_at ((POSITION).root,				\
+		   (POSITION).pos_byte - BEG_BYTE))
+
+#define POS_CHAR(POSITION)					\
+  (NILP ((POSITION).root)					\
+   ? STRING_CHAR ((POSITION).p)					\
+   : rope_char_at_byte ((POSITION).root,				\
+			(POSITION).pos_byte - BEG_BYTE))
 
 /* Update the members of POSITION to the next character boundary.  */
 #define FORWARD_CHAR(POSITION, STOP)					\
   do {									\
     (POSITION).pos++;							\
-    if ((POSITION).pos == (STOP))					\
-      {									\
-	(POSITION).p = GAP_END_ADDR;					\
-	(POSITION).pos_byte = GPT_BYTE;					\
-      }									\
+    if (! NILP ((POSITION).root))					\
+      /* Rope: contiguous by construction, no gap stop.  */		\
+      (POSITION).pos_byte +=						\
+	BYTES_BY_CHAR_HEAD (POS_BYTE_AT (POSITION));			\
     else								\
       {									\
-	(POSITION).pos_byte += BYTES_BY_CHAR_HEAD (*((POSITION).p));	\
-	(POSITION).p += BYTES_BY_CHAR_HEAD (*((POSITION).p));		\
+	if ((POSITION).pos == (STOP))					\
+	  {								\
+	    (POSITION).p = GAP_END_ADDR;					\
+	    (POSITION).pos_byte = GPT_BYTE;				\
+	  }								\
+	else								\
+	  {								\
+	    (POSITION).pos_byte += BYTES_BY_CHAR_HEAD (*((POSITION).p));	\
+	    (POSITION).p += BYTES_BY_CHAR_HEAD (*((POSITION).p));	\
+	  }								\
       }									\
   } while (0)
 
 /* Update the members of POSITION to the previous character boundary.  */
-#define BACKWARD_CHAR(POSITION, STOP)		\
-  do {						\
-    if ((POSITION).pos == (STOP))		\
-      (POSITION).p = GPT_ADDR;			\
-    do {					\
-      (POSITION).pos_byte--;			\
-      (POSITION).p--;				\
-    } while (! CHAR_HEAD_P (*((POSITION).p)));	\
-    (POSITION).pos--;				\
+#define BACKWARD_CHAR(POSITION, STOP)			\
+  do {							\
+    if (! NILP ((POSITION).root))			\
+      do {						\
+	(POSITION).pos_byte--;				\
+      } while (! CHAR_HEAD_P (POS_BYTE_AT (POSITION)));	\
+    else						\
+      {							\
+	if ((POSITION).pos == (STOP))			\
+	  (POSITION).p = GPT_ADDR;			\
+	do {						\
+	  (POSITION).pos_byte--;			\
+	  (POSITION).p--;				\
+	} while (! CHAR_HEAD_P (*((POSITION).p)));	\
+      }							\
+    (POSITION).pos--;					\
   } while (0)
 
 /* Similar to find_composition, but find an automatic composition instead.
@@ -1699,13 +1729,15 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
       tail = ZV;
       stop = GPT;
       cur.pos_byte = CHAR_TO_BYTE (cur.pos);
-      cur.p = BYTE_POS_ADDR (cur.pos_byte);
+      cur.root = buffer_rope_sync (current_buffer);
+      cur.p = NULL;
     }
   else
     {
       head = max (backlim, 0), tail = SCHARS (string), stop = -1;
       cur.pos_byte = string_char_to_byte (string, cur.pos);
       cur.p = SDATA (string) + cur.pos_byte;
+      cur.root = Qnil;
     }
   if (limit < 0)
     /* Finding a composition covering the character after POS is the
@@ -1749,7 +1781,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 
   while (1)
     {
-      c = STRING_CHAR (cur.p);
+      c = POS_CHAR (cur);
       if (! char_composable_p (c))
 	{
 	  if (limit <= pos)	/* case (1)  */
@@ -1758,7 +1790,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 		if (cur.pos <= limit)
 		  return 0;
 		BACKWARD_CHAR (cur, stop);
-		c = STRING_CHAR (cur.p);
+		c = POS_CHAR (cur);
 	      } while (! char_composable_p (c));
 	      fore_check_limit = cur.pos + 1;
 	    }
@@ -1774,7 +1806,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 	{
 	  prev = cur;
 	  BACKWARD_CHAR (cur, stop);
-	  c = STRING_CHAR (cur.p);
+	  c = POS_CHAR (cur);
 	  if (! char_composable_p (c))
 	    {
 	      cur = prev;
@@ -1790,7 +1822,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 	{
 	  Lisp_Object val;
 
-	  c = STRING_CHAR (cur.p);
+	  c = POS_CHAR (cur);
 	  for (val = CHAR_TABLE_REF (Vcomposition_function_table, c);
 	       CONSP (val); val = XCDR (val))
 	    {
@@ -1815,7 +1847,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 		      /* As we have called Lisp, there's a possibility
 			 that buffer/string is relocated.  */
 		      if (NILP (string))
-			cur.p  = BYTE_POS_ADDR (cur.pos_byte);
+			cur.root = buffer_rope_sync (current_buffer);
 		      else
 			cur.p = SDATA (string) + cur.pos_byte;
 		    }
@@ -1833,7 +1865,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 		      if (NILP (string))
 			{
 			  cur.pos_byte = CHAR_TO_BYTE (cur.pos);
-			  cur.p  = BYTE_POS_ADDR (cur.pos_byte);
+			  cur.root = buffer_rope_sync (current_buffer);
 			}
 		      else
 			{
@@ -1859,7 +1891,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
       if (need_adjustment)
 	{
 	  if (NILP (string))
-	    cur.p  = BYTE_POS_ADDR (cur.pos_byte);
+	    cur.root = buffer_rope_sync (current_buffer);
 	  else
 	    cur.p = SDATA (string) + cur.pos_byte;
 	}
