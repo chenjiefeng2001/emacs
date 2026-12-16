@@ -14621,3 +14621,35 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 350. Post-wiring BYTE_POS_ADDR recount, second (2026-12-16)
+
+Recount after sections 330-348: BYTE_POS_ADDR
+occurrences in src/*.c fell 69 -> 51 real sites
+(53 textual, two being comments: buffer.c and the
+section 348 note in indent.c).  Migrated since the
+section 329 recount: base64 x2 (330), process send
+(332), zlib (334), find-charset-region (336),
+detect-coding-region (338), coding checks x4
+(340), replace-match backrefs (342),
+position_indentation x4 (344), libxml parse x2
+(346, incl. the relocation eassert), current-column
+fast path (348).  CHAR_POS_ADDR unchanged at 9;
+BUF_BYTE_ADDRESS unchanged at 13 in src/*.c.
+
+Of the 51, seven count_combining sites are inside
+BYTE_COMBINING_DEBUG and textconv.c is not compiled
+in this build, leaving 43 compiled-in sites:
+display/search engines (xdisp 9 textual, search
+11), write-through B (transpose_regions x6, casify,
+two retained write pointers in subst-char and
+translate-region), composite iterator state (4,
+section 292 class E), and singletons
+(make_buffer_string_both, e_write gap branch,
+decode_eol destination, syntax walks x2, bidi x2,
+insdel x2, casify char-end pointer).  The cold
+span/walk frontier from section 329 is now wired;
+what remains is hot display, the mutation engine,
+and write-side sites.  Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
