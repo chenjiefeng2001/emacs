@@ -14969,3 +14969,36 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 363. Post-wiring recount, third (2026-12-16)
+
+Recount after sections 351-361: BYTE_POS_ADDR in
+src/*.c fell 51 -> 48 real sites (52 textual; four
+are comments: buffer.c, the section 348 indent.c
+note, and the section 359/361 syntax.c notes).
+Migrated since section 350: e_write gap branch
+(355), skip_syntaxes walks (359; 2 BYTE + 2 CHAR
+sites).  CHAR_POS_ADDR is exhausted in src/*.c:
+9 -> 0 real sites (1 textual comment in
+character.c from section 351); its last sites were
+get-byte (351), unencodable-char-position (353),
+and the syntax walkers' limit pointers (359/361).
+BUF_BYTE_ADDRESS unchanged at 13 in src/*.c.
+
+Compiled-in BYTE sites now 40 (48 real minus
+seven BYTE_COMBINING_DEBUG-only count_combining
+sites and textconv.c, not compiled in this build):
+search engines (find_newline memchr loops x5,
+simple_search Boyer-Moore x6), display (xdisp 9
+textual; bidi 2 scanner reads, no batch-callable
+surface), write-through (transpose_regions x6,
+casify x2, retained subst-char/translate-region
+write pointers, make_buffer_string_both's fallback
+memcpy from section 357), composite iterator state
+(4), decode_eol's in-place destination (1), and
+the insdel mutation engine (2).  Every
+cold/moderate reader is now wired; what remains
+is hot display/search, write-side, and engine
+sites.  Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
