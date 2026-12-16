@@ -15176,3 +15176,73 @@ BYTE_COMBINING_DEBUG count_combining sites.
 Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 369. boyer_moore bytepos translation design (audit) (2026-12-16)
+
+Design audit for the largest remaining reader,
+boyer_moore (search.c:1685, called from
+simple_search when the translation criterion
+holds).  No code changes; implementation follows
+as its own slice.
+
+Current shape: an outer segment loop (gap
+contiguity via BUFFER_CEILING_OF/FLOOR_OF plus a
+20000-byte cap) around a BM stride loop over a
+surrogate pointer cursor (p2 = segment base;
+pos = pos_byte + cursor - p2).  On a BM hit, a
+backward match scan re-reads up to dirlen bytes;
+the translated variant additionally tests
+char-head context (cursor == tail_end_ptr or
+CHAR_HEAD_P(cursor[1]), then cursor[0] and
+translate_prev_byte1..3 against cursor[-1..-3]).
+Matches set regs via the position formula
+(pos_byte + cursor - p2 + (forward ? 1-len_byte
+: 0)), resume with cursor += dirlen, or lose
+stride_for_teases on a failed tease.  The
+hard-way clump loop already works in bytepos via
+FETCH_BYTE, proving the state machine is
+bytepos-shaped underneath.
+
+Translation map for a conditional bytepos arm
+(mirror current only, original retained as
+fallback per section 366 discipline):
+* cursor/p2/p_limit/tail_end_ptr become absolute
+  bytepos integers (tail_end already is one);
+  *cursor and cursor[+-k] become rope_byte_at
+  (root, cpos-BEG_BYTE (+k)), guarded at BEG
+  (sentinel -1 for the translate_prev compares;
+  the pointer version reads allocation-before-
+  buffer garbage there, so -1 is strictly saner).
+* Segments collapse to one pass over
+  [pos_byte, lim_byte] with the dirlen-adjusted
+  limit (1953-1969) reduced to min/max against
+  lim_byte; pat/i reset per hit is preserved.
+* The REL_ALLOC recompute block disappears in the
+  bytepos arm (integers cannot be relocated by
+  set_search_regs mallocs).
+* Position/return/resume arithmetic is unchanged
+  with seg_base substituted for p2.
+
+Risks to bench: translated-pattern context checks
+at buffer start (sentinel path), tail_end
+char-head shortcut (cursor[1] must stay
+short-circuited), backward direction's
+(1-len_byte) term, inhibit-changing-match-data
+start/end computation, and resumption after
+teases and after multi-match counts.  Perf
+caveat: per-probe descents are O(depth) vs pointer
+derefs; include an informational latency probe
+(literal search near the end of a 1MB buffer,
+mirror built vs not) before deciding whether the
+bytepos arm stays conditional or becomes primary.
+
+Bench plan (probed pre-change): search-forward/
+backward literal finds and misses, overlapping
+patterns, buffer-start/end patterns, multibyte
+patterns, case-fold translated patterns (trt arm
+with char_base), match-string assertions, n=2/-2
+multi-match, inhibit-changing-match-data,
+narrowed buffer, gap-inside, multi-leaf buffer,
+unibyte buffer.
+
+Files: none (audit; `WORKER_VM.md` records the design).
