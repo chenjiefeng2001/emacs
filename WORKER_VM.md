@@ -15537,3 +15537,42 @@ rope-read wiring; no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 380. Post-wiring recount, fourth; M1 frontier closed (2026-12-16)
+
+Recount after sections 370-378.  BYTE_POS_ADDR in
+src/*.c: 48 textual (4 comments: buffer.c, indent.c,
+syntax.c x2), 44 real sites.  composite.c fell
+4 -> 0 (section 376 wired all of them; the string
+walk has no BYTE_POS_ADDR).  CHAR_POS_ADDR: 0 real
+sites in src/*.c (1 comment, section 351).
+BUF_BYTE_ADDRESS: 13 unchanged.
+
+The 44 by disposition:
+* 17 retained fallbacks of conditionally wired
+  reads (search 11: original BM arm and
+  find_newline/find_newline1 gap loops; insdel 2;
+  bidi 2; xdisp 1; editfns 1 buffer-substring).
+  These execute only when the mirror is not
+  current; the rope arms are the wired paths.
+* 10 write-side (transpose_regions 6, casify 2,
+  subst-char/translate-region retained write
+  pointers 2): mutations of the authoritative gap
+  text, out of M1's read migration by definition
+  (section 299 semantics; the section 357
+  invalidate keeps the mirror honest after them).
+* 8 display sites unreachable in batch (word-wrap
+  macros, category helper, display_count_lines):
+  the section 378 census instrumented all 11 and
+  only 3 fired; wiring unverifiable code here is
+  against the project rule.
+* 7 debug-only (BYTE_COMBINING_DEBUG, not
+  compiled by default), 1 staging pointer
+  (decode_eol, section 374), 1 not compiled
+  (textconv.c, no text conversion in this build).
+
+No compiled-in reader that can be exercised in
+this environment remains unwired.  Audit only;
+no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
