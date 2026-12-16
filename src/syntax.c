@@ -2005,18 +2005,9 @@ skip_chars (bool forwardp, Lisp_Object string, Lisp_Object lim)
     ptrdiff_t start_point = PT;
     ptrdiff_t pos = PT;
     ptrdiff_t pos_byte = PT_BYTE;
-    unsigned char *p = PT_ADDR, *endp, *stop;
-
-    if (forwardp)
-      {
-	endp = (XFIXNUM (lim) == GPT) ? GPT_ADDR : CHAR_POS_ADDR (XFIXNUM (lim));
-	stop = (pos < GPT && GPT < XFIXNUM (lim)) ? GPT_ADDR : endp;
-      }
-    else
-      {
-	endp = CHAR_POS_ADDR (XFIXNUM (lim));
-	stop = (pos >= GPT && GPT > XFIXNUM (lim)) ? GAP_END_ADDR : endp;
-      }
+    ptrdiff_t lim_byte = CHAR_TO_BYTE (XFIXNUM (lim));
+    struct crdt_rope_biter it;
+    Lisp_Object root = buffer_rope_sync (current_buffer);
 
     /* This code may look up syntax tables using functions that rely on the
        gl_state object.  To make sure this object is not out of date,
@@ -2024,144 +2015,79 @@ skip_chars (bool forwardp, Lisp_Object string, Lisp_Object lim)
        We ignore syntax-table text-properties for now, since that's
        what we've done in the past.  */
     SETUP_BUFFER_SYNTAX_TABLE ();
+    crdt_rope_biter_init (&it, root, PT_BYTE - BEG_BYTE);
+
     if (forwardp)
       {
-	if (multibyte)
-	  while (1)
-	    {
-	      int nbytes;
+	/* Section 361 (M1 wiring): bytepos walk over the
+	   rope mirror (was BYTE_POS_ADDR pointers with gap
+	   stops).  The fastmap/range/class checks are
+	   unchanged; first-byte lookups use rope_byte_at.  */
+	while (pos_byte < lim_byte)
+	  {
+	    unsigned char first = rope_byte_at (root, pos_byte - BEG_BYTE);
+	    int nbytes;
 
-	      if (p >= stop)
-		{
-		  if (p >= endp)
-		    break;
-		  p = GAP_END_ADDR;
-		  stop = endp;
-		}
-	      c = string_char_and_length (p, &nbytes);
-	      if (nclasses && in_classes (c, nclasses, classes))
-		{
-		  if (negate)
-		    break;
-		  else
-		    goto fwd_ok;
-		}
+	    c = crdt_rope_biter_next (&it);
+	    nbytes = (it.bytepos + BEG_BYTE) - pos_byte;
+	    if (nclasses && in_classes (c, nclasses, classes))
+	      {
+		if (negate)
+		  break;
+		else
+		  goto fwd_ok;
+	      }
 
-	      if (! fastmap[*p])
-		break;
-	      if (! ASCII_CHAR_P (c))
-		{
-		  /* As we are looking at a multibyte character, we
-		     must look up the character in the table
-		     CHAR_RANGES.  If there's no data in the table,
-		     that character is not what we want to skip.  */
-
-		  /* The following code do the right thing even if
-		     n_char_ranges is zero (i.e. no data in
-		     CHAR_RANGES).  */
-		  for (i = 0; i < n_char_ranges; i += 2)
-		    if (c >= char_ranges[i] && c <= char_ranges[i + 1])
-		      break;
-		  if (!(negate ^ (i < n_char_ranges)))
+	    if (! fastmap[first])
+	      break;
+	    if (multibyte && ! ASCII_CHAR_P (c))
+	      {
+		/* As we are looking at a multibyte character, we
+		   must look up the character in the CHAR_RANGES
+		   table.  The following code does the right thing
+		   even if n_char_ranges is zero.  */
+		for (i = 0; i < n_char_ranges; i += 2)
+		  if (c >= char_ranges[i] && c <= char_ranges[i + 1])
 		    break;
-		}
-	    fwd_ok:
-	      p += nbytes, pos++, pos_byte += nbytes;
-	      rarely_quit (pos);
-	    }
-	else
-	  while (true)
-	    {
-	      if (p >= stop)
-		{
-		  if (p >= endp)
-		    break;
-		  p = GAP_END_ADDR;
-		  stop = endp;
-		}
-
-	      if (nclasses && in_classes (*p, nclasses, classes))
-		{
-		  if (negate)
-		    break;
-		  else
-		    goto fwd_unibyte_ok;
-		}
-
-	      if (!fastmap[*p])
-		break;
-	    fwd_unibyte_ok:
-	      p++, pos++, pos_byte++;
-	      rarely_quit (pos);
-	    }
+		if (!(negate ^ (i < n_char_ranges)))
+		  break;
+	      }
+	  fwd_ok:
+	    pos++, pos_byte += nbytes;
+	    rarely_quit (pos);
+	  }
       }
     else
       {
-	if (multibyte)
-	  while (true)
-	    {
-	      if (p <= stop)
-		{
-		  if (p <= endp)
-		    break;
-		  p = GPT_ADDR;
-		  stop = endp;
-		}
-	      unsigned char *prev_p = p;
-	      do
-		p--;
-	      while (stop <= p && ! CHAR_HEAD_P (*p));
+	while (pos > XFIXNUM (lim))
+	  {
+	    unsigned char first;
 
-	      c = STRING_CHAR (p);
+	    c = crdt_rope_biter_prev (&it);
+	    first = rope_byte_at (root, it.bytepos);
+	    if (nclasses && in_classes (c, nclasses, classes))
+	      {
+		if (negate)
+		  break;
+		else
+		  goto back_ok;
+	      }
 
-	      if (nclasses && in_classes (c, nclasses, classes))
-		{
-		  if (negate)
+	    if (! fastmap[first])
+	      break;
+	    if (multibyte && ! ASCII_CHAR_P (c))
+	      {
+		/* See the comment in the previous similar code.  */
+		for (i = 0; i < n_char_ranges; i += 2)
+		  if (c >= char_ranges[i] && c <= char_ranges[i + 1])
 		    break;
-		  else
-		    goto back_ok;
-		}
-
-	      if (! fastmap[*p])
-		break;
-	      if (! ASCII_CHAR_P (c))
-		{
-		  /* See the comment in the previous similar code.  */
-		  for (i = 0; i < n_char_ranges; i += 2)
-		    if (c >= char_ranges[i] && c <= char_ranges[i + 1])
-		      break;
-		  if (!(negate ^ (i < n_char_ranges)))
-		    break;
-		}
-	    back_ok:
-	      pos--, pos_byte -= prev_p - p;
-	      rarely_quit (pos);
-	    }
-	else
-	  while (true)
-	    {
-	      if (p <= stop)
-		{
-		  if (p <= endp)
-		    break;
-		  p = GPT_ADDR;
-		  stop = endp;
-		}
-
-	      if (nclasses && in_classes (p[-1], nclasses, classes))
-		{
-		  if (negate)
-		    break;
-		  else
-		    goto back_unibyte_ok;
-		}
-
-	      if (!fastmap[p[-1]])
-		break;
-	    back_unibyte_ok:
-	      p--, pos--, pos_byte--;
-	      rarely_quit (pos);
-	    }
+		if (!(negate ^ (i < n_char_ranges)))
+		  break;
+	      }
+	  back_ok:
+	    pos--, pos_byte = it.bytepos + BEG_BYTE;
+	    rarely_quit (pos);
+	  }
       }
 
     SET_PT_BOTH (pos, pos_byte);

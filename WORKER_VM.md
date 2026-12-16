@@ -14922,3 +14922,31 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 361. M1 wiring: skip-chars walks via rope biter (2026-12-16)
+
+Twin of section 359: skip_chars (syntax.c, backing
+skip-chars-forward/backward) walked in both
+directions with PT_ADDR pointers, CHAR_POS_ADDR
+limits and gap stops (four variant loops).  Both
+directions now walk by bytepos over the rope
+mirror (crdt_rope_biter_next/prev), stopping at
+lim_byte; the fastmap first-byte check (now
+rope_byte_at), the CHAR_RANGES gate (still keyed
+on the region-multibyte flag), and the ISO-class
+checks are unchanged in order and meaning.  The
+spec-parsing prologue (ranges, eight-bit
+conversion, classes) is untouched.
+
+Bench (egwalk_skipcharsrope), (return point)
+pairs probed pre-change: letter/digit ranges both
+directions, negation both ways, ISO classes
+([:digit:], [:alpha:], mixed [a-z[:digit:]]),
+multibyte spec char (skip/stop/backward), euro-sign
+spec range walk, limits, at-end, and unibyte
+buffer forward/backward.  Exact twice.  Suites
+buffer 444/0/1, thread 58/0, coding 9/0.
+
+Files: `src/syntax.c` (skip_chars via biter),
+`bench/worker_vm/egwalk_skipcharsrope.el`,
+`bench/worker_vm/egwalk_skipcharsrope_run.sh` (new).
