@@ -15105,3 +15105,25 @@ buffer_rope_is_current),
 `bench/worker_vm/egwalk_findnewlinerope.el`,
 `bench/worker_vm/egwalk_findnewlinerope_run.sh` (new;
 egwalk_newline1rope.el extended).
+
+### 367. Full sweep after findnewlinerope (2026-12-16)
+
+Capstone pass on current HEAD (after section 366): all
+138 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 137 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 139 includes gc_cost).
+
+New since section 365 and green: egwalk_findnewlinerope
+(366), bench plus the conditional leaf-segment wiring
+in search.c and the sync range validation in
+buffer.c; egwalk_ropebare green again under its
+section 125 rebuild accounting.  No regressions
+observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
