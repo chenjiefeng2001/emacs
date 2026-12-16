@@ -15395,3 +15395,24 @@ staging site, and the two uncompiled groups
 no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 375. Full sweep after decode_eol disposition (2026-12-16)
+
+Capstone pass on current HEAD (after section 374): all
+140 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 139 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 141 includes gc_cost).
+
+No new code since section 373; this pass closes the
+341-374 wiring campaign (conditional leaf paths in
+find_newline/find_newline1/boyer_moore, sync range
+validation, count_combining) with no regressions
+observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
