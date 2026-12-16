@@ -15127,3 +15127,52 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 368. M1 frontier assessment: remaining BYTE_POS_ADDR sites (2026-12-16)
+
+Audit of the post-section 363 remainder (48 real
+BYTE_POS_ADDR sites in src/*.c; 40 compiled in
+this build) after sections 364-366: the search
+newline scans are now conditional leaf paths with
+the gap loops retained as fallback when the mirror
+is not current, so textual counts barely moved
+(search.c still 11) while executions changed.
+
+Remaining groups and why each is deferred:
+* simple_search (search.c x6): Boyer-Moore over a
+  surrogate gap pointer with backward match scans
+  reading cursor[-1..-3] and char-head tests
+  against tail_end_ptr.  A leaf-window cursor
+  redesign is needed; per-probe rope descents would
+  blunt the BM skip advantage on the isearch path.
+* Display (xdisp 9 textual, bidi 2): per-glyph
+  redisplay/macros and iterator reads.  No batch
+  surface exercises them here (--without-x, no
+  frame redisplay; the bidi iterator has no Elisp
+  entry in this tree), so they cannot be
+  bench-verified in this environment, and per-glyph
+  descents risk redisplay slowdowns.
+* Mutation engine (insdel count_combining x2):
+  mid-edit reads around the gap during insert/
+  delete; mirror state mid-splice makes rope reads
+  delicate for tiny gain.
+* decode_eol (coding.c x1): detection scan is
+  interleaved with in-place EOL conversion writes
+  on the gap destination arm.
+* Write side (transpose_regions x6, casify x2,
+  retained subst/translate write pointers,
+  make_buffer_string_both fallback x1): section
+  299 pinned splice semantics bench-only; moving
+  writes to insdel replace_range changes undo
+  granularity and marker/property behavior and
+  needs its own design plus undo-focused tests.
+* composite iterator state (x4): struct field
+  type change rippling through composition and
+  display code.
+
+Not compiled here: textconv.c x1 (no text
+conversion support in this build) and the seven
+BYTE_COMBINING_DEBUG count_combining sites.
+Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
