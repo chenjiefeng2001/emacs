@@ -1266,6 +1266,12 @@ bidi_char_at_pos (ptrdiff_t bytepos, const unsigned char *s, bool unibyte)
       if (unibyte)
 	return *s;
     }
+  else if (buffer_rope_is_current (current_buffer)
+	   && !NILP (BVAR (current_buffer, enable_multibyte_characters)))
+    /* Section 378 (M1 wiring): read via the rope mirror (multibyte
+       buffers only, so the decode matches STRING_CHAR exactly).  */
+    return rope_char_at_byte (buffer_rope_sync (current_buffer),
+			      bytepos - BEG_BYTE);
   else
     s = BYTE_POS_ADDR (bytepos);
   return STRING_CHAR (s);
@@ -1398,6 +1404,15 @@ bidi_fetch_char (ptrdiff_t charpos, ptrdiff_t bytepos, ptrdiff_t *disp_pos,
 	      ch = UNIBYTE_TO_CHAR (SREF (string->lstring, bytepos));
 	      *ch_len = 1;
 	    }
+	}
+      else if (buffer_rope_is_current (current_buffer)
+	       && !NILP (BVAR (current_buffer, enable_multibyte_characters)))
+	{
+	  /* Section 378 (M1 wiring): read via the rope mirror.  */
+	  int len;
+	  ch = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+					 bytepos - BEG_BYTE, &len);
+	  *ch_len = len;
 	}
       else
 	{

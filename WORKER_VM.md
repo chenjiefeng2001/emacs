@@ -15474,3 +15474,47 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 378. M1 wiring: display iterator reads via rope (2026-12-16)
+
+Display group, batch-reachable subset.  First an
+instrumented census (temporary fprintf at each of
+the 9 xdisp and 2 bidi sites, run under a batch
+display probe): three sites execute in batch --
+next_element_from_buffer's char fetch (xdisp
+9977), bidi_char_at_pos (1270), bidi_fetch_char
+(1405).  All three now read via the rope mirror
+when it is current (buffer_rope_is_current):
+rope_byte_at first-byte test plus
+rope_char_at_byte_and_len for the multibyte decode,
+or rope_char_at_byte.  The bidi arms are gated on
+a multibyte buffer so the decode matches
+STRING_CHAR exactly (xdisp already branches on
+it->multibyte_p).  Gap code is retained as
+fallback in all three.  The other eight sites
+(word-wrap macros, category helper, display_count_
+lines, and their bidi peers) never fired in batch,
+so they stay deferred with the section 368 note.
+
+The batch surface was established first: with the
+buffer shown in the selected window,
+window-text-pixel-size, line-pixel-height,
+vertical-motion, pos-visible-in-window-p,
+move-point-visually, recenter, scroll-up and
+window-text-height all work in batch mode.
+
+Bench (egwalk_dispreadrope) pins values that were
+probed pre-change and A/B'd old-vs-new binary
+(23 lines identical): the above functions on
+fresh (fallback) and built (rope) mirrors, gap-
+inside positions, multibyte text, a 200-line
+buffer, after edits, and over a combining
+composition, plus an informational latency print
+(window-text-pixel-size over 200 lines with the
+mirror built: ~0.3-0.5 ms in this session).  Exact
+twice.  Suites buffer 444/0/1, thread 58/0,
+coding 9/0, xdisp 11 (10 expected, 1 skipped).
+
+Files: `src/xdisp.c`, `src/bidi.c` (three reads via
+rope), `bench/worker_vm/egwalk_dispreadrope.el`,
+`bench/worker_vm/egwalk_dispreadrope_run.sh` (new).

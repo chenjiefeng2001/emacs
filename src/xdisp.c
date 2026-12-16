@@ -9974,11 +9974,28 @@ next_element_from_buffer (struct it *it)
 	}
 
       /* Get the next character, maybe multibyte.  */
-      p = BYTE_POS_ADDR (IT_BYTEPOS (*it));
-      if (it->multibyte_p && !ASCII_CHAR_P (*p))
-	it->c = string_char_and_length (p, &it->len);
+      /* Section 378 (M1 wiring): read via the rope mirror when it is
+	 current (the hottest display read); gap fallback otherwise,
+	 same conditional discipline as sections 366/370.  */
+      if (buffer_rope_is_current (current_buffer))
+	{
+	  Lisp_Object root = buffer_rope_sync (current_buffer);
+	  ptrdiff_t off = IT_BYTEPOS (*it) - BEG_BYTE;
+	  int first = rope_byte_at (root, off);
+
+	  if (it->multibyte_p && !ASCII_CHAR_P (first))
+	    it->c = rope_char_at_byte_and_len (root, off, &it->len);
+	  else
+	    it->c = first, it->len = 1;
+	}
       else
-	it->c = *p, it->len = 1;
+	{
+	  p = BYTE_POS_ADDR (IT_BYTEPOS (*it));
+	  if (it->multibyte_p && !ASCII_CHAR_P (*p))
+	    it->c = string_char_and_length (p, &it->len);
+	  else
+	    it->c = *p, it->len = 1;
+	}
 
       /* Record what we have and where it came from.  */
       it->what = IT_CHARACTER;
