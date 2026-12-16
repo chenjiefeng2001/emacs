@@ -14556,3 +14556,22 @@ build rebuilt clean with the patched (inert) xml.c.
 Files: `src/xml.c` (parse reads via copy-out),
 `bench/worker_vm/egwalk_xmlrope.el`,
 `bench/worker_vm/egwalk_xmlrope_run.sh` (new).
+
+### 347. Full sweep after xmlrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 346): all
+129 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 128 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 130 includes gc_cost).
+
+New since section 345 and green: egwalk_xmlrope
+(346), bench plus the xml.c copy-out wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
