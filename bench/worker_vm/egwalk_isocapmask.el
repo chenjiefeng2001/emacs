@@ -15,6 +15,8 @@
 ;;   env= (empty): grants nothing, both probes denied;
 ;;   env=publish,deliver: both granted, gate passes;
 ;;   env="publish, deliver": blanks trimmed (239).
+;; Section 343 hardening: poll deadline 20s->30s (same
+;; shared-load spawn stretch as egwalk_isolate).
 
 (require 'cl-lib)
 
@@ -63,7 +65,7 @@ to `process-environment' (nil means inherit unchanged)."
                                out-file "loader")))
          (t0 (float-time)) (status nil))
     (while (and (process-live-p proc)
-                (< (- (float-time) t0) 20))
+                (< (- (float-time) t0) 30))
       (sleep-for 0.01))
     (if (process-live-p proc)
         (progn (delete-process proc) (setq status 'killed))

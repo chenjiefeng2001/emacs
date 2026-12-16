@@ -14445,3 +14445,35 @@ thread 58/0, search 1/0.
 Files: `src/search.c` (idx spans via rope copy),
 `bench/worker_vm/egwalk_replmatchrope.el`,
 `bench/worker_vm/egwalk_replmatchrope_run.sh` (new).
+
+### 343. Full sweep after replmatchrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 342): all
+127 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 126 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 128 includes gc_cost).
+
+Honest note: the first two sweep passes flaked on
+the spawn-deadline benches (egwalk_isolate bad=1,
+once egwalk_isocapmask bad=1) under concurrent
+machine load (load average 4-8 from unrelated work
+elsewhere on this machine; child spawns stretched
+to 3-10s from a ~0.5s baseline, status checks only).
+Both benches' poll deadlines are hardened (isolate
+valid runs 10s->30s, isocapmask 20s->30s; assertions
+unchanged, spin bound untouched), passed standalone
+under load (3x/1x), and this clean rerun records the
+hardened versions.
+
+New since section 341 and green: egwalk_replmatchrope
+(342), bench plus the search.c idx copy-out wiring;
+no regressions observed anywhere.
+
+Files: `bench/worker_vm/egwalk_isolate.el`,
+`bench/worker_vm/egwalk_isocapmask.el` (deadline
+hardening only), `WORKER_VM.md` records the sweep.

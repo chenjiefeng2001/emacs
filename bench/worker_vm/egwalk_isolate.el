@@ -8,6 +8,9 @@
 ;; watchdog after a deadline; the parent stays responsive
 ;; and later valid patches still validate.  Process spawn
 ;; latency is printed (isolation is not free).
+;; Section 343 hardening: valid-run deadlines 10s->30s
+;; (normally ~0.5s; shared-machine load stretched
+;; spawns past 10s, flaking status checks only).
 
 (require 'cl-lib)
 
@@ -108,7 +111,7 @@
   (iso--write-file worker iso--worker-src)
   ;; Valid patch: verdict OK with the applied text's hash.
   (iso--write-file patch-file (format "%S" (list text good)))
-  (pcase-let ((`(,status ,elapsed) (iso--run-worker worker patch-file out-file "check" 10)))
+  (pcase-let ((`(,status ,elapsed) (iso--run-worker worker patch-file out-file "check" 30)))
     (egr--check "iso-valid-status" 0 status)
     (egr--check "iso-valid-verdict"
                 (format "OK %s\n" expected-hash)
@@ -117,7 +120,7 @@
     (princ (format "CRDT|iso|valid-spawn-sec=%.3f\n" elapsed)))
   ;; Malformed patch (out of bounds): REJECT bounds, child exits 0.
   (iso--write-file patch-file (format "%S" (list text '([0 9999 "x"]))))
-  (pcase-let ((`(,status ,_elapsed) (iso--run-worker worker patch-file out-file "check" 10)))
+  (pcase-let ((`(,status ,_elapsed) (iso--run-worker worker patch-file out-file "check" 30)))
     (egr--check "iso-malformed-status" 0 status)
     (egr--check "iso-malformed-verdict" "REJECT bounds\n"
                 (with-temp-buffer (insert-file-contents out-file)
@@ -130,7 +133,7 @@
     (princ (format "CRDT|iso|runaway-killed-sec=%.3f\n" elapsed)))
   ;; Parent still responsive: valid patch validates again.
   (iso--write-file patch-file (format "%S" (list text good)))
-  (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "check" 10)))
+  (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "check" 30)))
     (egr--check "iso-after-kill-status" 0 status)
     (egr--check "iso-after-kill-verdict"
                 (format "OK %s\n" expected-hash)
@@ -139,7 +142,7 @@
   ;; Restricted child: self-limits to publish-only at startup;
   ;; its pdeliver probe is denied in-child, validation still OK.
   (iso--write-file patch-file (format "%S" (list text good)))
-  (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "restricted" 10)))
+  (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "restricted" 30)))
     (egr--check "iso-restricted-status" 0 status)
     (egr--check "iso-restricted-verdict"
                 (format "CAPPROBE denied\nOK %s\n" expected-hash)
@@ -151,12 +154,12 @@
   (let ((prev-verdict (with-temp-buffer (insert-file-contents out-file)
                                         (buffer-string))))
     (iso--write-file patch-file (format "%S" (list text good)))
-    (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "crash" 10)))
+    (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "crash" 30)))
       (egr--check "iso-crash-status" 1 status)
       (egr--check "iso-crash-verdict-untouched" prev-verdict
                   (with-temp-buffer (insert-file-contents out-file)
                                     (buffer-string))))
-    (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "check" 10)))
+    (pcase-let ((`(,status ,_e) (iso--run-worker worker patch-file out-file "check" 30)))
       (egr--check "iso-restart-status" 0 status)
       (egr--check "iso-restart-verdict"
                   (format "OK %s\n" expected-hash)
