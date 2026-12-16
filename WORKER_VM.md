@@ -14653,3 +14653,34 @@ what remains is hot display, the mutation engine,
 and write-side sites.  Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 351. M1 wiring: get-byte reads via rope (2026-12-16)
+
+Next CHAR_POS_ADDR site: Fget_byte's buffer branch
+(character.c) read the target byte via PT_ADDR /
+CHAR_POS_ADDR.  It now reads through the rope
+mirror: rope_byte_at for unibyte buffers,
+rope_char_at_byte feeding the unchanged byte8 /
+ASCII checks for multibyte ones.  Validation and
+error messages are untouched, as is the string
+branch.  One discovered edge, preserved: at the
+very end of the buffer (including empty buffers)
+the old code read the zero byte past the text and
+returns 0; the rope branch returns 0 when bytepos
+reaches Z_BYTE, while a narrowed ZV still reads
+the excluded char (probed 120).
+
+Bench (egwalk_getbyterope), values and error
+messages probed pre-change: multibyte positions
+(97/120, errors for U+00E9/U+20AC, args-out-of-range
+at 0 and ZV, point reads, end/beginning points),
+unibyte raw bytes (97/195/169/120, end 0), byte8
+chars from unibyte text in a multibyte buffer
+(195), narrowed regions (end/beg reads, range
+error with BEGV/ZV in the message), empty buffers
+(0), and string-argument controls.  Exact twice.
+Suites buffer 444/0/1, thread 58/0, coding 9/0.
+
+Files: `src/character.c` (get-byte via rope),
+`bench/worker_vm/egwalk_getbyterope.el`,
+`bench/worker_vm/egwalk_getbyterope_run.sh` (new).

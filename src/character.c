@@ -906,27 +906,38 @@ character is not ASCII nor 8-bit character, an error is signaled.  */)
 {
   int c;
   ptrdiff_t pos;
-  unsigned char *p;
 
   if (NILP (string))
     {
+      ptrdiff_t bytepos;
+      Lisp_Object root;
+
       if (NILP (position))
 	{
-	  p = PT_ADDR;
+	  bytepos = PT_BYTE;
 	}
       else
 	{
 	  EMACS_INT fixed_pos = fix_position (position);
 	  if (! (BEGV <= fixed_pos && fixed_pos < ZV))
 	    args_out_of_range_3 (position, make_fixnum (BEGV), make_fixnum (ZV));
-	  pos = fixed_pos;
-	  p = CHAR_POS_ADDR (pos);
+	  bytepos = CHAR_TO_BYTE (fixed_pos);
 	}
+      /* Section 351 (M1 wiring): read via the rope mirror
+         instead of PT_ADDR/CHAR_POS_ADDR.  At the very end
+         of the buffer the old code read the zero byte past
+         the text; preserve that.  */
+      if (bytepos >= Z_BYTE)
+	return make_fixnum (0);
+      root = buffer_rope_sync (current_buffer);
       if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
-	return make_fixnum (*p);
+	return make_fixnum (rope_byte_at (root, bytepos - BEG_BYTE));
+      c = rope_char_at_byte (root, bytepos - BEG_BYTE);
     }
   else
     {
+      unsigned char *p;
+
       CHECK_STRING (string);
       if (NILP (position))
 	{
@@ -942,8 +953,8 @@ character is not ASCII nor 8-bit character, an error is signaled.  */)
 	}
       if (! STRING_MULTIBYTE (string))
 	return make_fixnum (*p);
+      c = STRING_CHAR (p);
     }
-  c = STRING_CHAR (p);
   if (CHAR_BYTE8_P (c))
     c = CHAR_TO_BYTE8 (c);
   else if (! ASCII_CHAR_P (c))
