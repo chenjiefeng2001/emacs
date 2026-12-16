@@ -14527,3 +14527,32 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 346. M1 wiring: libxml parse copy-out (2026-12-16)
+
+Last class-C span site from section 292's list:
+parse_region (xml.c) handed libxml2 the gap span
+via BYTE_POS_ADDR (move_gap_both made it contiguous
+when the gap was inside).  It now hands over a
+buffer_rope_substring_bytes copy-out (section 330
+helper); the post-parse relocation eassert compares
+against SDATA(src_object).  move_gap_both retained,
+harmless, as in section 338.
+
+The main sweep build has no libxml2 (xml.c is gated
+out), so this was verified on an independent libxml
+build (deleted after; same configure plus
+--with-xml2).  Bench (egwalk_xmlrope), DOMs probed
+pre-change there: simple tree with attribute and
+multibyte text, subregion with entity decoding,
+gap-inside region, malformed and empty regions
+(both nil), comments (kept, and top-level discard),
+HTML mode, multibyte-only text, and a 500-element
+region.  Exact twice on the libxml build; passes
+vacuously where libxml is unavailable.  Suites
+there buffer 444/0/1, thread 58/0, xml 5/0; main
+build rebuilt clean with the patched (inert) xml.c.
+
+Files: `src/xml.c` (parse reads via copy-out),
+`bench/worker_vm/egwalk_xmlrope.el`,
+`bench/worker_vm/egwalk_xmlrope_run.sh` (new).

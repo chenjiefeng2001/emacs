@@ -183,6 +183,7 @@ parse_region (Lisp_Object start, Lisp_Object end, Lisp_Object base_url,
   const char *burl = "";
   ptrdiff_t istart, iend, istart_byte, iend_byte;
   unsigned char *buftext;
+  Lisp_Object src_object = Qnil;
 
   xmlCheckVersion (LIBXML_VERSION);
 
@@ -208,7 +209,12 @@ parse_region (Lisp_Object start, Lisp_Object end, Lisp_Object base_url,
       burl = SSDATA (base_url);
     }
 
-  buftext = BYTE_POS_ADDR (istart_byte);
+  /* Section 346 (M1 wiring): hand libxml a rope
+     copy-out instead of the gap span.  */
+  src_object = buffer_rope_substring_bytes (current_buffer,
+					    istart_byte - BEG_BYTE,
+					    iend_byte - BEG_BYTE);
+  buftext = SDATA (src_object);
 #ifdef REL_ALLOC
   /* Prevent ralloc.c from relocating the current buffer while libxml2
      functions below read its text.  */
@@ -232,7 +238,7 @@ parse_region (Lisp_Object start, Lisp_Object end, Lisp_Object base_url,
   /* If the assertion below fails, malloc was called inside the above
      libxml2 functions, and ralloc.c caused relocation of buffer text,
      so we could have read from unrelated memory.  */
-  eassert (buftext == BYTE_POS_ADDR (istart_byte));
+  eassert (buftext == SDATA (src_object));
 
   if (doc != NULL)
     {
