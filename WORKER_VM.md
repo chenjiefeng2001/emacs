@@ -14703,3 +14703,31 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 353. M1 wiring: unencodable-char-position copy-out (2026-12-16)
+
+Next CHAR_POS_ADDR site group, the twin of section
+340: Funencodable_char_position's buffer branch
+(coding.c) walked the region over CHAR_POS_ADDR
+with a gap stop (4 sites).  It now walks a
+buffer_rope_substring_bytes copy-out (section 330
+helper), stop == pend throughout; the
+charset_map_loaded recompute refreshes p/pend from
+the copy by offset.  String mode is untouched, and
+the count=0 quirk (first hit returned as a
+one-element list) is preserved by construction.
+
+Bench (egwalk_unencrope), positions probed
+pre-change: iso-latin-1 (6), utf-8 (nil), ascii
+(4, count (4 6)), count=0 ((6)), subrange (6),
+empty region (nil), gap-inside region, string
+arguments (4 / (3 4)), ascii-text and unibyte
+early returns, and a 2500-char region with count
+limits ((4 9 14) / (2 4); the section 340 bench's
+control function is now the wired one).  Exact
+twice.  Suites buffer 444/0/1, thread 58/0,
+coding 9/0.
+
+Files: `src/coding.c` (walk via copy-out),
+`bench/worker_vm/egwalk_unencrope.el`,
+`bench/worker_vm/egwalk_unencrope_run.sh` (new).

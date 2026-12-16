@@ -9282,6 +9282,9 @@ to the string and treated as in `substring'.  */)
   Lisp_Object positions;
   ptrdiff_t from, to;
   const unsigned char *p, *stop, *pend;
+  const unsigned char *pbeg;
+  Lisp_Object src_object = Qnil;
+  ptrdiff_t start_byte, end_byte;
   bool ascii_compatible;
 
   setup_coding_system (Fcheck_coding_system (coding_system), &coding);
@@ -9301,12 +9304,15 @@ to the string and treated as in `substring'.  */)
 	  || (ascii_compatible
 	      && (to - from) == (CHAR_TO_BYTE (to) - (CHAR_TO_BYTE (from)))))
 	return Qnil;
-      p = CHAR_POS_ADDR (from);
-      pend = CHAR_POS_ADDR (to);
-      if (from < GPT && to >= GPT)
-	stop = GPT_ADDR;
-      else
-	stop = pend;
+      /* Section 353 (M1 wiring): walk a rope copy-out
+	 instead of the gap span.  */
+      start_byte = CHAR_TO_BYTE (from);
+      end_byte = CHAR_TO_BYTE (to);
+      src_object = buffer_rope_substring_bytes (current_buffer,
+						start_byte - BEG_BYTE,
+						end_byte - BEG_BYTE);
+      p = pbeg = SDATA (src_object);
+      pend = stop = pbeg + (end_byte - start_byte);
     }
   else
     {
@@ -9359,12 +9365,12 @@ to the string and treated as in `substring'.  */)
       from++;
       if (charset_map_loaded && NILP (string))
 	{
-	  p = CHAR_POS_ADDR (from);
-	  pend = CHAR_POS_ADDR (to);
-	  if (from < GPT && to >= GPT)
-	    stop = GPT_ADDR;
-	  else
-	    stop = pend;
+	  ptrdiff_t p_offset = p - pbeg;
+	  ptrdiff_t pend_offset = pend - pbeg;
+
+	  pbeg = SDATA (src_object);
+	  p = pbeg + p_offset;
+	  pend = stop = pbeg + pend_offset;
 	  charset_map_loaded = 0;
 	}
     }
