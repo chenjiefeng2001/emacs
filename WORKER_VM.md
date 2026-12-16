@@ -15518,3 +15518,22 @@ coding 9/0, xdisp 11 (10 expected, 1 skipped).
 Files: `src/xdisp.c`, `src/bidi.c` (three reads via
 rope), `bench/worker_vm/egwalk_dispreadrope.el`,
 `bench/worker_vm/egwalk_dispreadrope_run.sh` (new).
+
+### 379. Full sweep after dispreadrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 378): all
+142 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 141 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 143 includes gc_cost).
+
+New since section 377 and green: egwalk_dispreadrope
+(378), bench plus the xdisp/bidi conditional
+rope-read wiring; no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
