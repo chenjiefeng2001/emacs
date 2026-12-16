@@ -14950,3 +14950,22 @@ buffer 444/0/1, thread 58/0, coding 9/0.
 Files: `src/syntax.c` (skip_chars via biter),
 `bench/worker_vm/egwalk_skipcharsrope.el`,
 `bench/worker_vm/egwalk_skipcharsrope_run.sh` (new).
+
+### 362. Full sweep after skipcharsrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 361): all
+136 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 135 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 137 includes gc_cost).
+
+New since section 360 and green: egwalk_skipcharsrope
+(361), bench plus the syntax.c biter-walk wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
