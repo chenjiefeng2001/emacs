@@ -14731,3 +14731,22 @@ coding 9/0.
 Files: `src/coding.c` (walk via copy-out),
 `bench/worker_vm/egwalk_unencrope.el`,
 `bench/worker_vm/egwalk_unencrope_run.sh` (new).
+
+### 354. Full sweep after unencrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 353): all
+132 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 131 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 133 includes gc_cost).
+
+New since section 352 and green: egwalk_unencrope
+(353), bench plus the coding.c copy-out wiring;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
