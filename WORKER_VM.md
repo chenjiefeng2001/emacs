@@ -14870,3 +14870,36 @@ benches also green.  No regressions observed.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 359. M1 wiring: skip-syntax walks via rope biter (2026-12-16)
+
+Next class-D walks: skip_syntaxes (syntax.c,
+backing skip-syntax-forward/backward) walked with
+BYTE_POS_ADDR pointers, CHAR_POS_ADDR limits and
+gap stops in both directions (the region-based
+multibyte fast path included).  Both directions now
+walk by bytepos over the rope mirror
+(crdt_rope_biter_next/prev, sections 297/301),
+stopping at lim_byte; the char-based
+property-boundary logic (gl_state.e_property,
+update_syntax_table_forward, per-char backward
+updates) is unchanged in shape, with the iterator
+re-initialized/re-seeked after each update call.
+The now-unused region-multibyte flag is gone.
+(First patch attempt hit the identically-shaped
+prologue of neighboring skip_chars; caught by diff
+review, restored, and re-applied scoped to
+skip_syntaxes only.)
+
+Bench (egwalk_skipsyntaxrope), (return point)
+pairs probed pre-change: word/whitespace chains
+both directions, negation, limits both ways,
+digits, multibyte word char, at-end, unibyte
+buffer, and a syntax-table text property honored
+(parse-sexp-lookup-properties t: stops at 0) vs
+ignored (nil: skips 2).  Exact twice.  Suites
+buffer 444/0/1, thread 58/0, coding 9/0.
+
+Files: `src/syntax.c` (skip_syntaxes via biter),
+`bench/worker_vm/egwalk_skipsyntaxrope.el`,
+`bench/worker_vm/egwalk_skipsyntaxrope_run.sh` (new).

@@ -2179,7 +2179,6 @@ skip_syntaxes (bool forwardp, Lisp_Object string, Lisp_Object lim)
   unsigned char fastmap[0400];
   bool negate = 0;
   ptrdiff_t i, i_byte;
-  bool multibyte;
   ptrdiff_t size_byte;
   unsigned char *str;
 
@@ -2199,8 +2198,6 @@ skip_syntaxes (bool forwardp, Lisp_Object string, Lisp_Object lim)
   if (forwardp ? (PT >= XFIXNAT (lim)) : (PT <= XFIXNAT (lim)))
     return make_fixnum (0);
 
-  multibyte = (!NILP (BVAR (current_buffer, enable_multibyte_characters))
-	       && (XFIXNUM (lim) - PT != CHAR_TO_BYTE (XFIXNUM (lim)) - PT_BYTE));
 
   memset (fastmap, 0, sizeof fastmap);
 
@@ -2236,92 +2233,57 @@ skip_syntaxes (bool forwardp, Lisp_Object string, Lisp_Object lim)
     ptrdiff_t start_point = PT;
     ptrdiff_t pos = PT;
     ptrdiff_t pos_byte = PT_BYTE;
-    unsigned char *p, *endp, *stop;
+    ptrdiff_t lim_byte = CHAR_TO_BYTE (XFIXNUM (lim));
+    struct crdt_rope_biter it;
+    Lisp_Object root = buffer_rope_sync (current_buffer);
 
     SETUP_SYNTAX_TABLE (pos, forwardp ? 1 : -1);
+    crdt_rope_biter_init (&it, root, PT_BYTE - BEG_BYTE);
 
     if (forwardp)
       {
+	/* Section 359 (M1 wiring): bytepos walk over the
+	   rope mirror (was BYTE_POS_ADDR pointers with gap
+	   stops).  The char-based property-boundary logic
+	   (pos vs gl_state.e_property, update calls) is
+	   unchanged; the iterator is re-initialized after
+	   each update call, which may allocate.  */
 	while (true)
 	  {
-	    p = BYTE_POS_ADDR (pos_byte);
-	    endp = XFIXNUM (lim) == GPT ? GPT_ADDR : CHAR_POS_ADDR (XFIXNUM (lim));
-	    stop = pos < GPT && GPT < XFIXNUM (lim) ? GPT_ADDR : endp;
-
 	    do
 	      {
-		int nbytes;
-
-		if (p >= stop)
-		  {
-		    if (p >= endp)
-		      goto done;
-		    p = GAP_END_ADDR;
-		    stop = endp;
-		  }
-		if (multibyte)
-		  c = string_char_and_length (p, &nbytes);
-		else
-		  c = *p, nbytes = 1;
+		if (pos_byte >= lim_byte)
+		  goto done;
+		c = crdt_rope_biter_next (&it);
 		if (! fastmap[SYNTAX (c)])
 		  goto done;
-		p += nbytes, pos++, pos_byte += nbytes;
+		pos_byte = it.bytepos + BEG_BYTE;
+		pos++;
 		rarely_quit (pos);
 	      }
 	    while (!parse_sexp_lookup_properties
 		   || pos < gl_state.e_property);
 
 	    update_syntax_table_forward (pos, gl_state.object);
+	    crdt_rope_biter_init (&it, buffer_rope_sync (current_buffer),
+				  pos_byte - BEG_BYTE);
 	  }
       }
     else
       {
-	p = BYTE_POS_ADDR (pos_byte);
-	endp = CHAR_POS_ADDR (XFIXNUM (lim));
-	stop = pos >= GPT && GPT > XFIXNUM (lim) ? GAP_END_ADDR : endp;
-
-	if (multibyte)
+	/* Section 359 (M1 wiring): backward half; the
+	   iterator is re-seeked after each backward table
+	   update, which may allocate.  */
+	while (pos > XFIXNUM (lim))
 	  {
-	    while (true)
-	      {
-		if (p <= stop)
-		  {
-		    if (p <= endp)
-		      break;
-		    p = GPT_ADDR;
-		    stop = endp;
-		  }
-		UPDATE_SYNTAX_TABLE_BACKWARD (pos - 1);
-
-		unsigned char *prev_p = p;
-		do
-		  p--;
-		while (stop <= p && ! CHAR_HEAD_P (*p));
-
-		c = STRING_CHAR (p);
-		if (! fastmap[SYNTAX (c)])
-		  break;
-		pos--, pos_byte -= prev_p - p;
-		rarely_quit (pos);
-	      }
-	  }
-	else
-	  {
-	    while (true)
-	      {
-		if (p <= stop)
-		  {
-		    if (p <= endp)
-		      break;
-		    p = GPT_ADDR;
-		    stop = endp;
-		  }
-		UPDATE_SYNTAX_TABLE_BACKWARD (pos - 1);
-		if (! fastmap[SYNTAX (p[-1])])
-		  break;
-		p--, pos--, pos_byte--;
-		rarely_quit (pos);
-	      }
+	    UPDATE_SYNTAX_TABLE_BACKWARD (pos - 1);
+	    crdt_rope_biter_seek (&it, pos_byte - BEG_BYTE);
+	    c = crdt_rope_biter_prev (&it);
+	    if (! fastmap[SYNTAX (c)])
+	      break;
+	    pos--;
+	    pos_byte = it.bytepos + BEG_BYTE;
+	    rarely_quit (pos);
 	  }
       }
 
