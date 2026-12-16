@@ -15355,3 +15355,43 @@ wiring; no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 374. decode_eol disposition; M1 wiring campaign state (2026-12-16)
+
+Last coding.c site assessed: decode_eol's
+BYTE_POS_ADDR arm is not a buffer-text read.
+decode_coding_object decodes each chunk into a
+staging destination -- gap bytes at dst_pos_byte
+for a buffer destination, a C string otherwise --
+and decode_eol (detection scan, mac in-place
+conversion) runs on those staging bytes before
+insert_from_gap inserts them and signals.  The
+rope mirror therefore cannot answer the detection
+scan even when current: the produced bytes are
+not buffer text yet, on either arm.  The dos
+conversion arm already reads post-insertion
+ranges through del_range_2 signals (section 313).
+Disposition: leave decode_eol unwired by
+construction; the site is a staging pointer, not
+a class-A/C read.
+
+Campaign state after sections 330-372: every
+cold and moderate reader on the section 292 list
+is wired, most unconditionally, the hot ones
+(find_newline, find_newline1, boyer_moore,
+buffer-substring, count_combining) conditionally
+on an already-current mirror with the original
+gap loops retained as fallback -- hence textual
+BYTE_POS_ADDR counts barely moved since section
+363 (52) while executions changed.  CHAR_POS_ADDR
+is exhausted (section 363).  Remaining unwired
+groups are exactly section 368's deferred list
+minus count_combining (done in 372): display
+(xdisp/bidi, no batch surface here), write-side
+(transpose/casify/retained pointers -- section
+299 semantics), composite iterator state, this
+staging site, and the two uncompiled groups
+(textconv, BYTE_COMBINING_DEBUG).  Audit only;
+no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
