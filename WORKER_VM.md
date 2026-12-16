@@ -15576,3 +15576,24 @@ this environment remains unwired.  Audit only;
 no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 381. Full sweep closing the M1 frontier (2026-12-16)
+
+Capstone pass on current HEAD (after section 380): all
+142 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 141 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 143 includes gc_cost).
+
+No new code since section 378.  This closes the
+M1 read-migration frontier: every reader that this
+environment can exercise is wired, with the
+remainder classified and documented (section 380),
+and the full suite is green.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
