@@ -347,7 +347,6 @@ ptrdiff_t
 current_column (void)
 {
   ptrdiff_t col;
-  unsigned char *ptr, *stop;
   bool tab_seen;
   ptrdiff_t post_tab;
   int c;
@@ -377,41 +376,23 @@ current_column (void)
   /* Scan backwards from point to the previous newline,
      counting width.  Tab characters are the only complicated case.  */
 
-  /* Make a pointer for decrementing through the chars before point.  */
-  ptr = BYTE_POS_ADDR (PT_BYTE - 1) + 1;
-  /* Make a pointer to where consecutive chars leave off,
-     going backwards from point.  */
-  if (PT == BEGV)
-    stop = ptr;
-  else if (PT <= GPT || BEGV > GPT)
-    stop = BEGV_ADDR;
-  else
-    stop = GAP_END_ADDR;
-
   col = 0, tab_seen = 0, post_tab = 0;
 
-  while (1)
-    {
-      ptrdiff_t i, n;
-      Lisp_Object charvec;
+  /* Section 348 (M1 wiring): backward bytepos walk over the
+     rope mirror (was a BYTE_POS_ADDR pointer decrement
+     with gap stops).  Unibyte fast path only, so prev
+     steps are single bytes; BEGV is the accessible stop
+     the gap machinery used to provide.  */
+  {
+    struct crdt_rope_biter it;
+    crdt_rope_biter_init (&it, buffer_rope_sync (current_buffer),
+			  PT_BYTE - BEG_BYTE);
+    while (it.bytepos > BEGV_BYTE - BEG_BYTE)
+      {
+	ptrdiff_t i, n;
+	Lisp_Object charvec;
 
-      if (ptr == stop)
-	{
-	  /* We stopped either for the beginning of the buffer
-	     or for the gap.  */
-	  if (ptr == BEGV_ADDR)
-	    break;
-
-	  /* It was the gap.  Jump back over it.  */
-	  stop = BEGV_ADDR;
-	  ptr = GPT_ADDR;
-
-	  /* Check whether that brings us to beginning of buffer.  */
-	  if (BEGV >= GPT)
-	    break;
-	}
-
-      c = *--ptr;
+	c = crdt_rope_biter_prev (&it);
 
       if (dp && VECTORP (DISP_CHAR_VECTOR (dp, c)))
 	{
@@ -444,7 +425,6 @@ current_column (void)
 		   || (c == '\r'
 		       && EQ (BVAR (current_buffer, selective_display), Qt)))
 	    {
-	      ptr++;
 	      goto start_of_line_found;
 	    }
 	  else if (c == '\t')
@@ -467,6 +447,7 @@ current_column (void)
 	    col += (ctl_arrow && c < 0200) ? 2 : 4;
 	}
     }
+  }
 
  start_of_line_found:
 

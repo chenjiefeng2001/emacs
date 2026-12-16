@@ -14575,3 +14575,30 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 348. M1 wiring: current-column unibyte fast path (2026-12-16)
+
+Next class-D site: current_column's unibyte fast
+path (indent.c; plain unibyte buffers only, the
+general path is current_column_1) scanned backward
+from point with a BYTE_POS_ADDR pointer and gap
+stops.  It now walks backward by bytepos over the
+rope mirror (crdt_rope_biter_prev, section 301),
+stopping at BEGV_BYTE; the display-vector inner
+loop, tab/post_tab accounting, and the
+start_of_line_found epilogue are unchanged.
+
+Bench (egwalk_curcolrope), current-column values
+probed pre-change: ascii/tabs/mid-tab points
+(5/17/8), control char with ctl-arrow on/off (4/6),
+raw high bytes from string-as-unibyte (9), DEL (4),
+second line (3), CR with selective-display off/on
+(6/2), point at BEGV (0), tab-only lines (16/8),
+narrowed unibyte buffer (5), display-table setup
+(3), multibyte control via the general path (4).
+Exact twice.  Suites buffer 444/0/1, thread 58/0,
+indent 3/0.
+
+Files: `src/indent.c` (fast path via biter),
+`bench/worker_vm/egwalk_curcolrope.el`,
+`bench/worker_vm/egwalk_curcolrope_run.sh` (new).
