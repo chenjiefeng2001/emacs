@@ -14849,3 +14849,24 @@ subst/translate invalidate), `src/buffer.c`,
 `src/casefiddle.c` (casify invalidate),
 `bench/worker_vm/egwalk_bufsubrope.el`,
 `bench/worker_vm/egwalk_bufsubrope_run.sh` (new).
+
+### 358. Full sweep after bufsubrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 357): all
+134 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 133 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 135 includes gc_cost).
+
+New since section 356 and green: egwalk_bufsubrope
+(357), bench plus the conditional copy-out wiring
+and the in-place-writer invalidate fix; the
+translaterope/substchar/casefiddle/checktrans
+benches also green.  No regressions observed.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
