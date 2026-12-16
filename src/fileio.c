@@ -6034,6 +6034,8 @@ e_write (int desc, Lisp_Object string, ptrdiff_t start, ptrdiff_t end,
   /* We used to have a code for handling selective display here.  But,
      now it is handled within encode_coding.  */
 
+  Lisp_Object ewrite_src = Qnil;
+
   while (start < end)
     {
       if (STRINGP (string))
@@ -6079,27 +6081,49 @@ e_write (int desc, Lisp_Object string, ptrdiff_t start, ptrdiff_t end,
 	    }
 	  else
 	    {
+	      /* Section 355 (M1 wiring): the destination is
+		 the buffer itself, written from a rope
+		 copy-out below, so the gap split is gone;
+		 cap the chunk at E_WRITE_MAX bytes (backed
+		 off to a char boundary), like the encode
+		 path's nchars cap.  */
+	      ptrdiff_t chunk_end_byte = min (end_byte,
+					      start_byte + E_WRITE_MAX);
+
+	      if (chunk_end_byte < end_byte
+		  && !NILP (BVAR (current_buffer,
+				  enable_multibyte_characters)))
+		while (chunk_end_byte > start_byte
+		       && !CHAR_HEAD_P (FETCH_BYTE (chunk_end_byte)))
+		  chunk_end_byte--;
 	      coding->dst_object = Qnil;
 	      coding->dst_pos_byte = start_byte;
-	      if (start >= GPT || end <= GPT)
-		{
-		  coding->consumed_char = end - start;
-		  coding->produced = end_byte - start_byte;
-		}
-	      else
-		{
-		  coding->consumed_char = GPT - start;
-		  coding->produced = GPT_BYTE - start_byte;
-		}
+	      coding->consumed_char = BYTE_TO_CHAR (chunk_end_byte) - start;
+	      coding->produced = chunk_end_byte - start_byte;
 	    }
 	}
 
       if (coding->produced > 0)
 	{
-	  char *buf = (coding->raw_destination ? (char *) coding->destination
-		       : (STRINGP (coding->dst_object)
-			  ? SSDATA (coding->dst_object)
-			  : (char *) BYTE_POS_ADDR (coding->dst_pos_byte)));
+	  char *buf;
+
+	  if (coding->raw_destination)
+	    buf = (char *) coding->destination;
+	  else if (STRINGP (coding->dst_object))
+	    buf = SSDATA (coding->dst_object);
+	  else
+	    {
+	      /* Section 355 (M1 wiring): copy the produced
+		 span out of the rope mirror instead of
+		 writing the gap span directly.  A Lisp
+		 string (not malloc) so a quit during the
+		 write needs no unwind cleanup.  */
+	      ewrite_src = buffer_rope_substring_bytes
+		(current_buffer,
+		 coding->dst_pos_byte - BEG_BYTE,
+		 coding->dst_pos_byte - BEG_BYTE + coding->produced);
+	      buf = SSDATA (ewrite_src);
+	    }
 	  coding->produced -= emacs_write_quit (desc, buf, coding->produced);
 
 	  if (coding->raw_destination)

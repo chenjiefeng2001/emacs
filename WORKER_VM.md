@@ -14750,3 +14750,35 @@ no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 355. M1 wiring: e_write gap branch chunked copy-out (2026-12-16)
+
+Next class-C singleton: e_write (fileio.c, behind
+write-region) wrote buffer destinations straight
+from the gap via BYTE_POS_ADDR, splitting chunks at
+the gap.  Both destination arms now copy out of the
+rope mirror instead: the no-encoding buffer branch
+caps its chunk at E_WRITE_MAX bytes (backed off to
+a char boundary in multibyte buffers, consumed_char
+via BYTE_TO_CHAR) like the encode path's nchars
+cap, and the produced span is written from a
+buffer_rope_substring_bytes string (Lisp storage,
+so a quit during emacs_write_quit needs no unwind
+cleanup; partial-write failure semantics unchanged).
+The string and raw-malloc destination arms are
+untouched.
+
+Bench (egwalk_ewriterope), file bytes probed
+pre-change: no-conversion (ascii, unibyte raw
+bytes, subset, empty, gap-inside), utf-8 and
+iso-8859-1 encoding (incl. the unencodable euro
+sign dropped to a space), append mode, a 9,000,000
+byte write (hash pinned), a 1.8MB utf-8 write
+(hash pinned), and an 8MiB-boundary write whose
+cap lands mid-character (hash pinned; exercises
+the backoff).  Exact twice.  Suites buffer 444/0/1,
+thread 58/0, coding 9/0.
+
+Files: `src/fileio.c` (chunked copy-out writes),
+`bench/worker_vm/egwalk_ewriterope.el`,
+`bench/worker_vm/egwalk_ewriterope_run.sh` (new).
