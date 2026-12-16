@@ -2200,6 +2200,18 @@ buffer_rope_drop (struct buffer *b)
   b->text->rope_before_valid = false;
 }
 
+/* Section 357: drop the mirror without rebuilding.  In-place
+   writers (subst-char-in-region, casify) change bytes in the
+   gap without bumping chars_modiff past a mirror built
+   mid-loop by their rope reads, so after_change's dedupe
+   gate can leave a stale mirror marked current; those
+   writers call this after their final signal.  */
+void
+buffer_rope_invalidate (struct buffer *b)
+{
+  buffer_rope_drop (b);
+}
+
 /* Apply one completed change to the rope.  CHARPOS is the change start
    in characters, LENDEL the number of characters deleted, LENINS the
    number inserted.  Called by signal_after_change, before any Lisp
@@ -2228,7 +2240,10 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
      rope_modiff to the current chars_modiff; a genuine new edit
      always bumps chars_modiff before signaling, so equality
      here means this signal is already reflected in the rope.
-     (WORKER_VM.md section 125.)  */
+     (WORKER_VM.md section 125.)  In-place writers that
+     change bytes without a post-build modiff bump
+     (subst-char-in-region, casify) must invalidate
+     explicitly instead (section 357).  */
   if (b->text->rope_modiff == b->text->chars_modiff)
     return;
 

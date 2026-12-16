@@ -1610,10 +1610,27 @@ make_buffer_string_both (ptrdiff_t start, ptrdiff_t start_byte,
   else
     result = make_uninit_string (end - start);
 
-  size = end0 - beg0;
-  memcpy (SDATA (result), BYTE_POS_ADDR (beg0), size);
-  if (beg1 != -1)
-    memcpy (SDATA (result) + size, BEG_ADDR + beg1, end1 - beg1);
+  /* Section 357 (M1 wiring): when the rope mirror is
+     already built and current, copy out of it; forcing
+     a build here would tax the hottest substring path
+     (first display of every buffer), so the gap memcpy
+     remains as the fallback.  The copy allocates
+     nothing (cached sync), so SDATA(result) cannot
+     move under it.  */
+  if (current_buffer->text->rope_valid
+      && current_buffer->text->rope_modiff
+           == current_buffer->text->chars_modiff)
+    buffer_rope_copy_bytes (current_buffer,
+			    start_byte - BEG_BYTE,
+			    end_byte - BEG_BYTE,
+			    SDATA (result));
+  else
+    {
+      size = end0 - beg0;
+      memcpy (SDATA (result), BYTE_POS_ADDR (beg0), size);
+      if (beg1 != -1)
+	memcpy (SDATA (result) + size, BEG_ADDR + beg1, end1 - beg1);
+    }
 
   /* If desired, update and copy the text properties.  */
   if (props)
@@ -2442,6 +2459,9 @@ Both characters must have the same length of multi-byte form.  */)
 #endif
       signal_after_change (changed,
 			   last_changed - changed, last_changed - changed);
+      /* Section 357: our in-place writes may have bypassed
+	 the mirror splice (see buffer_rope_invalidate).  */
+      buffer_rope_invalidate (current_buffer);
       update_compositions (changed, last_changed, CHECK_ALL);
     }
 
@@ -2697,6 +2717,11 @@ It returns the number of characters changed.  */)
       pos++;
     }
 
+  /* Section 357: same-length translations write in place
+     past a mirror built mid-loop (see
+     buffer_rope_invalidate).  */
+  if (characters_changed)
+    buffer_rope_invalidate (current_buffer);
   return make_fixnum (characters_changed);
 }
 

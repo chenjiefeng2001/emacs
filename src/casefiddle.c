@@ -573,6 +573,9 @@ casify_region (enum case_action flag, Lisp_Object b, Lisp_Object e)
   if (start >= 0)
     {
       signal_after_change (start, end - start - added, end - start);
+      /* Section 357: same-length in-place writes may have
+	 bypassed the mirror splice (see buffer_rope_invalidate).  */
+      buffer_rope_invalidate (current_buffer);
       update_compositions (start, end, CHECK_ALL);
     }
 #ifdef HAVE_TREE_SITTER

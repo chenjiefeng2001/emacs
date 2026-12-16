@@ -14801,3 +14801,51 @@ wiring; no regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 357. M1 wiring: buffer-substring via live mirror (2026-12-16)
+
+make_buffer_string_both (editfns.c) now copies out
+of the rope mirror when it is already built and
+current (rope_valid and rope_modiff in step);
+otherwise the gap memcpy remains.  Forcing a build
+here would tax the hottest substring path (first
+display of every buffer), so this wiring is
+conditional by design.  The copy allocates nothing
+(cached sync), so SDATA(result) cannot move under
+it; text-property copying after the copy is
+unchanged.
+
+Wiring exposed a latent mirror bug: the in-place
+writers subst-char-in-region, casify and
+translate-region read the mirror mid-loop (sections
+311/315/317) after modify_text's modiff bump, so
+the mirror is rebuilt pristine; their same-length
+writes then bump nothing, and
+buffer_rope_after_change's dedupe gate (section
+125) leaves the stale mirror marked current.
+Coding suites caught it first (translator helpers:
+3 unexpected).  Fix: new buffer_rope_invalidate
+(buffer.c/h) drops the mirror without rebuilding;
+the three writers call it after their final signal
+(translate only when characters_changed).
+Transpose_regions needs none: it reads no rope
+mid-loop, so its splice applies.
+
+Bench (egwalk_bufsubrope), values probed
+pre-change on both paths: fresh-buffer fallback
+substrings/whole/reversed, built-mirror reads,
+edits after build, 4800-char gap-inside substring,
+text properties, unibyte bytes, narrowed region,
+empty buffer, plus mirror-consistency after
+subst-char/casify/translate (prebuilt- and
+mid-loop-built mirrors).  Exact twice after the
+fix; translaterope/substchar/casefiddle benches
+also green.  Suites buffer 444/0/1, thread 58/0,
+coding 9/0 (3 unexpected before the fix).
+
+Files: `src/editfns.c` (conditional copy-out,
+subst/translate invalidate), `src/buffer.c`,
+`src/buffer.h` (buffer_rope_invalidate),
+`src/casefiddle.c` (casify invalidate),
+`bench/worker_vm/egwalk_bufsubrope.el`,
+`bench/worker_vm/egwalk_bufsubrope_run.sh` (new).
