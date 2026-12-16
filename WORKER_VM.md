@@ -14477,3 +14477,32 @@ no regressions observed anywhere.
 Files: `bench/worker_vm/egwalk_isolate.el`,
 `bench/worker_vm/egwalk_isocapmask.el` (deadline
 hardening only), `WORKER_VM.md` records the sweep.
+
+### 344. M1 wiring: position_indentation bytepos loop (2026-12-16)
+
+Next class-D site: position_indentation (indent.c,
+backing current-indentation) walked the line's
+leading whitespace with BYTE_POS_ADDR pointers,
+ceiling/gap stops, and PTR_BYTE_POS conversions
+(4 sites).  It now loops on bytepos over the rope
+mirror (section 325 helpers): rope_byte_at for the
+space/tab/0240 bytes, rope_char_at_byte_and_len for
+the multibyte category-space case (was
+FETCH_MULTIBYTE_CHAR).  skip_invisible boundaries
+stay char-based and unchanged; the root is
+re-synced after each boundary call.  The walk
+covers one line's indent prefix only.
+
+Bench (egwalk_posindentrope), values probed
+pre-change: spaces/tabs (4/9/16), tab-width=4 (5),
+empty and whitespace-only lines, third-line and
+mid-line points, U+2003/U+3000/U+00A0 leads (all 0;
+category check unchanged), invisible leading
+spaces/tab (2/0/2), 100-space indent, CR first,
+unibyte buffer (8), narrowed region (4).  Exact
+twice.  Suites buffer 444/0/1, thread 58/0,
+coding 9/0.
+
+Files: `src/indent.c` (bytepos loop),
+`bench/worker_vm/egwalk_posindentrope.el`,
+`bench/worker_vm/egwalk_posindentrope_run.sh` (new).

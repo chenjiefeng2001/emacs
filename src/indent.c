@@ -1022,79 +1022,61 @@ Text that has an invisible property is considered as having width 0, unless
 static ptrdiff_t
 position_indentation (ptrdiff_t pos_byte)
 {
-  register ptrdiff_t column = 0;
+  ptrdiff_t column = 0;
   int tab_width = SANE_TAB_WIDTH (current_buffer);
-  register unsigned char *p;
-  register unsigned char *stop;
-  unsigned char *start;
+  bool multibyte = ! NILP (BVAR (current_buffer, enable_multibyte_characters));
+  Lisp_Object root = buffer_rope_sync (current_buffer);
   ptrdiff_t next_boundary_byte = pos_byte;
-  ptrdiff_t ceiling = next_boundary_byte;
 
-  p = BYTE_POS_ADDR (pos_byte);
-  /* STOP records the value of P at which we will need
-     to think about the gap, or about invisible text,
-     or about the end of the buffer.  */
-  stop = p;
-  /* START records the starting value of P.  */
-  start = p;
+  /* Section 344 (M1 wiring): bytepos loop over the rope
+     mirror, replacing the gap-pointer walk (with its
+     ceiling/gap stops).  The walk covers only the
+     leading whitespace of one line; skip_invisible
+     boundaries are char-based and unchanged, and the
+     root is re-synced after each boundary call (it
+     may allocate).  */
   while (1)
     {
-      while (p == stop)
+      unsigned char byte;
+
+      if (pos_byte == ZV_BYTE)
+	return column;
+      if (pos_byte == next_boundary_byte)
 	{
-	  ptrdiff_t stop_pos_byte;
-
-	  /* If we have updated P, set POS_BYTE to match.
-	     The first time we enter the loop, POS_BYTE is already right.  */
-	  if (p != start)
-	    pos_byte = PTR_BYTE_POS (p);
-	  /* Consider the various reasons STOP might have been set here.  */
-	  if (pos_byte == ZV_BYTE)
-	    return column;
-	  if (pos_byte == next_boundary_byte)
-	    {
-	      ptrdiff_t next_boundary;
-	      ptrdiff_t pos = BYTE_TO_CHAR (pos_byte);
-	      pos = skip_invisible (pos, &next_boundary, ZV, Qnil);
-	      pos_byte = CHAR_TO_BYTE (pos);
-	      next_boundary_byte = CHAR_TO_BYTE (next_boundary);
-	    }
-	  if (pos_byte >= ceiling)
-	    ceiling = BUFFER_CEILING_OF (pos_byte) + 1;
-	  /* Compute the next place we need to stop and think,
-	     and set STOP accordingly.  */
-	  stop_pos_byte = min (ceiling, next_boundary_byte);
-	  /* The -1 and +1 arrange to point at the first byte of gap
-	     (if STOP_POS_BYTE is the position of the gap)
-	     rather than at the data after the gap.  */
-
-	  stop = BYTE_POS_ADDR (stop_pos_byte - 1) + 1;
-	  p = BYTE_POS_ADDR (pos_byte);
+	  ptrdiff_t pos = BYTE_TO_CHAR (pos_byte);
+	  ptrdiff_t next_boundary;
+	  pos = skip_invisible (pos, &next_boundary, ZV, Qnil);
+	  pos_byte = CHAR_TO_BYTE (pos);
+	  next_boundary_byte = CHAR_TO_BYTE (next_boundary);
+	  root = buffer_rope_sync (current_buffer);
+	  continue;
 	}
-      switch (*p++)
+
+      byte = rope_byte_at (root, pos_byte - BEG_BYTE);
+      switch (byte)
 	{
 	case 0240:
-	  if (! NILP (BVAR (current_buffer, enable_multibyte_characters)))
+	  if (multibyte)
 	    return column;
 	  FALLTHROUGH;
 	case ' ':
 	  column++;
+	  pos_byte++;
 	  break;
 	case '\t':
 	  column += tab_width - column % tab_width;
+	  pos_byte++;
 	  break;
 	default:
-	  if (ASCII_CHAR_P (p[-1])
-	      || NILP (BVAR (current_buffer, enable_multibyte_characters)))
+	  if (ASCII_CHAR_P (byte) || !multibyte)
 	    return column;
 	  {
-	    int c;
-	    pos_byte = PTR_BYTE_POS (p - 1);
-	    c = FETCH_MULTIBYTE_CHAR (pos_byte);
+	    int c, len;
+	    c = rope_char_at_byte_and_len (root, pos_byte - BEG_BYTE, &len);
 	    if (CHAR_HAS_CATEGORY (c, ' '))
 	      {
 		column++;
-		pos_byte += next_char_len (pos_byte);
-		p = BYTE_POS_ADDR (pos_byte);
+		pos_byte += len;
 	      }
 	    else
 	      return column;
@@ -1102,6 +1084,7 @@ position_indentation (ptrdiff_t pos_byte)
 	}
     }
 }
+
 
 /* Test whether the line beginning at POS is indented beyond COLUMN.
    Blank lines are treated as if they had the same indentation as the
