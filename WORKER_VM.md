@@ -15284,3 +15284,22 @@ search 1/0; egwalk_searchrope green twice.
 Files: `src/search.c` (boyer_moore_rope +
 dispatch), `bench/worker_vm/egwalk_bmrope.el`,
 `bench/worker_vm/egwalk_bmrope_run.sh` (new).
+
+### 371. Full sweep after bmrope (2026-12-16)
+
+Capstone pass on current HEAD (after section 370): all
+139 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 138 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 140 includes gc_cost).
+
+New since section 367 and green: egwalk_bmrope
+(370), bench plus the search.c bytepos BM arm;
+no regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
