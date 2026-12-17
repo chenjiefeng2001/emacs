@@ -16107,3 +16107,44 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 396. Incremental symbol index prototype (2026-12-18)
+
+Section 85.2 first slice, Elisp only.  A lightweight
+definition/reference index over a buffer, maintained
+incrementally from edits: entries are (POS KIND .
+SYMBOL) in position order, KIND `def' for a symbol
+right after a def* head on its line (string-prefix
+check, no point motion) and `ref' otherwise;
+`syntax-ppss' skips strings and comments (the corpus
+is in `emacs-lisp-mode', whose syntax table makes
+`;' and `"' meaningful -- fundamental mode does not).
+
+An update takes the affected old line window
+[RBEG ROLD) captured BEFORE the edit (old coordinates
+cannot be reconstructed afterwards -- the first
+prototype tripped on exactly that), drops entries
+inside it, shifts the tail by the length delta,
+rescans [RBEG ROLD+DELTA) and merges.  The window is
+line-aligned so no token is split.
+
+Invariant checked after each of 60 seeded random
+whole-line edits (insert a form line, insert a comment
+line, delete a line): the incremental index equals a
+from-scratch rebuild exactly.  Measured on the 1221-
+line corpus: 1804 entries (200 defs, 1600 refs), full
+build 110-131 ms, per-edit update below the printed
+0.01 ms resolution, memory-info delta printed
+(informational; heap total unchanged, free count
+moves by up to tens of KB).
+
+Scope honestly: whole-line edits only -- a partial
+edit that changes the string/comment context of the
+tail needs damage propagation (rescan until the
+syntax state stabilizes), documented as the next
+step; single-buffer, no workers, no tree-sitter, and
+the "index" is a sorted list with linear queries, not
+a vector index.
+
+Files: `bench/worker_vm/egwalk_semindex.el`,
+`bench/worker_vm/egwalk_semindex_run.sh`.
