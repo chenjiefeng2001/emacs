@@ -15917,3 +15917,45 @@ GC or weak references).
 
 Files: none (verification matrix; `WORKER_VM.md`
 records the results).
+
+### 390. Visual-line scene anchors (2026-12-17)
+
+Section 85.1 follow-up on section 383's prototype:
+anchor mapping over real visual layout semantics.
+Rows are now VISUAL rows (START-BYTE END-BYTE
+DISPLAY-WIDTH) produced by soft-wrapping at a
+display width 10 with a per-character width
+function: CJK double width, tab to the next tab
+stop, `invisible` text property (zero width),
+`display` string replacement (full replacement
+width at the run start, zero after), and overlay
+before-string width at the overlay start.  byte->
+node, node->byte, node->char and display-col are
+defined over these rows.
+
+Invariants checked (egwalk_anchors2): exact
+roundtrip at every character boundary and monotone
+ordering over three texts (plain wrap, multibyte
+wrap, tabs); display column agreement between the
+row-builder bookkeeping and a direct walk (same
+width function, so this checks wrapping, not two
+independent width models); hit-test char
+agreement; invisible-run byte mapping intact with
+total width 17 for 23 chars (six invisible);
+display replacement total width 10 ("ab" + "LONGER"
++ "cd" region collapsed); overlay before-string
+width 2 added at its start without changing byte
+mapping; and a concurrency check where a worker
+thread maps the frozen scene while the main thread
+inserts and deletes in the live buffer -- the
+worker's map equals the precomputed one and the
+live buffer did change.
+
+Scope honestly: a prototype mapping layer, not a
+renderer; widths follow Emacs char-width plus the
+properties modeled, not full display engine
+semantics (no bidi reordering, no line-prefix,
+no fringe/wrap glyphs).  Exact twice.
+
+Files: `bench/worker_vm/egwalk_anchors2.el`,
+`bench/worker_vm/egwalk_anchors2_run.sh`.
