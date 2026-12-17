@@ -16148,3 +16148,23 @@ a vector index.
 
 Files: `bench/worker_vm/egwalk_semindex.el`,
 `bench/worker_vm/egwalk_semindex_run.sh`.
+
+### 397. Full sweep after semindex (2026-12-18)
+
+Capstone pass on current HEAD (after section 396): all
+150 egwalk_*_run.sh runners at defaults (cancel at
+reduced env; soak at its 30 s bound), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 149
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 151
+includes gc_cost).
+
+New since section 395 and green: egwalk_semindex
+(396), the incremental symbol index prototype.  No
+regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
