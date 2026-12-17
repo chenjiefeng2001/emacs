@@ -16168,3 +16168,52 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 398. Index damage propagation for arbitrary edits (2026-12-18)
+
+Section 396's documented limitation closed: the
+prototype indexer now handles edits of any shape, not
+just whole lines.  Per line it also keeps the parse
+state ((IN-STRING . IN-COMMENT)) at line start; after
+an edit it rescans lines forward and compares each new
+line state with the old state of the correspondingly
+shifted line, stopping at the first equal state -- the
+tail provably parses identically from there.  Matching
+only starts once the scanned line begins at or after
+the new edit end and corresponds to an old line past
+the edited window; a line-start state is unaffected by
+edits inside its line, so earlier matches would be
+coincidental.  Entries are then dropped in the
+affected window, the tail is shifted by the byte delta,
+and the window is rescanned and merged.  The rescan
+start is captured BEFORE the edit (old coordinates
+cannot be reconstructed afterwards).
+
+Undo is the one exception: it can change text anywhere,
+so the prototype resets to a full rebuild after an undo
+(documented; an undo-aware indexer would map undo
+entries back to windows).
+
+Invariant after each of 60 seeded random edits of any
+shape (short inserts, deletes, replaces, quote-breaking
+text, multiline forms): both the entry list and the
+state list equal a from-scratch rebuild exactly.  Three
+consecutive runs green; measured on the 1204-line
+corpus: 1804 entries (200 defs, 1600 refs), full build
+638-850 ms, per-edit update ~0.02-0.04 ms.
+
+Development notes (honest): several bench-side bugs were
+found and fixed on the way (state matching inside the
+edit window, line indices drifting after edits, and
+syntax-ppss moving point, which invalidated a (point)
+comparison in the loop).  The underlying Emacs
+behaviour was correct each time.
+
+Scope: still single-buffer Elisp with a sorted list and
+linear queries; context-changing edits are supported,
+multi-line strings included, but the tail rescan can in
+the worst case reach the buffer end (an unterminated
+quote does).
+
+Files: `bench/worker_vm/egwalk_semindex.el` (states,
+damage propagation, arbitrary-edit cases).
