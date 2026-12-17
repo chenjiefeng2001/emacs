@@ -16465,3 +16465,24 @@ anchors2 / ptyrope all bad=0, hybrid bad=3 as by
 design, no eassert.  The checking tree is scratch
 and was not kept; its configuration is reproducible
 from this section.
+
+### 406. Full sweep after the checking-net fixes (2026-12-18)
+
+Capstone pass on current HEAD (after section 405):
+all 152 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 151
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 153
+includes gc_cost).  The fiber benches and
+egwalk_replayring are all green, confirming the
+section 405 staticpro fixes did not disturb the
+bfiber roots or the BLV registry.
+
+No regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
