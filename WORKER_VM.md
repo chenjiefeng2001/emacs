@@ -16305,3 +16305,33 @@ No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 402. display_count_lines reachability census (2026-12-18)
+
+Closes the open question on the last four compiled-in
+xdisp BYTE_POS_ADDR sites (display_count_lines,
+29973/29974/30013/30014; section 368 deferred them as
+"cannot be bench-verified here").  An instrumented
+build (temporary fprintf at each site) was run under a
+batch probe designed to force logical line counting:
+vertical-motion, pos-visible-in-window-p and
+window-text-pixel-size over invisible text
+properties, selective display, and a narrowed view --
+the paths that route through
+display_count_lines_logically/visually.
+
+Result: zero hits at all four sites.  In batch mode
+there is no real redisplay and the logical-counting
+helpers are not entered by these functions, so the
+sites are unreachable in this environment by
+construction, not merely untested.  Disposition stands
+as in section 368: deferred until a display-capable
+host can exercise redisplay; wiring unverifiable
+display code would violate the project's verification
+rule.
+
+The instrumented tree was reverted and rebuilt to the
+repository state (egwalk_dispreadrope green after).
+Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
