@@ -15959,3 +15959,41 @@ no fringe/wrap glyphs).  Exact twice.
 
 Files: `bench/worker_vm/egwalk_anchors2.el`,
 `bench/worker_vm/egwalk_anchors2_run.sh`.
+
+### 391. Replay memory accounting and cross-thread recording (2026-12-17)
+
+Section 86.1 follow-up on section 386's prototype,
+two verifiable increments:
+
+1. The recorder no longer captures full-text states:
+   state capture moved behind ttreplay-capture-states
+   (verification only; the exported package never
+   contained them).  The package is
+   [FORMAT INITIAL (BEG OLD NEW)...], so its memory
+   is O(changed bytes).  Measured in the bench on a
+   300-edit session over a 2000-char buffer: printed
+   package 6356 bytes against 586506 bytes for the
+   naive per-edit full-state total (~1/92), while
+   forward replay still equals the final text and
+   the ratio check is a real assertion, not a print.
+   Backward K-step replay keeps working from the
+   deltas alone (it rebuilds final and inverts K
+   records), already covered by section 386's chain
+   check.
+2. Edits made from a worker thread are recorded: the
+   modification hooks run in the editing thread under
+   the global lock, the pending/delta state stays
+   consistent for a single editing thread, and the
+   exported package replays the threaded session
+   exactly (forward replay equals the final buffer,
+   more than 20 records).  This is the first
+   cross-thread input to the replay log; the full
+   cross-worker recorder (channel delivery order,
+   eg-walker causal order) remains out of scope as
+   stated in section 386.
+
+Exact twice.  Suites are covered by the following
+sweep.
+
+Files: `bench/worker_vm/egwalk_ttreplay.el` (state
+capture optional, memory accounting, threaded case).

@@ -34,6 +34,10 @@
 (defvar ttr--on nil)
 (defvar ttr--pending nil)   ; stack of (BEG END OLD-TEXT)
 (defvar ttr--rec nil)       ; newest-first (BEG OLD NEW)
+;; Section 391: full-text states are verification-only (the
+;; package never contains them); the recorder itself is
+;; O(changed bytes).
+(defvar ttr--capture-states nil)
 (defvar ttr--states nil)    ; newest-first full texts (states[0] = final)
 (defvar ttr--initial nil)
 
@@ -50,8 +54,9 @@
       (unless (and (= obeg beg) (= oend (+ beg oldlen)))
         (error "ttr: mismatched change pair"))
       (push (vector beg old new) ttr--rec)
-      (push (buffer-substring-no-properties (point-min) (point-max))
-            ttr--states))))
+      (when ttr--capture-states
+        (push (buffer-substring-no-properties (point-min) (point-max))
+              ttr--states)))))
 
 (defun ttr--start ()
   (setq ttr--initial (buffer-substring-no-properties (point-min) (point-max))
@@ -110,6 +115,7 @@
 
 (with-temp-buffer
   (insert "start line\n")
+  (setq ttr--capture-states t)
   (ttr--start)
   (goto-char (point-max))
   (insert "alpha ")
@@ -157,5 +163,65 @@
                   (condition-case nil
                       (progn (ttr--to-final pkg3) nil)
                     (error t))))))
+
+;; Section 391: package memory is O(changed bytes), not
+;; O(edits x text).  A 300-edit session over a 2000-char
+;; buffer: printed package size vs the naive per-edit
+;; full-state total.
+(with-temp-buffer
+  (insert (make-string 2000 ?x))
+  (setq ttr--capture-states nil)
+  (ttr--start)
+  (let ((seed 12345))
+    (dotimes (_ 300)
+      (setq seed (mod (+ (* seed 1103515245) 12345) 2147483648))
+      (let* ((len (buffer-size))
+             (pos (1+ (mod (ash seed -8) len))))
+        (goto-char pos)
+        (pcase (mod seed 3)
+          (0 (insert "AB"))
+          (1 (delete-char (min 3 (- (point-max) pos))))
+          (_ (insert (string (+ ?a (mod seed 26)))))))))
+  (ttr--stop)
+  (let* ((pkg (ttr--package))
+         (final (buffer-substring-no-properties (point-min) (point-max)))
+         (pkg-bytes (string-bytes (prin1-to-string pkg)))
+         (naive-bytes (with-temp-buffer
+                        (insert (aref pkg 1))
+                        (let ((sum 0))
+                          (dotimes (i (ttr--nsteps pkg))
+                            (let* ((r (aref (aref pkg 2) i))
+                                   (beg (aref r 0))
+                                   (old (aref r 1))
+                                   (new (aref r 2)))
+                              (goto-char beg)
+                              (delete-region beg (+ beg (length old)))
+                              (insert new)
+                              (setq sum (+ sum (buffer-size)))))
+                          sum))))
+    (egr--check "ttreplay-mem-forward" final (ttr--to-final pkg))
+    (egr--check "ttreplay-mem-ratio" t (< pkg-bytes (/ naive-bytes 10)))
+    (princ (format "CRDT|ttreplay|pkg-bytes=%d|naive-bytes=%d\n"
+                   pkg-bytes naive-bytes))))
+
+;; Section 391: edits made from a worker thread are recorded
+;; (hooks run under the global lock) and replay exactly.
+(with-temp-buffer
+  (insert "threaded base text\n")
+  (ttr--start)
+  (let ((th (make-thread
+             (lambda ()
+               (dotimes (i 40)
+                 (goto-char (point-max))
+                 (insert (format "t%d " i))
+                 (when (> (point-max) 60)
+                   (goto-char 1)
+                   (delete-char 2)))))))
+    (thread-join th))
+  (ttr--stop)
+  (let* ((pkg (ttr--package))
+         (final (buffer-substring-no-properties (point-min) (point-max))))
+    (egr--check "ttreplay-thread-forward" final (ttr--to-final pkg))
+    (egr--check "ttreplay-thread-nonempty" t (> (ttr--nsteps pkg) 20))))
 
 (princ (format "CRDT|done|bad=%d\n" egr--bad))
