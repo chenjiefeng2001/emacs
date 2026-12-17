@@ -15725,3 +15725,41 @@ prototype with measured numbers.
 
 Files: `bench/worker_vm/egwalk_warmsnap.el`,
 `bench/worker_vm/egwalk_warmsnap_run.sh`.
+
+### 385. Bytecode dispatch lookup cost probe (2026-12-17)
+
+Section 84.1 audit, measured before designing a PIC.
+`egwalk_bcdispatch.el` times a 3M-iteration bytecode
+loop over a constant, a buffer-local-aware global
+variable read (the Bvarref fast path), and an
+explicit (symbol-value) call, three runs:
+
+  const loop          0.3-0.4 us/iteration
+  global variable read 0.6-0.7 us/iteration
+  symbol-value call    0.9-1.0 us/iteration
+
+Reading: the whole variable access costs ~0.3 us
+over the constant loop, and the existing fast path
+(redirect check plus direct cell read) is already
+most of that; a PIC would add a validity check and
+could shave only a fraction.  Leaving the cache and
+calling a function costs another ~0.3 us.  So the
+per-iteration budget is dominated by interpreter
+dispatch itself, not by variable lookup -- a
+concrete argument that PIC work alone buys little
+and that real headroom needs compiled tiers (a JIT),
+which is a multi-week project, not a session slice.
+
+Where a PIC would sit if pursued: the Bvarref
+case in exec_byte_code's computed-goto dispatch,
+keyed on the bytecode vector slot, with entries
+{redirect kind, value, invalidation stamp}.  MPS
+constraints from this project apply: no static
+Lisp_Object caches without staticpro plus a guard
+(section 244), per-thread tables only, and
+invalidation on set_internal/trapped writes.
+No code changes; numbers only, as measured in this
+session on a shared machine.
+
+Files: `bench/worker_vm/egwalk_bcdispatch.el`,
+`bench/worker_vm/egwalk_bcdispatch_run.sh`.
