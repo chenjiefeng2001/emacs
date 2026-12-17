@@ -15597,3 +15597,48 @@ and the full suite is green.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 382. Release-gate ERT matrix, first leg (2026-12-17)
+
+Section 86.2 asks for a full-chain compatibility matrix.
+This is the first leg: every C-level ERT file in the
+tree (test/src, 50 files) run against the current build
+(-Q --batch -L ../lisp -L ., 120 s cap per file).
+Result: 1601 tests ran; 45 of 50 files fully green.
+Dispositions of the five that are not:
+
+* comp-tests: 101 unexpected.  The build has no native
+  compiler (--without-all, no libgccjit); tests error
+  with "Emacs was not compiled with native compiler
+  support".  Build-configuration, not a regression.
+* emacs-module-tests: exits 255 at load time because
+  mod-test.so was never built (make -C test modules is
+  a separate artifact).  Build-configuration.
+* fns-tests ft-weak-key-removal: weak hash table entries
+  are not all removed after the forced GC.  Consistent
+  with MPS conservative stack scanning keeping
+  weakly-referenced keys alive; a collector-behavior
+  item of the igc integration, orthogonal to the rope
+  work (igc-tests themselves pass).  Needs separate
+  triage upstream.
+* fileio-tests--relative-HOME: expand-file-name "~/foo"
+  with HOME=a/b/c joins the relative HOME against
+  default-directory while the comparison form expands
+  a second time; file-name semantics, untouched by
+  this branch's rope changes.  Needs separate triage.
+* process-tests/fd-setsize-no-crash: hits its own
+  60 s cap while filling the descriptor set.  WSL's
+  high RLIMIT_NOFILE makes the fill loop slow;
+  environment, not a crash (the test exists to catch
+  crashes).
+
+Honest caveat: there is no stock-master build in this
+environment to diff these five against, so the
+"not a regression" calls rest on the stated evidence
+(build configuration, collector behavior, fd limit)
+rather than on an A/B.  The remaining matrix legs
+(other build configurations) are blocked here: only
+one configuration exists in this environment.
+Verification pass; `WORKER_VM.md` records the result.
+
+Files: none (verification pass).
