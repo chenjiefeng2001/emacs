@@ -15642,3 +15642,43 @@ one configuration exists in this environment.
 Verification pass; `WORKER_VM.md` records the result.
 
 Files: none (verification pass).
+
+### 383. Bidirectional scene anchors prototype (2026-12-17)
+
+Section 85.1 prototype, Elisp only (the rich scene
+renderer itself has no backend in this environment;
+what is defined and checked is the anchor contract
+a renderer would consume).  `egwalk_anchors.el`
+extends the section 83 Display Scene format with
+per-row absolute byte offsets and implements the
+two-way mapping:
+
+* byte->node: buffer byte offset -> (ROW . BYTE-COL),
+  rows covering [START, START+LEN] with the newline
+  at START+LEN; end of text is the canonical
+  (NROWS . 0); non-character-boundary offsets map
+  to nil;
+* node->byte / node->char: back to the byte offset
+  and to the buffer char position (point-like).
+
+Invariants checked over four texts (multibyte with
+e-acute, euro and CJK; plain ASCII; a leading
+combining char; trailing newline): exact roundtrip
+at every character boundary in both directions,
+node identity exactly at boundary columns and nil at
+mid-character columns, monotone ordering, frozen-
+scene stability across live edits after the scene is
+built (the remote-client contract: the frozen tuple
+is unaffected by later buffer mutation), click-style
+node->char landing on the character the frozen row
+shows, and row/end-anchor shape (4 rows for the
+4-line text; end anchor at total bytes).
+
+Scope honestly: this is the mapping layer, not the
+interactive canvas; no glyph nodes, no mouse
+resolution over rendered objects, no C change.
+It advances section 85.1's rope-byte <-> scene-node
+correspondence to a tested contract.
+
+Files: `bench/worker_vm/egwalk_anchors.el`,
+`bench/worker_vm/egwalk_anchors_run.sh`.
