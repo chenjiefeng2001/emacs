@@ -15682,3 +15682,46 @@ correspondence to a tested contract.
 
 Files: `bench/worker_vm/egwalk_anchors.el`,
 `bench/worker_vm/egwalk_anchors_run.sh`.
+
+### 384. Warm workspace dump/restore prototype (2026-12-17)
+
+Section 84.2 prototype using machinery the tree
+already has: pdumper mmaps a dumped Emacs image,
+so the question is whether a *warm session state*
+(loaded features, user data) can be dumped at
+runtime and restored in a fresh process.
+`egwalk_warmsnap.el` runs both ends as subprocesses
+(dump-emacs-portable exits the process):
+a child loads cl-lib, builds a 20000-entry data
+structure, dumps; a second child starts with
+--dump-file and asserts the payload length and the
+feature came back; a third child attempts to dump
+a buffer-snapshot object.
+
+Measured in this environment: dump ~1.0-1.3 s,
+dump file ~18 MB, restore child to checked state
+~20 ms; the earlier manual probe also showed
+restored startup at 0.43 s per run vs 0.58 s for
+plain -Q (10 runs each).  Buffers are not part of
+pdumper state (documented limitation), so only
+Lisp-level warm state is captured.
+
+The interesting interaction with M1: dumping a
+CRDT snapshot is rejected today -- "unsupported
+object type in dump: pseudovector type 34"
+(PVEC_BUFFER_SNAPSHOT).  Warm-snapshotting CRDT
+state therefore needs a pdumper dump handler for
+that pvec (and its rope root); the bench asserts
+the current rejection so the limitation is visible
+and the check fails loudly once a handler exists.
+That handler is the concrete next step, not done
+here (pdumper internals plus MPS relocation rules
+need their own slice).
+
+Scope honestly: full dump only (not incremental),
+Lisp state only, no worker pool or tree-sitter
+cache, and no production integration - a
+prototype with measured numbers.
+
+Files: `bench/worker_vm/egwalk_warmsnap.el`,
+`bench/worker_vm/egwalk_warmsnap_run.sh`.
