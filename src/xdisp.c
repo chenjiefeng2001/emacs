@@ -539,6 +539,20 @@ static void restore_frame_selected_window (Lisp_Object);
    or string character, is a space or a TAB character.  This is used
    to determine where word wrapping can occur.  */
 
+/* Section 403 (M1 wiring): byte at IT's byte position, read through
+   the rope mirror when it is current (word-wrap decisions consult it
+   per character); gap fallback otherwise.  */
+static inline int
+it_bytepos_byte (struct it *it)
+{
+  ptrdiff_t bytepos = IT_BYTEPOS (*it);
+
+  if (buffer_rope_is_current (current_buffer))
+    return rope_byte_at (buffer_rope_sync (current_buffer),
+			 bytepos - BEG_BYTE);
+  return *BYTE_POS_ADDR (bytepos);
+}
+
 #define IT_DISPLAYING_WHITESPACE(it)					\
   ((it->what == IT_CHARACTER && (it->c == ' ' || it->c == '\t'))	\
    || ((STRINGP (it->string)						\
@@ -548,8 +562,8 @@ static void restore_frame_selected_window (Lisp_Object);
 	   && (it->s[IT_BYTEPOS (*it)] == ' '				\
 	       || it->s[IT_BYTEPOS (*it)] == '\t'))			\
        || (IT_BYTEPOS (*it) < ZV_BYTE					\
-	   && (*BYTE_POS_ADDR (IT_BYTEPOS (*it)) == ' '			\
-	       || *BYTE_POS_ADDR (IT_BYTEPOS (*it)) == '\t'))))
+	   && (it_bytepos_byte (it) == ' '				\
+	       || it_bytepos_byte (it) == '\t'))))
 
 /* These are the category sets we use.  They are defined by
    kinsoku.el and characters.el.  */
@@ -568,7 +582,7 @@ it_char_has_category(struct it *it, int cat)
   else if (it->s)
     ch = it->s[IT_BYTEPOS (*it)];
   else if (IT_BYTEPOS (*it) < ZV_BYTE)
-    ch = *BYTE_POS_ADDR (IT_BYTEPOS (*it));
+    ch = it_bytepos_byte (it);
 
   if (ch == 0)
     return false;
@@ -29983,6 +29997,59 @@ display_count_lines (ptrdiff_t start_byte,
 
   if (count > 0)
     {
+      /* Section 403 (M1 wiring): when the mirror is current, scan
+	 rope-leaf segments instead of gap-ceiling segments; the
+	 counting semantics (newline, CR under selective display,
+	 byte position after the counted newline) are unchanged.
+	 The gap loop remains as fallback.  */
+      if (buffer_rope_is_current (current_buffer))
+	{
+	  Lisp_Object root = buffer_rope_sync (current_buffer);
+
+	  while (start_byte < limit_byte)
+	    {
+	      struct crdt_rope_biter it;
+	      ptrdiff_t seg_end, pos;
+
+	      crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
+	      seg_end = min (limit_byte,
+			     BEG_BYTE + it.leaf_start + SBYTES (it.leaf));
+	      pos = start_byte;
+	      while (pos < seg_end)
+		{
+		  if (selective_display)
+		    {
+		      while (pos < seg_end
+			     && rope_byte_at (root, pos - BEG_BYTE) != '\n'
+			     && rope_byte_at (root, pos - BEG_BYTE) != 015)
+			pos++;
+		      if (pos >= seg_end)
+			break;
+		    }
+		  else
+		    {
+		      unsigned char *p = SDATA (it.leaf)
+			+ (pos - BEG_BYTE - it.leaf_start);
+		      unsigned char *nl = memchr (p, '\n', seg_end - pos);
+
+		      if (!nl)
+			{
+			  pos = seg_end;
+			  break;
+			}
+		      pos = (nl - SDATA (it.leaf)) + it.leaf_start + BEG_BYTE;
+		    }
+		  pos++;
+		  if (--count == 0)
+		    {
+		      *byte_pos_ptr = pos;
+		      return orig_count;
+		    }
+		}
+	      start_byte = seg_end;
+	    }
+	}
+      else
       while (start_byte < limit_byte)
 	{
 	  ceiling =  BUFFER_CEILING_OF (start_byte);

@@ -16335,3 +16335,59 @@ repository state (egwalk_dispreadrope green after).
 Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 403. Display group via a PTY host (2026-12-18)
+
+Section 402 showed the remaining display sites are
+unreachable in batch "by construction"; this section
+builds the PTY host those sites actually need and
+wires what it proves reachable.  Automation:
+script(1) runs `emacs -nw' on a pseudo terminal
+(stty 80x24, TERM=xterm-256color), the probe drives
+redisplay (word-wrap text, invisible text, display
+replacement, overlay before-string, a stretch, bidi
+text, recenter, vertical-motion, pos-visible,
+window-text-pixel-size), then kills Emacs.
+
+Instrumented census over all 11 display sites under
+that real TTY frame: xdisp 551/552 (word-wrap
+whitespace, 1222 hits each), 29990/29991
+(display_count_lines forward, 5 each), 9993 (780)
+and bidi 1420 (912) -- so display_count_lines IS
+reachable with a display, unlike in batch.  Sites
+not hit by this probe: 571 (category helper), 30030/
+30031 (backward count), 33078 (stretch pixel width),
+1276 (bidi byte read).
+
+Wiring: a new helper it_bytepos_byte (xdisp.c) reads
+the byte at IT's byte position through the rope
+mirror when it is current, gap fallback otherwise;
+the word-wrap macro's two reads and the category
+helper's read use it.  display_count_lines' forward
+loop now scans rope-leaf segments when the mirror is
+current (memchr inside the leaf, selective-display
+branch kept, counting semantics unchanged), with the
+original gap loop retained.  9993/1420 were already
+wired in section 378.  The category-helper site was
+not hit by the census but is the identical helper
+read verified at 551/552; the others stay unwired and
+documented.
+
+Equivalence: old vs new binary terminal output is
+byte-identical (cmp) for the scripted session in both
+fresh and pre-built mirror states, and a same-binary
+double run is identical too (the capture is
+deterministic).
+
+Bench (egwalk_ptyrope, permanent regression net;
+environment-robust rather than a golden hash):
+session completes, two runs byte-identical, an extra
+inserted character changes the output (content
+sensitivity), the display property's replacement
+appears, and the invisible first word does not.
+Skips (passes) where script(1) is missing.
+
+Files: `src/xdisp.c` (it_bytepos_byte, display_
+count_lines forward leaf scan), `bench/worker_vm/
+egwalk_ptyrope.el`, `bench/worker_vm/
+egwalk_ptyrope_run.sh` (new).
