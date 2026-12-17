@@ -2184,6 +2184,10 @@ buffer_rope_sync (struct buffer *b)
   return root;
 }
 
+/* Section 400: number of records currently in the replay ring
+   (the ring itself is the `crdt-replay-log' Lisp variable).  */
+static ptrdiff_t replay_count;
+
 /* Record that the gap buffer is about to change.  Called by
    signal_before_change after the user's before-change hooks ran.  */
 void
@@ -2316,6 +2320,27 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
 
   b->text->rope = joined;
   b->text->rope_modiff = b->text->chars_modiff;
+  /* Section 400 (M1/86.1 C follow-up): record the splice in the
+     replay ring.  The deleted and inserted rope roots are kept
+     alive by the ring (the immutable version chain), so a later
+     replay can re-apply or invert the edit without text copies.
+     Only successful incremental splices are recorded.  */
+  if (replay_limit > 0 && !replay_inhibit)
+    {
+      Lisp_Object rec
+	= list4 (make_fixnum (charpos),
+		 NILP (BVAR (b, enable_multibyte_characters)) ? Qnil : Qt,
+		 middle, inserted);
+      Vreplay_log = Fcons (rec, Vreplay_log);
+      if (++replay_count > replay_limit)
+	{
+	  Lisp_Object tail = Vreplay_log;
+	  for (ptrdiff_t k = 1; k < replay_limit; k++)
+	    tail = XCDR (tail);
+	  XSETCDR (tail, Qnil);
+	  replay_count = replay_limit;
+	}
+    }
   /* Refresh the before-record (see the note at function entry)
      so a following chunk of the same operation, or a later
      bare after-change, can apply incrementally as long as the
@@ -6411,6 +6436,53 @@ diagnostics.  */)
 {
   CHECK_BUFFER_SNAPSHOT (snapshot);
   return make_fixnum (rope_leaf_count (XBUFFER_SNAPSHOT (snapshot)->rope));
+}
+
+/* Section 400: materialize REC's deleted (FIELD 2) or inserted
+   (FIELD 3) text.  Roots are immutable rope trees kept alive by the
+   ring, so this is a pure read.  */
+static Lisp_Object
+replay_record_text (Lisp_Object rec, ptrdiff_t field)
+{
+  CHECK_CONS (rec);
+  Lisp_Object root = XCAR (Fcdr (Fcdr (rec)));
+  if (field == 3)
+    root = XCAR (Fcdr (Fcdr (Fcdr (rec))));
+  bool mb = !NILP (XCAR (Fcdr (rec)));
+  return rope_substring (root, 0, rope_chars (root), mb);
+}
+
+DEFUN ("crdt--replay-clear", Freplay_clear, Sreplay_clear, 0, 0, 0,
+       doc: /* Empty the replay ring (see `crdt-replay-log').  */)
+  (void)
+{
+  Vreplay_log = Qnil;
+  replay_count = 0;
+  return Qnil;
+}
+
+DEFUN ("crdt--replay-pos", Freplay_pos, Sreplay_pos, 1, 1, 0,
+       doc: /* Return REC's buffer character position.  */)
+  (Lisp_Object rec)
+{
+  CHECK_CONS (rec);
+  return XCAR (rec);
+}
+
+DEFUN ("crdt--replay-deleted-text", Freplay_deleted_text,
+       Sreplay_deleted_text, 1, 1, 0,
+       doc: /* Return the text REC deleted, as a string.  */)
+  (Lisp_Object rec)
+{
+  return replay_record_text (rec, 2);
+}
+
+DEFUN ("crdt--replay-inserted-text", Freplay_inserted_text,
+       Sreplay_inserted_text, 1, 1, 0,
+       doc: /* Return the text REC inserted, as a string.  */)
+  (Lisp_Object rec)
+{
+  return replay_record_text (rec, 3);
 }
 
 DEFUN ("buffer-snapshot-valid-p", Fbuffer_snapshot_valid_p,
@@ -11123,6 +11195,23 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
+  defsubr (&Sreplay_clear);
+  defsubr (&Sreplay_pos);
+  defsubr (&Sreplay_deleted_text);
+  defsubr (&Sreplay_inserted_text);
+  DEFVAR_LISP ("crdt-replay-log", Vreplay_log,
+	       doc: /* Replay ring of rope splices, newest record first.
+Each record is (CHARPOS MULTIBYTE DELETED-ROPE INSERTED-ROPE): the
+immutable rope roots of one successful incremental edit splice, kept
+alive by the ring.  See `crdt--replay-deleted-text' and
+`crdt--replay-inserted-text'.  Bounded by `crdt-replay-limit'.  */);
+  DEFVAR_INT ("crdt-replay-limit", replay_limit,
+	      doc: /* Maximum replay-ring records kept; 0 disables
+recording.  */);
+  replay_limit = 64;
+  DEFVAR_BOOL ("crdt-replay-inhibit", replay_inhibit,
+	       doc: /* Non-nil suppresses replay-ring recording (set while
+replaying a package).  */);
   defsubr (&Sbuffer_owner_vm);
   defsubr (&Sset_buffer_owner_vm);
   defsubr (&Sbuffer_published_snapshot);

@@ -16237,3 +16237,51 @@ No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 400. C replay ring over immutable rope roots (2026-12-18)
+
+The C follow-up promised in section 386.
+buffer_rope_after_change now records each
+successful incremental splice in a bounded ring:
+records are (CHARPOS MULTIBYTE DELETED-ROPE
+INSERTED-ROPE), newest first, where the two roots
+are the very rope trees the splice computed -- the
+ring keeps them alive (the immutable version
+chain), so replay needs no text copies.  Ring
+storage is the Lisp variable crdt-replay-log
+(GC-traced, per the VM-globals convention of this
+build, section 244 discipline); crdt-replay-limit
+(default 64, 0 disables) bounds it and
+crdt-replay-inhibit suppresses recording during a
+replay.  Lisp API: crdt--replay-clear (also resets
+the ring), crdt--replay-pos,
+crdt--replay-deleted-text / -inserted-text
+(materialize a root on demand, multibyteness from
+the record).
+
+Bench (egwalk_replayring): a six-edit session
+(ascii insert, multibyte insert, mid-buffer delete,
+replacement, tail insert, cross-newline delete) is
+recorded; the ring holds seven records -- splices,
+not Lisp calls: the multibyte insert is two
+splices -- then replaying the package into a fresh
+buffer reproduces the final text exactly, the same
+holds after a forced garbage-collect (roots are
+properly traced), stepping back K records for
+every K equals replaying the first N-K, back to
+the initial text, and materialized text keeps
+multibyteness.  A bound check with limit 4 over 10
+edits keeps exactly the newest 4 records.  Exact
+twice.  Suites buffer 444/0/1, thread 58/0,
+coding 9/0.
+
+Scope honestly: records only successful
+incremental splices (a dropped mirror or the
+duplicate-signal dedupe skips recording), the ring
+is a global session log rather than per-buffer or
+per-worker, and it is a debugging facility, not an
+undo replacement.
+
+Files: `src/buffer.c` (ring, accessors, defvars),
+`bench/worker_vm/egwalk_replayring.el`,
+`bench/worker_vm/egwalk_replayring_run.sh` (new).
