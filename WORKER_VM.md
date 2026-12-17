@@ -16285,3 +16285,23 @@ undo replacement.
 Files: `src/buffer.c` (ring, accessors, defvars),
 `bench/worker_vm/egwalk_replayring.el`,
 `bench/worker_vm/egwalk_replayring_run.sh` (new).
+
+### 401. Full sweep after the C replay ring (2026-12-18)
+
+Capstone pass on current HEAD (after section 400):
+all 151 egwalk_*_run.sh runners at defaults
+(cancel at reduced env; soak at its 30 s bound),
+the full gc_cost bench, and fresh buffer/thread
+suites.  Result identical pattern to prior
+sweeps: 150 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 152 includes gc_cost).
+
+New since section 399 and green: egwalk_replayring
+(400), bench plus the buffer.c replay ring.
+No regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
