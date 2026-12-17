@@ -2036,7 +2036,6 @@ DEFUN ("crdt--bfiber-new", Fcrdt__bfiber_new, Scrdt__bfiber_new, 1, 1, 0,
   if (!crdt_bfiber_roots_init)
     {
       crdt_bfiber_roots = make_vector (2 * CRDT_BFIBER_MAX, Qnil);
-      staticpro (&crdt_bfiber_roots);
       crdt_bfiber_roots_init = true;
     }
   for (int i = 0; i < CRDT_BFIBER_MAX; i++)
@@ -2420,6 +2419,13 @@ syms_of_bytecode (void)
   defsubr (&Scrdt__bfiber_resume);
   defsubr (&Scrdt__bfiber_free);
 	defsubr (&Scrdt__bfiber_schedule);
+
+  /* Section 405: register the fiber root vector here, not lazily.
+     pdumper restores STATICVEC from the dump, so a lazy staticpro
+     guarded by a C bool would register the same address twice after
+     any dump/restore (the bool is not dumped).  */
+  crdt_bfiber_roots = Qnil;
+  staticpro (&crdt_bfiber_roots);
 
 #ifdef BYTE_CODE_METER
 

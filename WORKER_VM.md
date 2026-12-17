@@ -16412,3 +16412,56 @@ No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 405. Checking build net; two lazy-staticpro dump bugs fixed (2026-12-18)
+
+Wave 1 item: a full Checking build as the safety net
+before any M2 write-side work.  Findings, in order:
+
+1. libgccjit still blocked: sudo with the provided
+   password was rejected twice ("Sorry, try again"),
+   so no native-comp build; nothing installed.
+2. --enable-checking=structs fails to compile:
+   CHECK_STRUCTS hashes are stale since section 169
+   (first error: "struct thread_state changed" in
+   igc.c).  Regenerating the hash set is its own task.
+3. --enable-checking=yes (eassert active) initially
+   died during bootstrap with "staticvec[i] !=
+   varaddress" in staticpro.  Root cause: lazy
+   staticpro calls guarded by C bools.  pdumper
+   restores STATICVEC from the dump, but the guards
+   are not dumped, so after any dump/restore the same
+   address is registered twice -- silent without
+   checking, fatal with it.  This is the section 244
+   discipline applied to static roots: registration
+   must happen unconditionally at syms_of_* time.
+   Fixed in this section:
+   * data.c: blv_registry (BLV cache registry) now
+     registered in syms_of_data;
+   * buffer.c: process capability mask and the three
+     fiber symbols registered in syms_of_buffer;
+   * bytecode.c: crdt_bfiber_roots registered in
+     syms_of_bytecode (the vector creation stays
+     lazy).
+   hbfont.c has the same pattern
+   (canonical_combining_class_table) but is not
+   compiled in this build; left unchanged and noted.
+
+After the fixes the Checking build completes and the
+net is green on the classic-GC configuration: buffer
+444/0/1, thread 58/0 (18 skipped), coding 9/0, and
+dispreadrope / replayring / semindex / anchors /
+anchors2 / ptyrope all bad=0; hybrid bad=3 as by
+design.  No eassert fired anywhere.
+
+MPS configuration (the production one): after make
+clean and reconfigure with --with-mps
+--enable-checking=yes,glyphs the build completes --
+it previously died at loadup with the same staticpro
+assertion, confirming the root cause -- and the same
+net is green: buffer 444/0/1, thread 58/0, coding
+9/0, dispreadrope / replayring / semindex / anchors /
+anchors2 / ptyrope all bad=0, hybrid bad=3 as by
+design, no eassert.  The checking tree is scratch
+and was not kept; its configuration is reproducible
+from this section.

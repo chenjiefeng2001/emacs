@@ -177,7 +177,6 @@ blv_vm_cache_for (struct Lisp_Buffer_Local_Value *blv)
    fresh entry blv_vm_cache_for would create anyway, so
    symbols never registered need no clone.  */
 static Lisp_Object blv_registry;
-static bool blv_registry_init;
 
 static void
 blv_vm_cache_register (Lisp_Object symbol)
@@ -185,12 +184,6 @@ blv_vm_cache_register (Lisp_Object symbol)
   struct Lisp_Buffer_Local_Value *blv = SYMBOL_BLV (XSYMBOL (symbol));
   if (blv->in_registry)
     return;
-  if (!blv_registry_init)
-    {
-      blv_registry = Qnil;
-      staticpro (&blv_registry);
-      blv_registry_init = true;
-    }
   blv_registry = Fcons (symbol, blv_registry);
   blv->in_registry = true;
 }
@@ -4290,6 +4283,14 @@ void
 syms_of_data (void)
 {
   Lisp_Object error_tail, arith_tail, recursion_tail;
+
+  /* Section 405: register the BLV cache registry here, not lazily at
+     first use.  pdumper restores STATICVEC from the dump, so a lazy
+     staticpro guarded by a C bool would register the same address a
+     second time after any dump/restore (the bool is not dumped) --
+     harmless without checking, fatal with ENABLE_CHECKING.  */
+  blv_registry = Qnil;
+  staticpro (&blv_registry);
 
   DEFSYM (Qquote, "quote");
   DEFSYM (Qlambda, "lambda");

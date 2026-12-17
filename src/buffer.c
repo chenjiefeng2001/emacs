@@ -6117,7 +6117,6 @@ crdt_init_process_cap_mask (void)
     return;
   crdt_process_cap_mask_set = true;
   crdt_process_cap_mask = Qnil;
-  staticpro (&crdt_process_cap_mask);
   char *copy = xstrdup (env);
 	for (char *tok = strtok (copy, ","); tok; tok = strtok (NULL, ","))
 	  {
@@ -6377,17 +6376,6 @@ bench use (WORKER_VM.md sections 141/145).  */)
        the cached word stale (section 141, found by probe).  A
        plain bool guards one-time init (the word 0's SYMBOLP
        answer is not a reliable "unset" test).  */
-    static bool syms_init = false;
-    if (!syms_init)
-      {
-	crdt_fiber_kw_next = intern (":next");
-	staticpro (&crdt_fiber_kw_next);
-	crdt_fiber_errsym = intern ("iter-end-of-sequence");
-	staticpro (&crdt_fiber_errsym);
-	crdt_fiber_cancelled_sym = intern ("cancelled");
-	staticpro (&crdt_fiber_cancelled_sym);
-	syms_init = true;
-      }
   }
   ptrdiff_t n = ASIZE (fibers);
   struct crdt_fiber_sched_ctx ctx;
@@ -11199,6 +11187,19 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sreplay_pos);
   defsubr (&Sreplay_deleted_text);
   defsubr (&Sreplay_inserted_text);
+  /* Section 405: register these static roots unconditionally here.
+     pdumper restores STATICVEC from the dump, so lazy staticpro calls
+     guarded by C bools register the same address twice after any
+     dump/restore (the bools are not dumped) -- harmless without
+     checking, fatal with ENABLE_CHECKING.  */
+  crdt_process_cap_mask = Qnil;
+  staticpro (&crdt_process_cap_mask);
+  crdt_fiber_kw_next = intern (":next");
+  staticpro (&crdt_fiber_kw_next);
+  crdt_fiber_errsym = intern ("iter-end-of-sequence");
+  staticpro (&crdt_fiber_errsym);
+  crdt_fiber_cancelled_sym = intern ("cancelled");
+  staticpro (&crdt_fiber_cancelled_sym);
   DEFVAR_LISP ("crdt-replay-log", Vreplay_log,
 	       doc: /* Replay ring of rope splices, newest record first.
 Each record is (CHARPOS MULTIBYTE DELETED-ROPE INSERTED-ROPE): the
