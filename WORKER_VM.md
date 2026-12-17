@@ -15997,3 +15997,23 @@ sweep.
 
 Files: `bench/worker_vm/egwalk_ttreplay.el` (state
 capture optional, memory accounting, threaded case).
+
+### 392. Full sweep after the 388-391 slices (2026-12-17)
+
+Capstone pass on current HEAD (after section 391): all
+147 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 146 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 148 includes gc_cost).
+
+New since section 387 and green: egwalk_anchors2
+(390), egwalk_ttreplay extended cases (391), and
+egwalk_warmsnap under the section 388 pdumper
+handler.  No regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
