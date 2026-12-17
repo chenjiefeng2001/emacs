@@ -15866,3 +15866,54 @@ not depend on the live buffer.  Suites buffer
 Files: `src/pdumper.c` (dump_buffer_snapshot + case),
 `bench/worker_vm/egwalk_warmsnap.el` (positive
 snapshot checks).
+
+### 389. Release matrix gaps: modules, comp, fd, weak keys (2026-12-17)
+
+Second leg of the section 86.2 matrix, closing what can
+be closed in this environment (each item from section
+382's five outliers; scratch builds deleted after).
+
+Modules: an independent --with-modules build (same
+configure plus the flag), mod-test.so built from the
+test tree, emacs-module-tests run: 47 tests, 40
+expected, 6 unexpected, 1 skipped.  All six failures
+are the mod-test-canvas group, and the canvas image
+type is unavailable in a --without-x build
+(image-type-available-p 'canvas => nil): GUI-only,
+not a module-ABI problem.  The module ABI works under
+igc, threads and this branch's changes.
+
+Native compilation: blocked.  libgccjit is not
+installed; libgccjit-13-dev exists as an apt
+candidate but sudo requires a password in this
+environment, so a --with-native-compilation build
+cannot be made here.  This is exactly why comp-tests
+reported 101 unexpected in section 382; the
+libgccjit headroom comparison for section 385
+remains an open measurement for an environment that
+has the package.
+
+fd-setsize: still times out, including under
+`ulimit -n 256` (twice), so RLIMIT_NOFILE alone is
+not the trigger.  Measured: process spawn is fast
+(pipe 0.3 ms, pty 0.4 ms per spawn), pipe-process
+fill stops at 255 with "Too many open files" (each
+pipe process holds ~4 fds, matching the 1024 soft
+limit), and a shell-raised soft limit did not move
+that cap (an unexplained WSL detail, recorded as
+such).  No crash was observed; the test exists to
+catch crashes.  Environment-specific, needs a real
+Linux host to settle.
+
+Weak keys: determined.  A/B against an independent
+build without --with-mps (classic GC): fns-tests
+weak group is 10/10 green on classic GC and 9/10
+under MPS (only fns-tests-weak-key-removal fails).
+MPS conservative (ambiguous) root scanning keeps
+weakly-referenced keys alive, so entries survive the
+forced GC; this is collector behavior, orthogonal to
+the rope work (no change here touches hash tables,
+GC or weak references).
+
+Files: none (verification matrix; `WORKER_VM.md`
+records the results).
