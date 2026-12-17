@@ -3287,6 +3287,20 @@ dump_nilled_pseudovec (struct dump_context *ctx,
   return finish_dump_pvec (ctx, &out->header);
 }
 
+/* Section 388: the CRDT buffer snapshot is a pure Lisp_Object
+   carrier (buffer reference, immutable rope root, modiff,
+   multibyteness, newline count) with no runtime handles, so it
+   dumps like a generic pvec; the rope tree itself dumps as
+   ordinary Lisp vectors/strings.  */
+static dump_off
+dump_buffer_snapshot (struct dump_context *ctx,
+		      struct Lisp_Buffer_Snapshot *snap)
+{
+  START_DUMP_PVEC (ctx, &snap->header, struct Lisp_Buffer_Snapshot, out);
+  dump_pseudovector_lisp_fields (ctx, &out->header, &snap->header);
+  return finish_dump_pvec (ctx, &out->header);
+}
+
 static dump_off
 dump_vectorlike (struct dump_context *ctx,
                  Lisp_Object lv,
@@ -3347,6 +3361,8 @@ dump_vectorlike (struct dump_context *ctx,
       return dump_native_comp_unit (ctx, XNATIVE_COMP_UNIT (lv));
 #endif
       break;
+    case PVEC_BUFFER_SNAPSHOT:
+      return dump_buffer_snapshot (ctx, XBUFFER_SNAPSHOT (lv));
     case PVEC_THREAD:
       if (main_thread_p (v))
         {
@@ -3373,7 +3389,6 @@ dump_vectorlike (struct dump_context *ctx,
     case PVEC_FREE:
     case PVEC_TS_PARSER:
     case PVEC_TS_NODE:
-    case PVEC_BUFFER_SNAPSHOT:
       break;
     }
   char msg[60];

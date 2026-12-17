@@ -15821,3 +15821,48 @@ No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 388. pdumper handler for CRDT buffer snapshots (2026-12-17)
+
+Direct follow-up to section 384's recorded rejection
+("unsupported object type in dump: pseudovector
+type 34").  PVEC_BUFFER_SNAPSHOT is now dumped in
+pdumper.c: dump_buffer_snapshot allocates the pvec
+out-image, dumps its Lisp_Object fields generically
+(buffer reference, immutable rope root, modiff,
+multibyteness, newline count) and finishes it.
+No transient handle cleanup is needed: the snapshot
+carries no locks, thread handles or external
+pointers, and the rope tree itself dumps as ordinary
+Lisp vectors and strings.  On restore the object is
+recreated by pdumper's generic pvec relocation, so
+no igc re-registration hook is required either.
+
+Verified by rebuilding and updating egwalk_warmsnap
+(section 384's bench) from the rejection assertion
+to positive snapshot verification: warm state with
+two snapshots and a fork is dumped in a child and
+restored in a second child with --dump-file; the
+parent asserts identity (buffer-snapshot-p x3),
+text of both, substring, diff, fork text, chars/
+bytes/newlines/multibyte counts, and a
+buffer-snapshot-replace branch whose diff-hunks
+anchor on the untouched leaves ([6 8 "XX"]) with
+the source snapshot unchanged.  All match exactly,
+twice.  Dump file ~18 MB; restore to checked state
+37-70 ms (the ~20 ms baseline from 384 was for a
+much smaller warm state -- this one carries the
+payload plus snapshots -- so the 20 ms figure
+should not be compared directly; a same-state
+baseline is what matters going forward).
+
+Known and documented in the bench: after restore the
+snapshot's source buffer object exists but is not
+live (buffers are not part of pdumper state), so
+buffer-snapshot-valid-p is nil; the text API does
+not depend on the live buffer.  Suites buffer
+444/0/1, thread 58/0, coding 9/0.
+
+Files: `src/pdumper.c` (dump_buffer_snapshot + case),
+`bench/worker_vm/egwalk_warmsnap.el` (positive
+snapshot checks).
