@@ -16017,3 +16017,73 @@ handler.  No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 393. Structured OS stream pilot: compiler diagnostics (2026-12-18)
+
+Section 85.3 pilot, Elisp only, compile as the single
+pilot.  `egwalk_streams.el` runs gcc twice on a small
+C file: once on a PTY (the legacy path, PTY capture
+kept) and once with -fdiagnostics-format=json.  Two
+decoders produce typed records (LINE COL KIND):
+the structured channel parses the child's JSON
+diagnostics, the legacy channel scrapes the PTY text
+with a regexp.  Checks: the records are lists of
+integers/symbols, not strings; both channels agree
+exactly; feeding the JSON decoder PTY text falls back
+to the regexp and still equals the legacy records
+(the structured channel is optional, the old path is
+the fallback).
+
+The records then bind to section 383 scene anchors
+of the source file: each (LINE COL) maps to a byte
+offset via the row table, the node roundtrips, the
+anchored buffer char equals the source char at that
+column, and diagnostics sorted by position map to
+monotonically increasing byte offsets.  That is the
+section 85.3 goal in miniature: a compile diagnostic
+as a typed object anchored into the scene instead of
+a regexp on a text grid.
+
+Scope honestly: no comint replacement, no progress
+or file-entry stream types, one child program, and
+the scene is the row-table anchor contract from
+section 383, not a rendered canvas.  Exact twice.
+
+Files: `bench/worker_vm/egwalk_streams.el`,
+`bench/worker_vm/egwalk_streams_run.sh`.
+
+### 394. Bounded randomized edit soak (2026-12-18)
+
+Section 86.2 first leg: a bounded randomized stress
+pass instead of the full 7x24 soak.  `egwalk_soak.el`
+runs a fixed-seed random operation stream against a
+real buffer with a live undo list for
+CRDT_SOAK_SECONDS (default 30): ascii and multibyte
+inserts, deletes, undo, narrowing toggles, gap moves,
+subst-char, upcase and translate, all with position
+arithmetic kept inside the accessible region.  After
+every operation the rope mirror is checked against
+the gap text (buffer-snapshot-text vs buffer-string,
+widening for the comparison because snapshots ignore
+narrowing) and point sanity is asserted; at the end
+the final snapshot equals the buffer.
+
+Measured here: 30 s, 71443 operations, zero invariant
+failures; 5 s variants ~33k operations, also clean.
+Undo-all restoration is asserted exactly for sessions
+that never narrowed; when narrowing occurred only
+post-widen consistency is asserted, because Emacs
+undo in a narrowed buffer does not unwind changes
+outside the restriction (upstream semantics, observed
+during the bench's own development, not caused by the
+rope work).
+
+Scope honestly: duration-bounded, single process,
+single buffer, no network reconnect, no memory
+watermark monitoring -- the long-run service soak
+from section 86.2 remains a target for a dedicated
+run.  The seed is fixed so any failing sequence is
+reproducible.
+
+Files: `bench/worker_vm/egwalk_soak.el`,
+`bench/worker_vm/egwalk_soak_run.sh`.

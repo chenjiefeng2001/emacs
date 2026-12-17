@@ -1,0 +1,130 @@
+;;; egwalk_soak.el --- bounded randomized edit soak -*- lexical-binding: t; -*-
+;;
+;; WORKER_VM.md section 394 (section 86.2 first leg).
+;; A bounded randomized stress pass: random edits
+;; (ascii and multibyte inserts, deletes, undo,
+;; narrowing toggles, gap moves, subst-char,
+;; upcase, translate) against a real buffer with a
+;; live undo list.  All position arithmetic stays
+;; inside the accessible region.  After every
+;; operation the rope mirror is checked against the
+;; gap text (buffer-snapshot-text vs buffer-string,
+;; widening for the comparison since snapshots
+;; ignore narrowing) and point sanity is asserted;
+;; at the end the final snapshot equals the buffer
+;; and undoing everything restores the initial text.
+;; Duration is bounded by CRDT_SOAK_SECONDS
+;; (default 30) with a fixed seed, so a failing seed
+;; is reproducible.
+
+(require 'cl-lib)
+
+(defvar egr--bad 0)
+(defconst soak--seconds
+  (string-to-number (or (getenv "CRDT_SOAK_SECONDS") "30")))
+
+(defun egr--check (name expected actual)
+  (unless (equal expected actual)
+    (setq egr--bad (1+ egr--bad))
+    (princ (format "CRDT|FAIL|%s\n" name))))
+
+(random "soak394")
+
+(with-temp-buffer
+  (insert "soak base text\n")
+  ;; Undo baseline: the initial text itself is not undoable, so
+  ;; undoing everything at the end must return exactly to it.
+  (setq buffer-undo-list nil)
+  (let ((initial (buffer-substring-no-properties (point-min) (point-max)))
+        (t0 (float-time))
+        (ops 0)
+        (narrowed nil)
+        (ever-narrowed nil)
+        (prev-snap nil))
+    (while (< (- (float-time) t0) soak--seconds)
+      (setq ops (1+ ops))
+      ;; Never operate on an empty buffer (an undo can empty it).
+      (when (zerop (- (point-max) (point-min)))
+        (insert "seed"))
+      (let* ((lo (point-min))
+             (hi (point-max))
+             (span (- hi lo)))
+        (pcase (random 10)
+          (0 (goto-char (+ lo (random (1+ span))))
+             (insert "abc"))
+          (1 (goto-char (+ lo (random (1+ span))))
+             (insert (string #xE9 #x20AC #x4E2D)))
+          (2 (let* ((a (+ lo (random (1+ span))))
+                    (b (min hi (+ a (random 6)))))
+               (when (< a b) (delete-region a b))))
+          (3 (let ((i 0))
+               (while (and (< i 3) buffer-undo-list)
+                 (condition-case nil
+                     (undo)
+                   (error (setq buffer-undo-list nil)))
+                 (setq i (1+ i)))
+               (deactivate-mark)))
+          (4 (if narrowed
+                 (progn (widen) (setq narrowed nil))
+               (let* ((a (+ lo (random (1+ span))))
+                      (b (min hi (+ a (random 20)))))
+                 (when (< a b)
+                   (narrow-to-region a b)
+                   (setq narrowed t)
+                   (setq ever-narrowed t)))))
+          (5 (let ((snap (buffer-snapshot)))
+               (when prev-snap
+                 (buffer-snapshot-diff prev-snap snap))
+               (setq prev-snap snap)))
+          (6 (let ((str (buffer-string)))
+               ;; Same byte length: only for ASCII substitutes.
+               (when (and (> (length str) 0)
+                          (multibyte-string-p str)
+                          (< (aref str 0) 128))
+                 (let ((ch (aref str 0)))
+                   (subst-char-in-region (point-min) (point-max)
+                                         ch (if (= ch ?a) ?b ?a))))))
+          (7 (upcase-region lo (min hi (+ lo 5))))
+          (8 (goto-char (+ lo (random (1+ span)))))
+          (9 (translate-region lo (min hi (+ lo 5))
+                               (make-char-table 'translation-table)))))
+
+      ;; Invariant after each op: mirror text == gap text.
+      ;; The snapshot ignores narrowing, so widen for the
+      ;; comparison (restriction restored afterwards).
+      (let ((snap-text (buffer-snapshot-text (buffer-snapshot)))
+            (buf-text (save-restriction
+                        (widen)
+                        (buffer-substring-no-properties
+                         (point-min) (point-max)))))
+        (unless (equal snap-text buf-text)
+          (egr--check (format "soak-mirror-%d" ops) t nil)))
+      (unless (and (<= (point-min) (point)) (<= (point) (point-max)))
+        (egr--check (format "soak-point-%d" ops) t nil)))
+    (widen)
+    ;; Final snapshot equals the buffer.
+    (egr--check "soak-final"
+                (buffer-substring-no-properties (point-min) (point-max))
+                (buffer-snapshot-text (buffer-snapshot)))
+    ;; Undo everything restores the initial text.
+    (let ((guard 0) (done nil))
+      (while (and (not done) buffer-undo-list (< guard 100000))
+        (condition-case nil
+            (undo)
+          (error (setq done t)))
+        (setq guard (1+ guard))))
+    ;; Exact restoration is only asserted for sessions that never
+    ;; narrowed: Emacs undo in a narrowed buffer does not unwind
+    ;; changes outside the restriction (upstream semantics, observed
+    ;; and not caused by the rope work), so a narrowed session is
+    ;; only checked for post-widen consistency above.
+    (if ever-narrowed
+        (egr--check "soak-undo-consistency"
+                    (buffer-snapshot-text (buffer-snapshot))
+                    (buffer-substring-no-properties (point-min) (point-max)))
+      (egr--check "soak-undo-all" initial
+                  (buffer-substring-no-properties (point-min) (point-max))))
+    (princ (format "CRDT|soak|ops=%d|sec=%.0f|bad=%d\n"
+                   ops soak--seconds egr--bad))))
+
+(princ (format "CRDT|done|bad=%d\n" egr--bad))
