@@ -15763,3 +15763,40 @@ session on a shared machine.
 
 Files: `bench/worker_vm/egwalk_bcdispatch.el`,
 `bench/worker_vm/egwalk_bcdispatch_run.sh`.
+
+### 386. Deterministic edit recording and replay prototype (2026-12-17)
+
+Section 86.1 prototype, Elisp only.  A recording
+ring over a buffer's edits: before/after-change
+hooks capture each change as (BEG OLD-TEXT
+NEW-TEXT) plus the full text after it; the session
+exports as a small Lisp package
+[FORMAT INITIAL-TEXT RECORDS...].  Replay applies
+the package forward into a fresh buffer, asserting
+OLD matches at every step (the determinism check),
+or rebuilds the final text and applies the last K
+records in reverse.
+
+Checked in `egwalk_ttreplay.el` on a scripted
+session (inserts, multibyte insert, deletion,
+replacement, tail insert, mid-buffer insert):
+forward replay equals the recorded final text;
+backward K steps equal the state recorded after
+edit N-K for every K, and K=N returns the initial
+text; the package survives print/read roundtrip and
+still replays; a tampered record is rejected by the
+OLD-mismatch check.  Exact twice.
+
+Scope honestly: this is the record/replay contract
+prototype, not the cross-thread recorder - records
+hold text copies, not rope roots from the version
+chain, and nothing here spans workers or the
+channel log.  The natural C follow-up is to store
+the immutable rope roots (already available in
+buffer_rope_after_change as the pre/post splice
+trees) and to feed the ring from the CRDT event
+log, which is where the section 86.1 "micro event
+package" would come from.
+
+Files: `bench/worker_vm/egwalk_ttreplay.el`,
+`bench/worker_vm/egwalk_ttreplay_run.sh`.
