@@ -15800,3 +15800,24 @@ package" would come from.
 
 Files: `bench/worker_vm/egwalk_ttreplay.el`,
 `bench/worker_vm/egwalk_ttreplay_run.sh`.
+
+### 387. Full sweep after the section-84/85/86 slices (2026-12-17)
+
+Capstone pass on current HEAD (after section 386): all
+146 egwalk_*_run.sh runners at defaults (cancel at
+reduced env), the full gc_cost bench, and fresh
+buffer/thread suites.  Result identical pattern to
+prior sweeps: 145 egwalk runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line in the log
+(sweep count 147 includes gc_cost).
+
+New since section 381 and green: egwalk_anchors
+(383), egwalk_warmsnap (384), egwalk_bcdispatch
+(385), egwalk_ttreplay (386); the 382 ERT matrix
+ran separately (50 files, documented dispositions).
+No regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
