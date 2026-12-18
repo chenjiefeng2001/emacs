@@ -16804,3 +16804,38 @@ primary writes remain the M2.4 target.
 Files: `src/buffer.c` (repair mode, counter, test
 hook), `bench/worker_vm/egwalk_mirrorgate.el`,
 `bench/worker_vm/egwalk_mirrorgate_run.sh` (new).
+
+### 416. Ten-minute soak pre-check (2026-12-19)
+
+First longer run of the bounded soak on the road to the
+section 86.2 unattended run (the 4 h / 24 h / 168 h
+ladder starts here at 10 minutes).  Same fixed seed and
+op stream, CRDT_SOAK_SECONDS=600, with both the C
+mirror gate (section 409) and the resource sampling
+(section 413) active.
+
+Result: 600 s, 83076 operations, 166 samples, zero
+invariant failures.  Free heap space: warmup minimum
+27183420, final 27353476 -- the final value is above
+the minimum (collection reclaimed in between), so the
+free-slope assertion passes with margin.  Maximum rope
+leaf count 7 (bound is buffer-size/256 + 64), i.e. the
+rope stays compact over the whole run.
+
+Honest note on throughput: the run averages ~138
+ops/s versus ~1400 ops/s in the 30 s sweeps.  With the
+C mirror gate on, every splice rebuilds the full range
+rope for the comparison (rope_from_buffer_range, by
+design a debug-only cost), and the per-op Lisp-level
+invariant copies the whole buffer text; as the buffer
+grows these O(buffer) costs dominate.  The numbers
+that matter for this check are the slopes, which are
+clean; operation rate is not asserted.
+
+Scope: still one process, one buffer, no network
+reconnect, no RSS/MPS-page sampling -- the remaining
+legs of the section 86.2 soak need a dedicated host
+and a longer elapsed time.
+
+Files: none (verification run; `WORKER_VM.md` records
+the result).
