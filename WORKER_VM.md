@@ -17011,3 +17011,25 @@ section.
 
 Files: `bench/worker_vm/egwalk_bmrope.el` (tail
 cases).
+
+### 423. Full sweep after the 422 audit (2026-12-19)
+
+Capstone pass on current HEAD (after section 422):
+all 156 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound with the C
+mirror gate and resource-slope checks), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 155
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 157
+includes gc_cost).
+
+No code changed in section 422 (audit with a
+reverted prototype); egwalk_bmrope is green with its
+new small-reach tail cases.  No regressions observed
+anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
