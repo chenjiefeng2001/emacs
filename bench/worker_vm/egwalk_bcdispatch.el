@@ -50,4 +50,17 @@
 (egr--time "global-var" #'egr--loop-global)
 (egr--time "symbol-value" #'egr--loop-symbol-value)
 
+;; Section 407: native-compilation ceiling when the build has libgccjit
+;; (main sweep build does not; passes vacuously there).  The same loop
+;; functions are native-compiled and re-timed, giving the bytecode vs
+;; native A/B the section 385 audit asked for.
+(if (not (native-comp-available-p))
+    (princ "CRDT|bcdispatch|native-skipped\n")
+  (native-compile 'egr--loop-const)
+  (native-compile 'egr--loop-global)
+  (native-compile 'egr--loop-symbol-value)
+  (egr--time "native-const" #'egr--loop-const)
+  (egr--time "native-global-var" #'egr--loop-global)
+  (egr--time "native-symbol-value" #'egr--loop-symbol-value))
+
 (princ "CRDT|done|bad=0\n")

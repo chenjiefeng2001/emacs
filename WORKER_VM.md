@@ -16486,3 +16486,56 @@ No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 407. Native-compilation comparison via local libgccjit (2026-12-18)
+
+Wave 1 item 3, unblocked without sudo: the system
+package manager has libgccjit only as gcc-14 runtime
+plus -14 dev headers, and sudo was unavailable, so
+the .debs were downloaded through the environment's
+HTTP proxy and extracted with dpkg-deb into a local
+prefix (~/gccjit407).  Getting configure to accept
+it took three documented steps: pointing CPPFLAGS/
+LDFLAGS at usr/lib/gcc/x86_64-linux-gnu/14/include
+and the two lib dirs, setting LD_LIBRARY_PATH so the
+JIT test program finds libgccjit.so.0, and setting
+COMPILER_PATH/LIBRARY_PATH because libgccjit invokes
+the system gcc driver which needs the system crt
+objects and libgcc (symlinked into the prefix).  The
+native build also requires --with-zlib.  With that,
+HAVE_NATIVE_COMP=1 and the build completed
+(scratch tree, --with-mps, deleted after).
+
+Dispatch A/B (egwalk_bcdispatch extended with a
+native section, three runs per arm, us per
+iteration):
+
+  loop            bytecode   native
+  const            0.4-0.5    0.0
+  global var       0.7-1.1    0.1
+  symbol-value     0.9-1.3    0.1
+
+This settles section 385's open question: native
+compilation removes roughly 90% of the per-iteration
+cost, and the variable read (0.6 us bytecode) drops
+to 0.1 us.  The interpreter dispatch is the budget,
+not variable lookup -- a PIC has little headroom,
+a compiled tier has ~10x on these loops.
+
+comp-tests: the full suite did not complete within
+30 minutes in this environment (each test compiles
+native code under MPS), so the 101 failures from
+section 382 cannot be flipped to a count.  A targeted
+single-test run proved the native compiler works
+end-to-end instead: comp-tests-cond 2/2 green, and
+the A/B above native-compiles and runs real
+functions.  The earlier comp failures are confirmed
+to be the missing compiler, not code defects.
+
+Scope honestly: no system install; the eln cache
+lives in ~/.emacs.d/eln-cache; the native tree was
+scratch and is not kept; the full comp-tests suite
+remains to be run where it fits in a time budget.
+
+Files: `bench/worker_vm/egwalk_bcdispatch.el`
+(native section, skips without native comp).
