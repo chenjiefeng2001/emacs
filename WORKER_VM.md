@@ -16980,3 +16980,34 @@ No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 422. Search hard-way clump: no migration needed (2026-12-18)
+
+Audit of the last unwired read site in search.c,
+the "hard way" clump of boyer_moore (a byte-at-a-time
+BM loop plus match scan that works across the gap).
+A migration was prototyped -- a bounded padded copy of
+the rope served to the same pointer logic -- and then
+investigated with an instrumented build before being
+kept.  Result: the hard-way branch is never entered
+while the rope mirror is current, because boyer_moore
+dispatches to boyer_moore_rope (section 370) first,
+and the bytepos arm scans the whole region through
+its global loop with no gap discontinuity -- the
+"hard way" exists solely to work around the gap.  It
+is reachable only on the fallback arm, where rope
+reads are impossible by definition.  The prototype
+was therefore reverted, and the honest conclusion
+recorded: this site needs no migration.
+
+Coverage extended instead: egwalk_bmrope now pins the
+small-reach tail cases that would have driven the
+original into its hard-way branch (forward match in
+the last bytes with case folding, a multibyte
+case-fold miss, backward near the start), proving the
+bytepos arm handles them.  bmrope and searchrope
+benches green twice; no code changes remain from this
+section.
+
+Files: `bench/worker_vm/egwalk_bmrope.el` (tail
+cases).

@@ -106,6 +106,27 @@
            (lambda () (list (search-forward "needle") (match-string 0)))
            '(9 "needle"))
 
+;; Small-reach tail (the case that made the original arm take its
+;; "hard way"): the bytepos arm has no gap discontinuity, so its fast
+;; loop must already cover it (section 422).
+(egr--case "bmrope-tail-fwd"
+           (lambda () (insert "padding text here and more tail")
+             (goto-char (- (point-max) 8)))
+           (lambda () (let ((case-fold-search t))
+                        (list (search-forward "TAIL" nil t)
+                              (match-beginning 0) (match-end 0))))
+           '(32 28 32))
+(egr--case "bmrope-tail-mb"
+           (lambda () (insert "x y z padding " (string #xC9) " end")
+             (goto-char (- (point-max) 4)))
+           (lambda () (let ((case-fold-search t))
+                        (search-forward (string #xE9) nil t)))
+           nil)
+(egr--case "bmrope-tail-back"
+           (lambda () (insert "head abcdef tail") (goto-char 8))
+           (lambda () (list (search-backward "he" nil t) (match-beginning 0)))
+           '(1 1))
+
 ;; Fresh-buffer fallback cases (mirror not built).
 (with-temp-buffer
   (insert "hello world hello")
