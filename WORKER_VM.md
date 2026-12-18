@@ -16747,3 +16747,24 @@ dedicated host.
 
 Files: `bench/worker_vm/egwalk_soak.el` (samples,
 leak-slope and leaves-bounded checks).
+
+### 414. Full sweep after the 412-413 slices (2026-12-18)
+
+Capstone pass on current HEAD (after section 413):
+all 153 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound with the C
+mirror gate and the new resource-slope checks), the
+full gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 152
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 154
+includes gc_cost).
+
+egwalk_soak is green with the leak-slope and
+leaves-bounded assertions in place.  No regressions
+observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
