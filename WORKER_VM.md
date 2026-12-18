@@ -16860,3 +16860,42 @@ No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 418. Rope-primary apply of a snapshot (2026-12-18)
+
+M2.2 rope-as-source direction, first concrete operation.
+New `crdt--apply-snapshot' (buffer.c): it derives the edit
+from the immutable rope -- diff hunks between the buffer's
+rope mirror and the snapshot's rope (rope_diff_hunks,
+anchored on shared leaves) -- and applies each hunk through
+replace_range, with positions adjusted by the running
+character delta.  So the rope decides WHAT the edit is,
+while the insdel engine performs it: hooks run, the gap is
+maintained, undo is recorded and the mirror follows.
+Sections 409/415 reconcile gap -> rope (repair); this is the
+reverse direction for one operation class.
+
+Bench (egwalk_applysnap), with `crdt-mirror-check' enabled
+throughout (a stale mirror aborts rather than fails a
+check): a snapshot before edits applied after edits restores
+the old text exactly (gap deliberately moved into the middle
+first), the snapshot after edits re-applies them exactly,
+applying an equal snapshot is a no-op (0 hunks), the mirror
+equals the buffer and zero repairs occurred; two distant
+edits over multi-leaf text yield at least two hunks and revert
+correctly (on single-leaf text they would correctly merge
+into one hunk -- the bench documents why it uses 3000 lines);
+a snapshot applies into a different buffer; ASCII text
+crosses multibyteness; a narrowed buffer is refused with an
+error; and the applies produced replay-ring records.  Exact
+twice.
+
+Scope honestly: one operation class only; the buffer must
+not be narrowed; Lisp change hooks that themselves modify the
+buffer during the apply are not handled specially; and the gap
+is still the authoritative store (retiring it, M2.4, remains
+a redesign).
+
+Files: `src/buffer.c` (crdt--apply-snapshot),
+`bench/worker_vm/egwalk_applysnap.el`,
+`bench/worker_vm/egwalk_applysnap_run.sh` (new).

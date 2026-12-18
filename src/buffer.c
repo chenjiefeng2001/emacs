@@ -3653,6 +3653,46 @@ crdt_snapshot_replace (Lisp_Object snapshot, ptrdiff_t b, ptrdiff_t e,
 /* Section 94: forward declaration (definition below).  */
 static void crdt_check_capability (const char *capname);
 
+/* Section 418 (M2.2 rope-primary direction): apply SNAPSHOT's text to the
+   current buffer.  The edit hunks are computed between the buffer's
+   rope mirror and the snapshot's immutable rope -- the rope is the
+   source of the change -- and each hunk is applied through replace_range,
+   so before/after-change hooks run and the mirror follows the engine.  */
+DEFUN ("crdt--apply-snapshot", Fapply_snapshot, Sapply_snapshot, 1, 1, 0,
+       doc: /* Replace this buffer's text with SNAPSHOT's text.
+The edit is derived from the immutable rope (diff hunks between the
+buffer's mirror and SNAPSHOT) and applied through the insdel engine, so
+change hooks run and the mirror is maintained.  The buffer must not be
+narrowed.  Return the number of hunks applied.  */)
+  (Lisp_Object snapshot)
+{
+  CHECK_BUFFER_SNAPSHOT (snapshot);
+  if (BEGV != BEG || ZV != Z)
+    error ("crdt--apply-snapshot: buffer must not be narrowed");
+  struct Lisp_Buffer_Snapshot *snap = XBUFFER_SNAPSHOT (snapshot);
+  bool buf_mb = !NILP (BVAR (current_buffer, enable_multibyte_characters));
+  bool snap_mb = !NILP (snap->multibyte);
+  Lisp_Object cur = buffer_rope_sync (current_buffer);
+  Lisp_Object hunks = rope_diff_hunks (cur, snap->rope, buf_mb == snap_mb,
+				      snap_mb, 16);
+  ptrdiff_t delta = 0;
+  ptrdiff_t applied = 0;
+
+  for (Lisp_Object tail = hunks; CONSP (tail); tail = XCDR (tail))
+    {
+      Lisp_Object h = XCAR (tail);
+      ptrdiff_t obeg = XFIXNUM (AREF (h, 0));
+      ptrdiff_t oend = XFIXNUM (AREF (h, 1));
+      Lisp_Object repl = AREF (h, 2);
+
+      replace_range (BEG + obeg + delta, BEG + oend + delta, repl,
+		     true, false, true);
+      delta += SCHARS (repl) - (oend - obeg);
+      applied++;
+    }
+  return make_fixnum (applied);
+}
+
 DEFUN ("buffer-snapshot-replace", Fbuffer_snapshot_replace,
        Sbuffer_snapshot_replace, 4, 4, 0,
        doc: /* Return a branch of SNAPSHOT with one range replaced.
@@ -11314,6 +11354,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
   defsubr (&Sreplay_clear);
+  defsubr (&Sapply_snapshot);
   defsubr (&Smirror_corrupt);
   defsubr (&Smirror_repairs);
   defsubr (&Sreplay_seq);
