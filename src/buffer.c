@@ -2197,6 +2197,10 @@ static bool rope_text_equal (Lisp_Object, Lisp_Object, bool);
    increment gives a total order that the offline replayer can sort by.  */
 static uint64_t replay_seq;
 
+/* Section 415: mirror repairs performed by the double-write
+   reconciliation loop (see `crdt-mirror-check').  */
+static ptrdiff_t mirror_repairs;
+
 /* Record that the gap buffer is about to change.  Called by
    signal_before_change after the user's before-change hooks ran.  */
 void
@@ -2339,7 +2343,19 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
 
       if (!rope_text_equal (full, b->text->rope,
 			    !NILP (BVAR (b, enable_multibyte_characters))))
-	emacs_abort ();
+	{
+	  if (!mirror_repair)
+	    emacs_abort ();
+	  /* Section 415 (M2.2): double-write reconciliation -- repair
+	     the mirror from the gap text and count it instead of
+	     aborting, so a stale mirror cannot poison later reads.  */
+	  mirror_repairs++;
+	  b->text->rope = full;
+	  b->text->rope_modiff = b->text->chars_modiff;
+	  b->text->rope_pre_modiff = 0;
+	  b->text->rope_edit_count = 0;
+	  b->text->rope_valid = true;
+	}
     }
   /* Section 400 (M1/86.1 C follow-up): record the splice in the
      replay ring.  The deleted and inserted rope roots are kept
@@ -6559,6 +6575,32 @@ DEFUN ("crdt--replay-inserted-text", Freplay_inserted_text,
   (Lisp_Object rec)
 {
   return replay_record_text (rec, 5);
+}
+
+DEFUN ("crdt--mirror-corrupt", Fmirror_corrupt, Smirror_corrupt, 0, 0, 0,
+       doc: /* Test hook: flip one byte of the current buffer's rope
+mirror in place (same length, so the splice size checks pass), to prove
+`crdt-mirror-check' detects corruption.  Corrupts the mirror's leaf
+strings, which may be shared with snapshots: test only.  */)
+  (void)
+{
+  Lisp_Object leaf = current_buffer->text->rope;
+
+  while (!NILP (leaf) && !STRINGP (leaf))
+    leaf = AREF (leaf, ROPE_LEFT);
+  if (NILP (leaf) || SBYTES (leaf) == 0)
+    return Qnil;
+  unsigned char *p = SDATA (leaf);
+  p[0] = (p[0] == 'x') ? 'y' : 'x';
+  return Qt;
+}
+
+DEFUN ("crdt-mirror-repairs", Fmirror_repairs, Smirror_repairs, 0, 0, 0,
+       doc: /* Number of mirror repairs done by `crdt-mirror-check' in
+`crdt-mirror-repair' mode since startup.  */)
+  (void)
+{
+  return make_fixnum (mirror_repairs);
 }
 
 DEFUN ("buffer-snapshot-valid-p", Fbuffer_snapshot_valid_p,
@@ -11272,6 +11314,8 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
   defsubr (&Sreplay_clear);
+  defsubr (&Smirror_corrupt);
+  defsubr (&Smirror_repairs);
   defsubr (&Sreplay_seq);
   defsubr (&Sreplay_buffer);
   defsubr (&Sreplay_pos);
@@ -11305,6 +11349,10 @@ recording.  */);
 	       doc: /* If non-nil, cross-check the rope mirror against the
 gap text after every successful incremental splice (aborts on mismatch).
 Debugging aid for the M2 migration; off by default.  */);
+  DEFVAR_BOOL ("crdt-mirror-repair", mirror_repair,
+	       doc: /* If non-nil with `crdt-mirror-check', repair a mismatched
+mirror from the gap text and count it (`crdt-mirror-repairs') instead of
+aborting.  */);
   DEFVAR_BOOL ("crdt-replay-inhibit", replay_inhibit,
 	       doc: /* Non-nil suppresses replay-ring recording (set while
 replaying a package).  */);

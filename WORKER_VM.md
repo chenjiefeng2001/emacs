@@ -16768,3 +16768,39 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 415. Mirror gate: detect, repair, abort modes (2026-12-18)
+
+M2.2 runtime slice on top of section 409's assertion
+gate.  The gate now has two modes: with
+`crdt-mirror-repair' set (and `crdt-mirror-check'),
+a mismatch is repaired from the gap text and counted
+in `crdt-mirror-repairs' instead of aborting -- the
+double-write reconciliation loop in miniature; with
+repair off it still aborts, so it cannot be silently
+defeated.
+
+A test hook `crdt--mirror-corrupt' makes the gate
+testable: it flips one byte of the mirror's first
+leaf in place, keeping the length identical so the
+splice size checks pass (this simulates exactly the
+real failure mode the gate exists for: an in-place
+write that bypassed the mirror).  Bench
+(egwalk_mirrorgate): in repair mode one edit after
+corruption yields exactly one repair, the buffer
+and the mirror are equal afterwards and later edits
+stay exact (no poisoning); in abort mode the same
+sequence is run in a subprocess and the child dies
+with "Aborted", asserted as a non-zero/signal exit.
+Exact twice.
+
+Scope honestly: the reconcile direction is still
+gap-primary (repair rebuilds the rope from the gap,
+not the reverse), and the hook corrupts leaf strings
+that may be shared with existing snapshots, which is
+why it is documented as test-only.  True rope-
+primary writes remain the M2.4 target.
+
+Files: `src/buffer.c` (repair mode, counter, test
+hook), `bench/worker_vm/egwalk_mirrorgate.el`,
+`bench/worker_vm/egwalk_mirrorgate_run.sh` (new).
