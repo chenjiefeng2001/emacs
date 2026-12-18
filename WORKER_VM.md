@@ -16631,3 +16631,25 @@ Files: `src/buffer.c` (seq + buffer in records, sorted
 export, accessors), `bench/worker_vm/
 egwalk_replayseq.el`, `bench/worker_vm/
 egwalk_replayseq_run.sh` (new).
+
+### 411. Full sweep after the 409-410 slices (2026-12-18)
+
+Capstone pass on current HEAD (after section 410):
+all 153 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound, now with the
+C mirror gate on), the full gc_cost bench, and
+fresh buffer/thread suites.  Result identical
+pattern to prior sweeps: 152 egwalk runners bad=0,
+gc_cost GCC|done, buffer 444/0/1 skipped, thread
+58/0; egwalk_hybrid bad=3 by design (section 65
+negative probe) and the only NONZERO-BAD line in
+the log (sweep count 154 includes gc_cost).
+
+New since section 408 and green: egwalk_replayseq
+(410) and egwalk_replayring under the new record
+format (400/410); the soak now runs with
+`crdt-mirror-check' enabled (409).  No regressions
+observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
