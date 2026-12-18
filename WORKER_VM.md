@@ -16839,3 +16839,24 @@ and a longer elapsed time.
 
 Files: none (verification run; `WORKER_VM.md` records
 the result).
+
+### 417. Full sweep after the 415-416 slices (2026-12-19)
+
+Capstone pass on current HEAD (after section 416):
+all 154 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound with the C
+mirror gate and resource-slope checks), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 153
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 155
+includes gc_cost).
+
+New since section 414 and green: egwalk_mirrorgate
+(415), the repair/abort modes of the mirror gate.
+No regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
