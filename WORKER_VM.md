@@ -16959,3 +16959,24 @@ Files: `src/thread.c` (event log and recording),
 `src/buffer.c` (shared sequence source), `src/lisp.h`
 (declaration), `bench/worker_vm/egwalk_channelevents.el`,
 `bench/worker_vm/egwalk_channelevents_run.sh` (new).
+
+### 421. Full sweep after the 420 slice (2026-12-19)
+
+Capstone pass on current HEAD (after section 420):
+all 156 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound with the C
+mirror gate and resource-slope checks), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 155
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 157
+includes gc_cost).
+
+New since section 419 and green: egwalk_channelevents
+(420), the channel events in the shared causal log.
+No regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
