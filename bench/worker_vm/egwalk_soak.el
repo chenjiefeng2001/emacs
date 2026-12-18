@@ -20,6 +20,7 @@
 (require 'cl-lib)
 
 (defvar egr--bad 0)
+(defvar soak--samples nil)
 (defconst soak--seconds
   (string-to-number (or (getenv "CRDT_SOAK_SECONDS") "30")))
 
@@ -105,12 +106,37 @@
         (unless (equal snap-text buf-text)
           (egr--check (format "soak-mirror-%d" ops) t nil)))
       (unless (and (<= (point-min) (point)) (<= (point) (point-max)))
-        (egr--check (format "soak-point-%d" ops) t nil)))
+        (egr--check (format "soak-point-%d" ops) t nil))
+      ;; Section 413: resource samples (free heap space and rope
+      ;; leaves) for the leak-slope check below.
+      (when (zerop (mod ops 500))
+        (let ((snap (buffer-snapshot)))
+          (push (list (nth 1 (memory-info))
+                      (buffer-snapshot-rope-leaves snap))
+                soak--samples))))
     (widen)
     ;; Final snapshot equals the buffer.
     (egr--check "soak-final"
                 (buffer-substring-no-properties (point-min) (point-max))
                 (buffer-snapshot-text (buffer-snapshot)))
+    ;; Section 413: leak-slope check.  After a forced collection,
+    ;; the free heap space must not have fallen below the warmup
+    ;; minimum by more than a tolerance, and the rope leaf count
+    ;; must stay compact (leaves are ~1 KiB; allow seams and slack).
+    (garbage-collect)
+    (let* ((samples (nreverse soak--samples))
+           (n (length samples))
+           (warm (nthcdr (/ n 4) samples))   ; skip the warmup quarter
+           (min-free (apply #'min (mapcar #'car warm)))
+           (final-free (nth 1 (memory-info)))
+           (max-leaves (apply #'max (mapcar #'cadr samples))))
+      (egr--check "soak-free-slope" t
+                  (>= final-free (- min-free 524288)))
+      (egr--check "soak-leaves-bounded" t
+                  (<= max-leaves (+ 64 (/ (buffer-size) 256))))
+      (princ (format "CRDT|soak|mem|samples=%d|min-free=%d|final-free=%d|max-leaves=%d\n"
+                     n min-free final-free max-leaves)))
+
     ;; Undo everything restores the initial text.
     (let ((guard 0) (done nil))
       (while (and (not done) buffer-undo-list (< guard 100000))

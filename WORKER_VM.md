@@ -16712,3 +16712,38 @@ retirement) are multi-week work and are not started.
 Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 413. Soak resource sampling and leak-slope check (2026-12-18)
+
+Wave 4.2 first leg: the bounded soak now samples
+resources, not just correctness.  Every 500
+operations it records the free heap space
+(memory-info) and the rope leaf count of the current
+buffer (buffer-snapshot-rope-leaves), and at the end,
+after a forced collection, asserts:
+
+* free-slope: the final free heap space is not below
+  the warmup-quarter minimum by more than 512 KiB
+  (a slow leak would drive it down monotonically);
+* leaves-bounded: the maximum observed leaf count
+  stays within buffer-size/256 + 64 (incremental
+  edits keep the rope compact, seam coalescing
+  included).
+
+Measured: 10 s run -- 50 samples, min-free 29079032,
+final 29078024 (~1 KiB drift), max leaves 2; two 30 s
+runs -- 84-85 samples, final free >= min free (a GC
+reclaimed in between; the worst case is a 756-byte
+drift), max leaves 3.  All green, together with the
+existing mirror and point invariants and the C
+mirror gate (section 409).
+
+Scope honestly: this is a bounded slope check, not
+the 7x24 run; RSS, MPS committed/live pages and fd
+counts are not yet sampled, and the threshold is a
+generous fixed tolerance rather than a fitted slope.
+The full unattended run remains a target for a
+dedicated host.
+
+Files: `bench/worker_vm/egwalk_soak.el` (samples,
+leak-slope and leaves-bounded checks).
