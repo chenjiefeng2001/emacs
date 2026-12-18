@@ -28,6 +28,11 @@
     (setq egr--bad (1+ egr--bad))
     (princ (format "CRDT|FAIL|%s\n" name))))
 
+;; Section 409: enable the C-level mirror cross-check when the build
+;; has it, so every splice in the soak is double-verified in C too.
+(when (boundp 'crdt-mirror-check)
+  (setq crdt-mirror-check t))
+
 (random "soak394")
 
 (with-temp-buffer

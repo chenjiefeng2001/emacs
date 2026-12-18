@@ -2188,6 +2188,15 @@ buffer_rope_sync (struct buffer *b)
    (the ring itself is the `crdt-replay-log' Lisp variable).  */
 static ptrdiff_t replay_count;
 
+/* Section 409 (M2.2 first slice): forward declaration; defined next to
+   the rope helpers below.  */
+static bool rope_text_equal (Lisp_Object, Lisp_Object, bool);
+
+/* Section 410 (86.1/86.2 cross-thread order): global causal sequence for
+   replay records.  Edits hold the global lock, so a relaxed atomic
+   increment gives a total order that the offline replayer can sort by.  */
+static uint64_t replay_seq;
+
 /* Record that the gap buffer is about to change.  Called by
    signal_before_change after the user's before-change hooks ran.  */
 void
@@ -2320,6 +2329,18 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
 
   b->text->rope = joined;
   b->text->rope_modiff = b->text->chars_modiff;
+  /* Section 409 (M2.2 first slice): when `crdt-mirror-check' is on,
+     cross-check the maintained mirror against the gap text after
+     every successful splice.  This is the double-write consistency
+     gate the M2 migration needs, in assertion form.  */
+  if (mirror_check)
+    {
+      Lisp_Object full = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
+
+      if (!rope_text_equal (full, b->text->rope,
+			    !NILP (BVAR (b, enable_multibyte_characters))))
+	emacs_abort ();
+    }
   /* Section 400 (M1/86.1 C follow-up): record the splice in the
      replay ring.  The deleted and inserted rope roots are kept
      alive by the ring (the immutable version chain), so a later
@@ -2327,10 +2348,15 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
      Only successful incremental splices are recorded.  */
   if (replay_limit > 0 && !replay_inhibit)
     {
+      uint64_t seq = __atomic_add_fetch (&replay_seq, 1, __ATOMIC_RELAXED);
       Lisp_Object rec
-	= list4 (make_fixnum (charpos),
-		 NILP (BVAR (b, enable_multibyte_characters)) ? Qnil : Qt,
-		 middle, inserted);
+	= Fcons (make_fixnum ((EMACS_INT) seq),
+		 Fcons (Fcurrent_buffer (),
+			Fcons (make_fixnum (charpos),
+			       Fcons (NILP (BVAR (b, enable_multibyte_characters))
+				      ? Qnil : Qt,
+				      Fcons (middle, Fcons (inserted,
+							    Qnil))))));
       Vreplay_log = Fcons (rec, Vreplay_log);
       if (++replay_count > replay_limit)
 	{
@@ -2432,6 +2458,21 @@ rope_substring (Lisp_Object root, ptrdiff_t from, ptrdiff_t to, bool mb)
   rope_write_range (root, from, to, &p);
   eassert (p == SDATA (s) + (b1 - b0));
   return s;
+}
+
+/* Section 409: exact text equality of two rope roots.  */
+static bool
+rope_text_equal (Lisp_Object a, Lisp_Object b, bool mb)
+{
+  ptrdiff_t ca = rope_chars (a);
+
+  if (ca != rope_chars (b) || rope_bytes (a) != rope_bytes (b))
+    return false;
+  Lisp_Object sa = rope_substring (a, 0, ca, mb);
+  Lisp_Object sb = rope_substring (b, 0, ca, mb);
+
+  return SBYTES (sa) == SBYTES (sb)
+    && memcmp (SDATA (sa), SDATA (sb), SBYTES (sa)) == 0;
 }
 
 /* Section 293 (M1a): return the character at byte offset BYTEPOS
@@ -6426,17 +6467,16 @@ diagnostics.  */)
   return make_fixnum (rope_leaf_count (XBUFFER_SNAPSHOT (snapshot)->rope));
 }
 
-/* Section 400: materialize REC's deleted (FIELD 2) or inserted
-   (FIELD 3) text.  Roots are immutable rope trees kept alive by the
-   ring, so this is a pure read.  */
+/* Section 400/410: materialize REC's deleted (FIELD 4) or inserted
+   (FIELD 5) text.  Record layout: (SEQ BUF POS MB DEL INS).  Roots are
+   immutable rope trees kept alive by the ring, so this is a pure read.  */
 static Lisp_Object
 replay_record_text (Lisp_Object rec, ptrdiff_t field)
 {
   CHECK_CONS (rec);
-  Lisp_Object root = XCAR (Fcdr (Fcdr (rec)));
-  if (field == 3)
-    root = XCAR (Fcdr (Fcdr (Fcdr (rec))));
-  bool mb = !NILP (XCAR (Fcdr (rec)));
+  Lisp_Object tail = Fnthcdr (make_fixnum (field), rec);
+  Lisp_Object root = XCAR (tail);
+  bool mb = !NILP (XCAR (Fnthcdr (make_fixnum (3), rec)));
   return rope_substring (root, 0, rope_chars (root), mb);
 }
 
@@ -6449,12 +6489,60 @@ DEFUN ("crdt--replay-clear", Freplay_clear, Sreplay_clear, 0, 0, 0,
   return Qnil;
 }
 
+DEFUN ("crdt--replay-seq", Freplay_seq, Sreplay_seq, 1, 1, 0,
+       doc: /* Return REC's global causal sequence number.  */)
+  (Lisp_Object rec)
+{
+  CHECK_CONS (rec);
+  return XCAR (rec);
+}
+
+DEFUN ("crdt--replay-buffer", Freplay_buffer, Sreplay_buffer, 1, 1, 0,
+       doc: /* Return the buffer REC was recorded in.  */)
+  (Lisp_Object rec)
+{
+  CHECK_CONS (rec);
+  return XCAR (Fcdr (rec));
+}
+
 DEFUN ("crdt--replay-pos", Freplay_pos, Sreplay_pos, 1, 1, 0,
        doc: /* Return REC's buffer character position.  */)
   (Lisp_Object rec)
 {
   CHECK_CONS (rec);
-  return XCAR (rec);
+  return XCAR (Fnthcdr (make_fixnum (2), rec));
+}
+
+static int
+replay_seq_compare (const void *a, const void *b)
+{
+  Lisp_Object ra = *(Lisp_Object const *) a;
+  Lisp_Object rb = *(Lisp_Object const *) b;
+  EMACS_INT sa = XFIXNUM (XCAR (ra));
+  EMACS_INT sb = XFIXNUM (XCAR (rb));
+
+  return (sa > sb) - (sa < sb);
+}
+
+DEFUN ("crdt--replay-sorted", Freplay_sorted, Sreplay_sorted, 0, 0, 0,
+       doc: /* Return the replay ring as a list ordered oldest first by
+sequence number (stable cross-thread order).  */)
+  (void)
+{
+  ptrdiff_t n = 0;
+  Lisp_Object tail = Vreplay_log;
+  for (; CONSP (tail); tail = XCDR (tail))
+    n++;
+  Lisp_Object *arr = xnmalloc (n ? n : 1, sizeof *arr);
+  ptrdiff_t i = 0;
+  for (tail = Vreplay_log; CONSP (tail); tail = XCDR (tail))
+    arr[i++] = XCAR (tail);
+  qsort (arr, n, sizeof *arr, replay_seq_compare);
+  Lisp_Object res = Qnil;
+  for (i = n - 1; i >= 0; i--)
+    res = Fcons (arr[i], res);
+  xfree (arr);
+  return res;
 }
 
 DEFUN ("crdt--replay-deleted-text", Freplay_deleted_text,
@@ -6462,7 +6550,7 @@ DEFUN ("crdt--replay-deleted-text", Freplay_deleted_text,
        doc: /* Return the text REC deleted, as a string.  */)
   (Lisp_Object rec)
 {
-  return replay_record_text (rec, 2);
+  return replay_record_text (rec, 4);
 }
 
 DEFUN ("crdt--replay-inserted-text", Freplay_inserted_text,
@@ -6470,7 +6558,7 @@ DEFUN ("crdt--replay-inserted-text", Freplay_inserted_text,
        doc: /* Return the text REC inserted, as a string.  */)
   (Lisp_Object rec)
 {
-  return replay_record_text (rec, 3);
+  return replay_record_text (rec, 5);
 }
 
 DEFUN ("buffer-snapshot-valid-p", Fbuffer_snapshot_valid_p,
@@ -11184,7 +11272,10 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
   defsubr (&Sreplay_clear);
+  defsubr (&Sreplay_seq);
+  defsubr (&Sreplay_buffer);
   defsubr (&Sreplay_pos);
+  defsubr (&Sreplay_sorted);
   defsubr (&Sreplay_deleted_text);
   defsubr (&Sreplay_inserted_text);
   /* Section 405: register these static roots unconditionally here.
@@ -11210,6 +11301,10 @@ alive by the ring.  See `crdt--replay-deleted-text' and
 	      doc: /* Maximum replay-ring records kept; 0 disables
 recording.  */);
   replay_limit = 64;
+  DEFVAR_BOOL ("crdt-mirror-check", mirror_check,
+	       doc: /* If non-nil, cross-check the rope mirror against the
+gap text after every successful incremental splice (aborts on mismatch).
+Debugging aid for the M2 migration; off by default.  */);
   DEFVAR_BOOL ("crdt-replay-inhibit", replay_inhibit,
 	       doc: /* Non-nil suppresses replay-ring recording (set while
 replaying a package).  */);

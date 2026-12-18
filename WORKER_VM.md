@@ -16559,3 +16559,75 @@ designed.  No regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 409. Mirror cross-check gate (M2.2 first slice) (2026-12-18)
+
+Wave 3 safety net, first slice of the M2.2 double-write
+verification idea in assertion form.  New variable
+`crdt-mirror-check' (off by default): when non-nil,
+buffer_rope_after_change compares, after every
+successful incremental splice, the maintained mirror
+with the gap text over the whole accessible range
+(rope_from_buffer_range vs the splice result, exact
+char/byte/text equality via rope_substring + memcmp
+in rope_text_equal) and aborts on mismatch.  This is
+the consistency gate the storage migration needs
+before any write path is re-routed.
+
+Validated with the gate ON: the bounded soak ran
+10 s (32087 random operations with inserts, deletes,
+undo, narrowing, gap moves, subst-char, upcase and
+translate) with no abort -- every splice cross-checked
+in C, on top of the bench's own Lisp-level invariant.
+The buffer (444/0/1), thread (58/0) and coding (9/0)
+suites were also run with the gate enabled at startup
+(--eval before the test file), all green.  The soak
+bench enables the gate itself when the build has it,
+so every future sweep exercises it.
+
+Cost when enabled: one full rope walk per splice
+(debug only); off by default, no cost otherwise.
+
+Files: `src/buffer.c` (crdt-mirror-check gate,
+rope_text_equal), `bench/worker_vm/egwalk_soak.el`
+(enables the gate).
+
+### 410. Causal sequence and buffer identity in the ring (2026-12-18)
+
+Wave 4.1 first slice: the replay ring is now an
+ordered event log rather than a bare list.  Each
+record carries a global causal sequence number
+(relaxed atomic counter; edits hold the global lock,
+so the order is total) and the recording buffer:
+record layout becomes (SEQ BUF POS MB DEL INS),
+superseding section 400's (POS MB DEL INS).
+Accessors: crdt--replay-seq, crdt--replay-buffer,
+crdt--replay-pos, crdt--replay-deleted-text,
+crdt--replay-inserted-text; crdt--replay-sorted
+returns the ring oldest-first by sequence (qsort over
+the record array), the form an offline replayer
+consumes.
+
+Bench (egwalk_replayseq): two worker threads edit two
+different buffers concurrently (six inserts each,
+global lock serializing).  Checks: sequence numbers
+are unique and strictly increasing in the sorted
+export and strictly decreasing in ring order (newest
+first); every record names one of the two buffers;
+grouping by buffer and replaying each group from its
+initial text reproduces each buffer's final text
+exactly, both immediately and after a forced GC
+(the ring's rope roots are traced).  Exact twice.
+Suites buffer 444/0/1, thread 58/0, coding 9/0.
+
+Scope honestly: this is the ordering and identity
+machinery; rings are still global (not per-VM), the
+log has no channel/merge events yet, and the record's
+buffer reference keeps that buffer alive (after a
+dump/restore it would be a non-live object, as with
+the snapshot's buffer field, section 388).
+
+Files: `src/buffer.c` (seq + buffer in records, sorted
+export, accessors), `bench/worker_vm/
+egwalk_replayseq.el`, `bench/worker_vm/
+egwalk_replayseq_run.sh` (new).
