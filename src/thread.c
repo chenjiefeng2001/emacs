@@ -989,6 +989,36 @@ finalize_one_condvar (struct Lisp_CondVar *condvar)
    subprocess-style fd-wait loop; it is built on POSIX only, and other
    configurations keep the polling path.  */
 
+/* Section 420 (Wave 4.1): channel send/receive events are recorded in
+   `crdt-event-log' with sequence numbers from the same global counter
+   as the buffer replay ring (crdt_event_seq_next), so a time-travel
+   package can merge both logs into one causal order.  Recording is off
+   unless `crdt-event-limit' is positive.  VEevent_LOG and EVENT_LIMIT
+   are DEFVAR'd below (the build's VM-globals mechanism provides their
+   storage); only the local counter is a plain static.  */
+static ptrdiff_t event_count;
+
+static void
+channel_record_event (Lisp_Object channel, const char *kind,
+		      ptrdiff_t queued)
+{
+  if (event_limit <= 0)
+    return;
+  Lisp_Object rec
+    = Fcons (make_fixnum ((EMACS_INT) crdt_event_seq_next ()),
+	     Fcons (intern_c_string (kind),
+		    Fcons (channel, Fcons (make_fixnum (queued), Qnil))));
+  Vevent_log = Fcons (rec, Vevent_log);
+  if (++event_count > event_limit)
+    {
+      Lisp_Object tail = Vevent_log;
+      for (ptrdiff_t k = 1; k < event_limit; k++)
+	tail = XCDR (tail);
+      XSETCDR (tail, Qnil);
+      event_count = event_limit;
+    }
+}
+
 #if defined (subprocesses) && !defined WINDOWSNT
 static int worker_wakeup_pipe[2] = { -1, -1 };
 static volatile int worker_wakeup_pending;
@@ -1110,6 +1140,7 @@ Never blocks: the queue is unbounded.  */)
   ch->queue_tail = cell;
   ch->count++;
 
+  channel_record_event (channel, "channel-send", ch->count);
   sys_cond_signal (ch->cond);
   /* If the main thread may be blocked in select, get it out so it can
      consume this message.  The main thread itself never needs this.  */
@@ -1160,6 +1191,7 @@ thread is signaled.  */)
   ch->count--;
   if (ch->count == 0)
     ch->queue_tail = Qnil;
+  channel_record_event (channel, "channel-receive", ch->count);
   return value;
 }
 
@@ -2007,6 +2039,16 @@ init_threads (void)
 #endif
 }
 
+DEFUN ("crdt--event-clear", Fcrdt_event_clear, Scrdt_event_clear,
+       0, 0, 0,
+       doc: /* Empty `crdt-event-log'.  */)
+  (void)
+{
+  Vevent_log = Qnil;
+  event_count = 0;
+  return Qnil;
+}
+
 void
 syms_of_threads (void)
 {
@@ -2047,6 +2089,17 @@ syms_of_threads (void)
       defsubr (&Schannel_send);
       defsubr (&Schannel_pending_p);
       defsubr (&Schannel_receive);
+      defsubr (&Scrdt_event_clear);
+      DEFVAR_LISP ("crdt-event-log", Vevent_log,
+		   doc: /* Channel events, newest first, for time-travel packages.
+Each record is (SEQ KIND CHANNEL QUEUED): KIND is `channel-send' or
+`channel-receive' and QUEUED is the queue length after the operation.
+Sequence numbers share one counter with `crdt-replay-log', so the two
+logs merge into a single causal order.  Bounded by
+`crdt-event-limit'.  */);
+      DEFVAR_INT ("crdt-event-limit", event_limit,
+		  doc: /* Maximum channel event records kept; 0 (the default)
+disables recording.  */);
       defsubr (&Sthread_last_error);
       defsubr (&Sthread_buffer_disposition);
       defsubr (&Sthread_set_buffer_disposition);

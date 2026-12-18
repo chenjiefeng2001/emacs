@@ -2194,8 +2194,16 @@ static bool rope_text_equal (Lisp_Object, Lisp_Object, bool);
 
 /* Section 410 (86.1/86.2 cross-thread order): global causal sequence for
    replay records.  Edits hold the global lock, so a relaxed atomic
-   increment gives a total order that the offline replayer can sort by.  */
+   increment gives a total order that the offline replayer can sort by.
+   Section 420: channel events draw from the same counter, so the two
+   logs merge into one causal order.  */
 static uint64_t replay_seq;
+
+uint64_t
+crdt_event_seq_next (void)
+{
+  return __atomic_add_fetch (&replay_seq, 1, __ATOMIC_RELAXED);
+}
 
 /* Section 415: mirror repairs performed by the double-write
    reconciliation loop (see `crdt-mirror-check').  */
@@ -2364,7 +2372,7 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
      Only successful incremental splices are recorded.  */
   if (replay_limit > 0 && !replay_inhibit)
     {
-      uint64_t seq = __atomic_add_fetch (&replay_seq, 1, __ATOMIC_RELAXED);
+      uint64_t seq = crdt_event_seq_next ();
       Lisp_Object rec
 	= Fcons (make_fixnum ((EMACS_INT) seq),
 		 Fcons (Fcurrent_buffer (),

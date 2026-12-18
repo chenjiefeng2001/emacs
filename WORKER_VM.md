@@ -16920,3 +16920,42 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 420. Channel events in the shared causal log (2026-12-18)
+
+Wave 4.1 next slice: the channel boundary is now part
+of the causal record.  channel-send and
+channel-receive append (SEQ KIND CHANNEL QUEUED) to
+`crdt-event-log' (bounded by `crdt-event-limit',
+default 0 = off; `crdt--event-clear' empties it),
+where SEQ comes from the same global counter as the
+buffer replay ring (crdt_event_seq_next, exported
+from buffer.c), so the two logs merge into one total
+order -- the first concrete piece of the section
+86.1 "ordered channel event log" design.
+
+Bench (egwalk_channelevents): a ping-pong between
+the main thread and a worker over two channels.
+Checks: the five doubled values come back exactly;
+20 events recorded with unique sequence numbers,
+strictly increasing in sorted order; per channel the
+k-th send precedes the k-th receive which precedes
+the (k+1)-th send (the FIFO interleaving actually
+executed); a splice recorded afterwards has a larger
+sequence than every channel event and the merged
+sequence list has no duplicates; the log survives a
+forced GC (channel objects are traced); with limit 6
+over ten sends exactly the newest six records remain,
+newest first with QUEUED=10.  Exact twice.  Suites
+buffer 444/0/1, thread 58/0, coding 9/0.
+
+Scope honestly: events carry the channel object and
+queue length, not message values; there is no offline
+replayer for channel events yet (the splice replayer
+exists in Lisp), and rings are still process-global
+per VM rather than per worker.
+
+Files: `src/thread.c` (event log and recording),
+`src/buffer.c` (shared sequence source), `src/lisp.h`
+(declaration), `bench/worker_vm/egwalk_channelevents.el`,
+`bench/worker_vm/egwalk_channelevents_run.sh` (new).
