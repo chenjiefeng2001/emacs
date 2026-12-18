@@ -17033,3 +17033,126 @@ anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 424. Gap read census (2026-12-18)
+
+Systematic census of the direct gap-memory readers in
+src/*.c and *.h, as the inventory for the M2.3 work
+(counts are occurrences; comments included, so they
+are an upper bound).  Macros/fields dereferencing
+text bytes: BEG_ADDR 19, GPT_ADDR 48, Z_ADDR 6,
+GAP_SIZE 68, BYTE_POS_ADDR 57, FETCH_BYTE 76;
+coordinate converters (position mapping, not content
+dereference): CHAR_TO_BYTE 176, BYTE_TO_CHAR 77.
+
+Per-file concentration of the memory readers:
+* insdel.c: the engine itself (GPT_ADDR 37, GAP_SIZE
+  44, BEG_ADDR 3) -- the layer M2 keeps as the only
+  primitive.
+* xdisp.c: FETCH_BYTE 30 and CHAR_TO_BYTE 30 --
+  display consumers; most are batch-unreachable
+  (section 402) and the PTY-reachable ones are wired
+  (section 403).
+* search.c: BYTE_POS_ADDR 11 (retained fallbacks),
+  CHAR_TO_BYTE 23, BYTE_TO_CHAR 38 -- the regex/BM
+  region, audited in sections 370/422.
+* buffer.c: the mirror builder itself
+  (rope_from_buffer_range reads the gap) plus the
+  buffer-snapshot copy-out -- must stay gap-reading
+  until M2.4 flips the direction.
+* buffer.h: macro definitions (BEGV_ADDR, PT_ADDR,
+  ZV_ADDR, FETCH_BYTE, BYTE_POS_ADDR).
+* Staging idiom users (json.c, decompress.c,
+  fileio.c, coding.c) as classified in section 412.
+* textconv.c: not compiled in this build.
+* editfns.c: BYTE_POS_ADDR 16, the write-side and
+  debug-only sites of sections 357/380.
+
+Three classes, consistent with section 412: engine
+(insdel), staging (prefill then engine), and
+display/fallback/write-side consumers.  Audit only;
+no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
+
+### 425. Regex engine gap dependency: measurement (2026-12-18)
+
+Audit of the biggest remaining reader block,
+regex-emacs.c (re_search_2 / re_match_2_internal).
+Its input model is fixed at design time: two
+contiguous segments (string1/size1, string2/size2)
+with an offset base -- exactly the gap split.  A
+multi-leaf rope does not fit that model, so this
+section measures before choosing between the
+section plan's options (A: leaf-boundary-aware
+cursor inside the engine; B: local contiguous view
+assembled on demand).
+
+Measurement (probe425, no instrumentation needed):
+over a 1200-function multibyte Lisp corpus, for six
+typical patterns (word runs, fn-N, defun groups,
+line comments, docstring words, paren pairs) and
+twelve random gap positions each, 76800 matches
+were found; only 11 matches spanned the gap byte
+(0.014%), and those extended at most 14 bytes beyond
+it.  So a match-level local view needs a small
+retry margin in practice -- though the margin is not
+bounded in theory (e.g. dot-star), it is tiny for
+real patterns.
+
+Important caveat, honestly stated: a match rarely
+spanning the gap does NOT mean the engine rarely
+scans across it.  The engine walks the whole
+[pos, lim) region during a failed search, crossing
+the gap on nearly every call, which is why option B
+at whole-region granularity would copy the region per
+call.  The measured 0.014% only sizes the retry
+window for a match-anchored view; the scan-span
+distribution needs engine instrumentation (scanned
+bytes per segment) before A vs B can be decided.
+
+Recommendation recorded for the next slice:
+instrument re_search_2 to log (scanned-in-segment-1,
+scanned-in-segment-2) per call on the egwalk sweep
+load, then choose.  Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
+
+### 426. Offline merge of VM logs (2026-12-18)
+
+Wave 4.1, per-VM rings.  First the honest note on
+"per-VM": in this build `crdt-replay-log' and
+`crdt-event-log' are DEFVAR_LISP globals, and the
+VM-globals mechanism already stores each in
+per-`emacs_vm_ctx' storage -- so every VM has its own
+ring today; what Lisp sees is the main VM's (the
+shared archive).  A separate per-VM slot struct or a
+lock-free ring is therefore not needed for isolation
+itself; what was missing is the offline merger the
+plan calls for, and that is what this section
+prototypes:
+
+  merge-vm-replay-logs LOGS...
+    concatenates any number of rings/event logs and
+    returns one list in ascending causal order
+    (sequence numbers are globally unique across
+    rings, sections 410/420), deduplicated by
+    sequence number, so a worker ring archived into
+    the main one does not duplicate records.
+
+Bench (egwalk_mergelogs): two buffers edited from two
+worker threads plus channel traffic.  Checks: the
+merged list has exactly the total record count, its
+sequence numbers are strictly increasing, passing the
+same logs twice is deduplicated, and the merged
+splice subset grouped by buffer replays each buffer's
+final text exactly.  Exact twice.
+
+Scope honestly: this is the merge primitive, not a
+lock-free ring design; no worker ring is actually
+archived at thread exit yet (records live in the VM
+global for the VM that recorded them), and the
+merge's cost is O(n log n) sort over the merged set.
+
+Files: `bench/worker_vm/egwalk_mergelogs.el`,
+`bench/worker_vm/egwalk_mergelogs_run.sh`.
