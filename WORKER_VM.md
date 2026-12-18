@@ -16653,3 +16653,62 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 412. Write-path census for the M2 facade (2026-12-18)
+
+Wave 3 / M2.1 first step: enumerate every C path
+that mutates buffer text, so the write facade can be
+defined over a verified list instead of a guess.
+Method: an automated scan over src/*.c tracked
+variables assigned from gap pointers (BYTE_POS_ADDR,
+CHAR_POS_ADDR, PT_ADDR, GPT_ADDR, GAP_END_ADDR,
+BEG_ADDR, ...) and flagged their later use as
+memcpy/memmove/memset destinations or dereferenced
+stores.  The raw scan produced 48 hits with many
+cross-function false positives (the same variable
+name reused for unrelated scratch buffers in one
+file, e.g. format padding into a local string
+buffer), so every candidate near a real write was
+hand-read and classified.  Verified inventory:
+
+A. Engine core (insdel.c) -- the primitives a facade
+   would expose: insert_1_both, insert_from_gap(_1),
+   insert_from_string, insert_from_buffer,
+   replace_range(_2), del_range(_2); gap movers
+   make_gap(_1)/make_gap_smaller/move_gap_both.
+
+B. Engine staging idiom -- write into the gap, then
+   call the engine: json-insert (json.c:671 memcpy to
+   GPT_ADDR, then insert_from_gap_1), insert-file-
+   contents bulk read (fileio.c:4989 into BEG_ADDR+
+   offset) and its gap shuffle before decode_coding_gap
+   (fileio.c:5113 memmove GAP_END_ADDR/GPT_ADDR), the
+   coding decode-into-gap destinations, and process
+   output reads.  These already signal through the
+   engine; they are facade *clients*, not bypasses.
+
+C. In-place writers -- mutate text without the engine
+   and signal afterwards (the ones that also need
+   mirror invalidation, section 357): subst-char-in-
+   region (editfns.c:2446), translate-region
+   (editfns.c:2670), transpose-regions (editfns.c
+   memcpy/memmove x6 around 4795-4850), casify-region
+   (casefiddle.c:504), and decode_eol's mac CR->LF
+   conversion (coding.c:6850).
+
+Not writers: the M1 read sites (BYTE_POS_ADDR as a
+source), string/scratch buffers, and glyph/mode-line
+scratch areas.
+
+M2.1 implication: the facade must (1) keep A as the
+only primitive layer, (2) route B through it (they
+already do, but their gap prefill must become a rope
+operation), and (3) eliminate or wrap C -- five
+families, roughly ten call sites -- since these are
+the paths that would corrupt a rope-primary store.
+Steps M2.2-M2.4 (double write, read migration, gap
+retirement) are multi-week work and are not started.
+
+Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
