@@ -16899,3 +16899,24 @@ a redesign).
 Files: `src/buffer.c` (crdt--apply-snapshot),
 `bench/worker_vm/egwalk_applysnap.el`,
 `bench/worker_vm/egwalk_applysnap_run.sh` (new).
+
+### 419. Full sweep after the 418 slice (2026-12-19)
+
+Capstone pass on current HEAD (after section 418):
+all 155 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound with the C
+mirror gate and resource-slope checks), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 154
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 156
+includes gc_cost).
+
+New since section 417 and green: egwalk_applysnap
+(418), the rope-primary snapshot apply.  No
+regressions observed anywhere.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
