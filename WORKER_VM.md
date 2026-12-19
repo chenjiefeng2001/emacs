@@ -17329,3 +17329,46 @@ anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 433. Regex windowed attempt, first slice (2026-12-19)
+
+First implementation slice of the regex migration,
+at attempt granularity and sound by construction.
+New helper re_search_window (regex-emacs.c): for the
+buffer path with a current mirror, each match attempt
+first runs on a bounded copy of the rope -- up to two
+leaves, capped at 8192 bytes -- with eight real
+preceding bytes (so beginning-of-data tests are
+exact: STRING1 starts before STARTPOS unless
+STARTPOS is the region start) and eight exact
+lookahead bytes as STRING2.  A new rx_hit_end flag,
+set by PREFETCH when it runs out of window and by
+endbuf when it matches at the window end, marks an
+inconclusive verdict.
+
+Acceptance rule: only a FAILURE that never consulted
+the window end, and only when the window is a strict
+prefix of the search region, is conclusive -- the
+full attempt would fail identically -- and then the
+gap text is never read for that attempt.  Successes,
+inconclusive failures, and end-of-region attempts all
+fall back to the original two-segment attempt
+unchanged, so the change cannot alter observable
+behaviour; it only removes gap reads.
+
+Engagement measured on the section 428 workload
+(temporary print, reverted): 8012 attempts accepted as
+conclusive failures, 4 fallbacks, 2 of them having
+touched the window end (the unbounded greedy shapes) --
+the data predicted exactly this shape.
+
+Verified: egwalk_regexrope (all pinned results for
+both gap positions) green twice on the clean build;
+buffer 444/0/1, thread 58/0, coding 9/0.
+
+Scope: failures only; the engine still runs the gap
+attempt for successes and long attempts; strict-prefix
+only; string matching untouched.
+
+Files: `src/regex-emacs.c` (re_search_window,
+rx_hit_end, PREFETCH/endbuf flags, call site).

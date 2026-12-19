@@ -3403,6 +3403,88 @@ re_search (struct re_pattern_buffer *bufp, const char *string, ptrdiff_t size,
    found, -1 if no match, or -2 if error (such as failure
    stack overflow).  */
 
+/* Section 430 (M1 wiring): state for the bounded window attempt below.
+   RX_IN_WINDOW is true while the engine runs on a window copy;
+   RX_HIT_END records that the attempt consulted the window end as the
+   end of the data, so its verdict is not conclusive.  */
+static bool rx_in_window;
+static bool rx_hit_end;
+
+/* Section 430 (M1 wiring): try a match attempt on a bounded window of
+   the rope mirror instead of the gap segments.  The window is the text
+   from STARTPOS up to at most two leaves (capped at 8192 bytes), with
+   the real preceding bytes (so beginning-of-data tests stay exact) and
+   eight exact lookahead bytes.  Only a failure that never consulted the
+   window end is conclusive: the full attempt would fail too.  Returns
+   true and sets *RESULT in that case; the caller then skips the full
+   attempt.  Everything else falls back.
+
+   Soundness sketch: within the window the engine sees exactly the
+   buffer text; the only deviations are a possible virtual end (flagged
+   via RX_HIT_END) and beginning-of-data tests, which are exact because
+   STRING1 starts before STARTPOS unless STARTPOS is the region start.  */
+static bool
+re_search_window (struct re_pattern_buffer *bufp,
+		  ptrdiff_t startpos, ptrdiff_t stop, ptrdiff_t *result)
+{
+  if (stop <= startpos || !buffer_rope_is_current (current_buffer))
+    return false;
+
+  ptrdiff_t pos_abs = BEGV_BYTE + startpos;
+  ptrdiff_t stop_abs = min (BEGV_BYTE + stop, Z_BYTE);
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  struct crdt_rope_biter it;
+
+  if (NILP (root) || pos_abs >= stop_abs)
+    return false;
+  crdt_rope_biter_init (&it, root, pos_abs - BEG_BYTE);
+  if (NILP (it.leaf))
+    return false;
+  ptrdiff_t w1_end = BEG_BYTE + it.leaf_start + SBYTES (it.leaf);
+  /* Extend over the next leaf too: any match of up to two leaves fits.  */
+  ptrdiff_t w_end = w1_end;
+  if (w1_end < stop_abs)
+    {
+      crdt_rope_biter_seek (&it, w1_end - BEG_BYTE);
+      if (!NILP (it.leaf))
+	w_end = BEG_BYTE + it.leaf_start + SBYTES (it.leaf);
+    }
+  w_end = min (w_end, stop_abs);
+  if (w_end - pos_abs > 8192)
+    w_end = pos_abs + 8192;
+  if (w_end <= pos_abs || w_end >= stop_abs)
+    /* Strict prefix only (see above).  */
+    return false;
+
+  unsigned char win[8192 + 16];
+  ptrdiff_t pre = pos_abs > BEGV_BYTE ? min (8, pos_abs - BEG_BYTE) : 0;
+  ptrdiff_t wlen = w_end - pos_abs;
+
+  for (ptrdiff_t k = 1; k <= pre; k++)
+    win[pre - k] = rope_byte_at (root, pos_abs - k - BEG_BYTE);
+  buffer_rope_copy_bytes (current_buffer, pos_abs - BEG_BYTE,
+			  w_end - BEG_BYTE, win + pre);
+  for (ptrdiff_t k = 0; k < 8; k++)
+    win[pre + wlen + k]
+      = (w_end + k < Z_BYTE
+	 ? (unsigned char) rope_byte_at (root, w_end + k - BEG_BYTE)
+	 : 0);
+
+  rx_in_window = true;
+  rx_hit_end = false;
+  ptrdiff_t v = re_match_2_internal (bufp, win, pre + wlen,
+				     win + pre + wlen, 8,
+				     pre, NULL, pre + wlen);
+  rx_in_window = false;
+
+  if (v == -1 && !rx_hit_end)
+    {
+      *result = -1;
+      return true;
+    }
+  return false;
+}
+
 ptrdiff_t
 re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	     const char *str2, ptrdiff_t size2,
@@ -3575,8 +3657,16 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	  && !bufp->can_be_null)
 	return -1;
 
-      val = re_match_2_internal (bufp, string1, size1, string2, size2,
-				 startpos, regs, stop);
+      ptrdiff_t window_result;
+
+      if (string1 != NULL
+	  && re_search_window (bufp, startpos, stop, &window_result))
+	/* Conclusive failure within the window: the full attempt would
+	   fail too, so the gap text is never consulted.  */
+	val = window_result;
+      else
+	val = re_match_2_internal (bufp, string1, size1, string2, size2,
+				   startpos, regs, stop);
 
       if (val >= 0)
 	return startpos;
@@ -3650,6 +3740,7 @@ static bool bcmp_translate (re_char *, re_char *, ptrdiff_t,
       /* End of string2 => fail.  */					\
       if (dend == end_match_2)						\
         {								\
+	  if (rx_in_window) rx_hit_end = true;				\
 	  reset;							\
 	  goto fail;							\
 	}								\
@@ -4748,7 +4839,11 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	case endbuf:
 	  DEBUG_PRINT ("EXECUTING endbuf.\n");
 	  if (AT_STRINGS_END (d))
-	    break;
+	    {
+	      if (rx_in_window && d == end_match_2)
+		rx_hit_end = true;
+	      break;
+	    }
 	  goto fail;
 
 
