@@ -17250,3 +17250,61 @@ regressions observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 430. GUI build fixed: constant-initializer debt under MPS (2026-12-19)
+
+Wave 2's remaining host: a real X frame under Xvfb.
+The GUI configuration had never been built on this branch
+(it always used --without-x), and it did not compile:
+xfns.c's mouse-cursor table stored the addresses of
+shape variables in a static const initializer, but in
+this build those variables are VM-relative macros
+(current_vm->globals.f_...), not address constants.
+
+Fix: the table keeps names and default shapes through an
+X-macro list and the variable pointers are filled at
+startup.  Because syms_of_* runs only while dumping and
+the table is plain C data that pdumper does not restore,
+the filler is registered with
+pdumper_do_now_and_after_load (the same mechanism xdisp
+uses for its post-load globals), and xfns.c now includes
+pdumper.h.  This is the section 244 pitfall again: raw
+pointer caches must survive dump/restore or be rebuilt.
+
+Verified: the GUI build completes, and `emacs -Q' under
+`xvfb-run' runs with a genuine X frame
+(window-system=x, framep=x, real pixel sizes from
+window-text-pixel-size and line-pixel-height).  Suites
+on the GUI build: buffer 444/0/1, thread 58/0, coding
+9/0, xdisp 11 (1 skipped).  The scratch tree was deleted
+after the census (section 431).
+
+Files: `src/xfns.c` (X-macro table, post-load init,
+pdumper include).
+
+### 431. GUI display census: no new reachable sites (2026-12-19)
+
+With the section 430 GUI host working, the section 402/403
+census was repeated under a real X frame: the eight
+remaining gap fallbacks (the it_bytepos_byte helper,
+next_element_from_buffer's fallback, display_count_lines
+both directions, bidi_char_at_pos and bidi_fetch_char)
+were instrumented and a GUI probe drove wrapping,
+scrolling, invisible text, display replacements, a
+stretch, bidi text, pos-visible and window-text-pixel-
+size.
+
+Result: only the two already-wired reads executed
+(char fetch 910 hits, bidi fetch 1176); the other six
+sites recorded zero hits even under a real GUI frame.
+So the GUI host confirms the existing wiring but does
+not expose any newly reachable site -- the remaining
+eight stay deferred exactly as recorded in section
+368, and the PTY/Xvfb probes are the documented
+automation for any future re-check.
+
+The instrumented scratch tree was reverted and deleted
+after the census.  Audit only; no code changes in this
+section.
+
+Files: none (audit; `WORKER_VM.md` records the result).

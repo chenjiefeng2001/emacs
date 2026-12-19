@@ -30,6 +30,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "frame.h"
 #include "window.h"
 #include "buffer.h"
+#include "pdumper.h"
 #include "dispextern.h"
 #include "keyboard.h"
 #include "blockinput.h"
@@ -1286,25 +1287,44 @@ struct mouse_cursor_types {
   int default_shape;
 };
 
+/* The shape variables are VM-relative macros in this build
+   (WORKER_VM.md section 244), so their addresses are not constant
+   initializers.  The table keeps names and default shapes; the
+   pointers are filled at startup (section 430).  */
+#define MOUSE_CURSOR_SHAPES						\
+  X ("text",      Vx_pointer_shape,                    XC_xterm)		\
+  X ("nontext",   Vx_nontext_pointer_shape,            XC_left_ptr)	\
+  X ("hourglass", Vx_hourglass_pointer_shape,          XC_watch)		\
+  X ("modeline",  Vx_mode_pointer_shape,               XC_xterm)		\
+  X (NULL,        Vx_sensitive_text_pointer_shape,     XC_hand2)		\
+  X (NULL,        Vx_window_horizontal_drag_shape,     XC_sb_h_double_arrow) \
+  X (NULL,        Vx_window_vertical_drag_shape,       XC_sb_v_double_arrow) \
+  X (NULL,        Vx_window_left_edge_shape,           XC_left_side)	\
+  X (NULL,        Vx_window_top_left_corner_shape,     XC_top_left_corner)	\
+  X (NULL,        Vx_window_top_edge_shape,            XC_top_side)	\
+  X (NULL,        Vx_window_top_right_corner_shape,    XC_top_right_corner)	\
+  X (NULL,        Vx_window_right_edge_shape,          XC_right_side)	\
+  X (NULL,        Vx_window_bottom_right_corner_shape, XC_bottom_right_corner) \
+  X (NULL,        Vx_window_bottom_edge_shape,         XC_bottom_side)	\
+  X (NULL,        Vx_window_bottom_left_corner_shape,  XC_bottom_left_corner)
+
 /* This array must stay in sync with enum mouse_cursor above!  */
-static const struct mouse_cursor_types mouse_cursor_types[] =
+static struct mouse_cursor_types mouse_cursor_types[] =
   {
-    { "text",      &Vx_pointer_shape,                    XC_xterm               },
-    { "nontext",   &Vx_nontext_pointer_shape,            XC_left_ptr            },
-    { "hourglass", &Vx_hourglass_pointer_shape,          XC_watch               },
-    { "modeline",  &Vx_mode_pointer_shape,               XC_xterm               },
-    { NULL,        &Vx_sensitive_text_pointer_shape,     XC_hand2               },
-    { NULL,        &Vx_window_horizontal_drag_shape,     XC_sb_h_double_arrow   },
-    { NULL,        &Vx_window_vertical_drag_shape,       XC_sb_v_double_arrow   },
-    { NULL,        &Vx_window_left_edge_shape,           XC_left_side           },
-    { NULL,        &Vx_window_top_left_corner_shape,     XC_top_left_corner     },
-    { NULL,        &Vx_window_top_edge_shape,            XC_top_side            },
-    { NULL,        &Vx_window_top_right_corner_shape,    XC_top_right_corner    },
-    { NULL,        &Vx_window_right_edge_shape,          XC_right_side          },
-    { NULL,        &Vx_window_bottom_right_corner_shape, XC_bottom_right_corner },
-    { NULL,        &Vx_window_bottom_edge_shape,         XC_bottom_side         },
-    { NULL,        &Vx_window_bottom_left_corner_shape,  XC_bottom_left_corner  },
+#define X(name, var, cursor) { name, NULL, cursor },
+    MOUSE_CURSOR_SHAPES
+#undef X
   };
+
+static void
+init_mouse_cursor_types (void)
+{
+  int i = 0;
+
+#define X(name, var, cursor) mouse_cursor_types[i++].shape_var_ptr = &var;
+  MOUSE_CURSOR_SHAPES
+#undef X
+}
 
 struct mouse_cursor_data
 {
@@ -10310,6 +10330,9 @@ XDestroySubwindows (Display *dpy, Window w)
 void
 syms_of_xfns (void)
 {
+  /* syms_of_* runs only while dumping; the table is plain C data that
+     pdumper does not restore, so (re)initialize it after load too.  */
+  pdumper_do_now_and_after_load (init_mouse_cursor_types);
   DEFSYM (Qundefined_color, "undefined-color");
   DEFSYM (Qcompound_text, "compound-text");
   DEFSYM (Qcancel_timer, "cancel-timer");
