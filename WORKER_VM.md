@@ -17176,3 +17176,56 @@ New since section 423 and green: egwalk_mergelogs
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 428. Regex scan instrumentation and design decision (2026-12-18)
+
+Section 425's next slice: instrument re_search_2 /
+re_match_2_internal (temporary counters for fastmap scan
+bytes, match attempts, and the byte span each attempt
+touched, histogrammed at 4/8/16 KiB), measure a
+representative workload, then revert the
+instrumentation (section 422 discipline).
+
+Workload: a 126451-byte multibyte Lisp corpus with the
+gap at the middle and at buffer start (numbers are
+identical for both -- the engine is gap-transparent),
+patterns chosen to force the regex engine (plain
+literals go through Boyer-Moore and never enter it --
+the first probe taught that) and to stress each shape.
+Per case: attempts / fastmap bytes / attempts under
+4 KiB / max span:
+
+  success-mid "(fn-1200) "     3600 / 102412 / 3600 / 8
+  success-long "(fn-1499) "    4497 / 129322 / 4497 / 8
+  fail-whole "zzz(-not)present"   0 / 133950 /    0 / 0
+  star "a\\{8\\}"                 0 / 133950 /    0 / 0
+  dotstar-miss ".*zzz"      126451 /      0 /126451/ 2000
+  dotstar-hit ".*fn-1499"   126312 /      0 /126312/   38
+  forced 50000-char span        1 /      0 /    0 / 53045
+  greedy "(?:.|\\n)*fn-1499"      1 /      0 /    0 /133950
+  mb group                      1 /     23 /    1 / 8
+  word boundary                 1 /      1 /    1 / 5
+  string-match                 3900 / 111412 / 3900 / 8
+
+Reading: the outer fastmap absorbs essentially all
+skipping -- the whole-buffer failure scanned 133950
+bytes with ZERO match attempts -- and when attempts do
+run, 100% of them stay under 4 KiB (one leaf) except
+the two deliberately unbounded greedy shapes (1 attempt
+each at 53 KiB and 134 KiB).  This selects the section
+plan's case 1: cross-leaf fastmap outside, zero-copy
+two-leaf (leaf_i, leaf_i+1) handoff inside, and a rare
+overflow window or offset cursor for unbounded greedy
+attempts (0.013% here).  The string path is unchanged
+(it is one segment already).
+
+The instrumentation was reverted and the workload kept
+as a permanent correctness baseline (egwalk_regexrope,
+results pinned for both gap positions) that any future
+rope-backed regex path must reproduce exactly.  The
+engine migration itself (implementing the two-leaf
+handoff inside regex-emacs.c) is the next slice and is
+not started.
+
+Files: `bench/worker_vm/egwalk_regexrope.el`,
+`bench/worker_vm/egwalk_regexrope_run.sh`.
