@@ -17578,3 +17578,59 @@ bytepos helpers.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 441. M2.3 frontier state and M2.4 gate prerequisites (2026-12-20)
+
+Status assessment after sections 437/439, with the
+gap-read census as the measure (Checking build,
+buffer/thread/coding suites): active gap reads fell
+from about 41,500 to exactly three rows:
+
+* looking_at_1 188 and search_buffer 37 -- both are
+  the engine staging: the caller computes the two gap
+  segments (BYTE_POS_ADDR) before calling
+  re_search_2 / re_match_2.  The section 433 window
+  already keeps most attempts off the gap, but the
+  staging itself cannot go until the engine accepts
+  rope-served input, i.e. the multi-leaf cursor
+  redesign (section 425's option A) -- a project, not
+  a slice;
+* Fsubst_char_in_region 209 -- the in-place writer
+  (section 412 class C): the pointer is a WRITE
+  target, so clearing it means routing the write
+  through the splice path with preserved undo and
+  replay semantics (section 368's documented risk),
+  which is M2.4-direction work, not read migration.
+
+M2.4 gate prerequisites, against the two-step plan:
+(1) the "no-sync trap" step needs all active readers
+classified -- effectively reached for reads (the
+three rows above are classified), and the write-side
+facade (section 412's census) still ahead;
+(2) the storage flip needs the rope to serve the
+engine and the remaining writers, so it stays
+blocked on those two projects.
+What is already in place for the gate: the mirror
+cross-check gate with repair mode (409/415), the
+census trap (435), the write-path census (412), the
+rope-primary apply (418), the replay ring over rope
+roots (400) and the Checking net on both GC
+configurations (405).
+
+Soak ladder, first rung above the ten-minute
+pre-check: a one-hour run completed cleanly --
+3600 s, 183353 operations, 366 samples, zero
+invariant failures; free heap space ended at
+31072756, above the warmup minimum 31040720 (no
+downward slope), and the rope peaked at 16 leaves
+(compact; the bound is buffer-size/256 + 64).  The
+operation rate (~51/s) is lower than the ten-minute
+run's (~138/s) because the buffer, and with it the
+per-operation O(buffer) checks and the C mirror gate,
+grew over the longer run; the rate is not asserted.
+The 4 h / 24 h / 168 h rungs still need a dedicated
+host.
+
+Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the state).
