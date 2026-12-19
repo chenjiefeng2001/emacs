@@ -181,6 +181,46 @@ static modiff_count find_start_modiff;
 
 
 static Lisp_Object skip_chars (bool, Lisp_Object, Lisp_Object);
+/* Section 437 (M1 wiring, syntax scan family): leaf cursor for
+   FETCH_CHAR_AS_MULTIBYTE.  The rope is immutable between edits, and the
+   scan runs no Lisp that could edit, so a (root, leaf) pair stays valid;
+   the root EQ check re-seeks after any buffer or version change.  The
+   cached objects are staticpro'd (MPS may move them) -- section 244
+   discipline.  */
+static Lisp_Object syntax_cur_root;
+static Lisp_Object syntax_cur_leaf;
+static ptrdiff_t syntax_cur_start;
+static bool syntax_cur_ok;
+
+static int
+syntax_char_at (ptrdiff_t bytepos)
+{
+  if (!buffer_rope_is_current (current_buffer))
+    return FETCH_CHAR_AS_MULTIBYTE (bytepos);
+
+  ptrdiff_t off = bytepos - BEG_BYTE;
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+
+  if (!syntax_cur_ok
+      || !BASE_EQ (root, syntax_cur_root)
+      || off < syntax_cur_start
+      || off >= syntax_cur_start + SBYTES (syntax_cur_leaf))
+    {
+      struct crdt_rope_biter it;
+
+      crdt_rope_biter_init (&it, root, off);
+      syntax_cur_root = root;
+      syntax_cur_leaf = it.leaf;
+      syntax_cur_start = it.leaf_start;
+      syntax_cur_ok = true;
+    }
+
+  ptrdiff_t rel = off - syntax_cur_start;
+  if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
+    return STRING_CHAR (SDATA (syntax_cur_leaf) + rel);
+  return UNIBYTE_TO_CHAR (SDATA (syntax_cur_leaf)[rel]);
+}
+
 static Lisp_Object skip_syntaxes (bool, Lisp_Object, Lisp_Object);
 static Lisp_Object scan_lists (EMACS_INT, EMACS_INT, EMACS_INT, bool);
 static void scan_sexps_forward (struct lisp_parse_state *,
@@ -613,7 +653,7 @@ char_quoted (ptrdiff_t charpos, ptrdiff_t bytepos)
       dec_both (&charpos, &bytepos);
 
       UPDATE_SYNTAX_TABLE_BACKWARD (charpos);
-      c = FETCH_CHAR_AS_MULTIBYTE (bytepos);
+      c = syntax_char_at (bytepos);
       code = SYNTAX (c);
       if (! (code == Scharquote || code == Sescape))
 	break;
@@ -704,11 +744,11 @@ find_defun_start (ptrdiff_t pos, ptrdiff_t pos_byte)
     {
       /* Open-paren at start of line means we may have found our
 	 defun-start.  */
-      int c = FETCH_CHAR_AS_MULTIBYTE (PT_BYTE);
+      int c = syntax_char_at (PT_BYTE);
       if (SYNTAX (c) == Sopen)
 	{
 	  SETUP_SYNTAX_TABLE (PT + 1, -1);	/* Try again... */
-	  c = FETCH_CHAR_AS_MULTIBYTE (PT_BYTE);
+	  c = syntax_char_at (PT_BYTE);
 	  if (SYNTAX (c) == Sopen)
 	    break;
 	  /* Now fallback to the default value.  */
@@ -815,7 +855,7 @@ back_comment (ptrdiff_t from, ptrdiff_t from_byte, ptrdiff_t stop,
       UPDATE_SYNTAX_TABLE_BACKWARD (from);
 
       prev_syntax = syntax;
-      c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+      c = syntax_char_at (from_byte);
       syntax = SYNTAX_WITH_FLAGS (c);
       code = SYNTAX (c);
 
@@ -848,7 +888,7 @@ back_comment (ptrdiff_t from, ptrdiff_t from_byte, ptrdiff_t stop,
 	  int next_c, next_syntax;
 	  dec_both (&next, &next_byte);
 	  UPDATE_SYNTAX_TABLE_BACKWARD (next);
-	  next_c = FETCH_CHAR_AS_MULTIBYTE (next_byte);
+	  next_c = syntax_char_at (next_byte);
 	  next_syntax = SYNTAX_WITH_FLAGS (next_c);
 	  if (((comstart || comnested)
 	       && SYNTAX_FLAGS_COMEND_SECOND (syntax)
@@ -1543,7 +1583,7 @@ scan_words (ptrdiff_t from, EMACS_INT count)
 	  if (from == end)
 	    return 0;
 	  UPDATE_SYNTAX_TABLE_FORWARD (from);
-	  ch0 = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	  ch0 = syntax_char_at (from_byte);
 	  code = SYNTAX (ch0);
 	  inc_both (&from, &from_byte);
 	  if (words_include_escapes
@@ -1571,7 +1611,7 @@ scan_words (ptrdiff_t from, EMACS_INT count)
 	    {
 	      if (from == end) break;
 	      UPDATE_SYNTAX_TABLE_FORWARD (from);
-	      ch1 = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	      ch1 = syntax_char_at (from_byte);
 	      code = SYNTAX (ch1);
 	      if ((code != Sword
 		   && (! words_include_escapes
@@ -1593,7 +1633,7 @@ scan_words (ptrdiff_t from, EMACS_INT count)
 	    return 0;
 	  dec_both (&from, &from_byte);
 	  UPDATE_SYNTAX_TABLE_BACKWARD (from);
-	  ch1 = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	  ch1 = syntax_char_at (from_byte);
 	  code = SYNTAX (ch1);
 	  if (words_include_escapes
 	      && (code == Sescape || code == Scharquote))
@@ -1622,7 +1662,7 @@ scan_words (ptrdiff_t from, EMACS_INT count)
 		break;
 	      dec_both (&from, &from_byte);
 	      UPDATE_SYNTAX_TABLE_BACKWARD (from);
-	      ch0 = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	      ch0 = syntax_char_at (from_byte);
 	      code = SYNTAX (ch0);
 	      if ((code != Sword
 		   && (! words_include_escapes
@@ -2294,7 +2334,7 @@ forw_comment (ptrdiff_t from, ptrdiff_t from_byte, ptrdiff_t stop,
             ? syntax : Smax ;
 	  return 0;
 	}
-      c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+      c = syntax_char_at (from_byte);
       prev_syntax = syntax;
       syntax = SYNTAX_WITH_FLAGS (c);
       code = syntax & 0xff;
@@ -2328,7 +2368,7 @@ forw_comment (ptrdiff_t from, ptrdiff_t from_byte, ptrdiff_t stop,
           inc_both (&from, &from_byte);
           UPDATE_SYNTAX_TABLE_FORWARD (from);
           if (from == stop) continue; /* Failure */
-	  c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	  c = syntax_char_at (from_byte);
 	  prev_syntax = syntax;
 	  syntax = Smax;
 	  code = syntax;
@@ -2338,7 +2378,7 @@ forw_comment (ptrdiff_t from, ptrdiff_t from_byte, ptrdiff_t stop,
 
     forw_incomment:
       if (from < stop && SYNTAX_FLAGS_COMEND_FIRST (syntax)
-	  && (c1 = FETCH_CHAR_AS_MULTIBYTE (from_byte),
+	  && (c1 = syntax_char_at (from_byte),
 	      other_syntax = SYNTAX_WITH_FLAGS (c1),
 	      SYNTAX_FLAGS_COMEND_SECOND (other_syntax))
 	  && SYNTAX_FLAGS_COMMENT_STYLE (syntax, other_syntax) == style
@@ -2361,7 +2401,7 @@ forw_comment (ptrdiff_t from, ptrdiff_t from_byte, ptrdiff_t stop,
       if (nesting > 0
 	  && from < stop
 	  && SYNTAX_FLAGS_COMSTART_FIRST (syntax)
-	  && (c1 = FETCH_CHAR_AS_MULTIBYTE (from_byte),
+	  && (c1 = syntax_char_at (from_byte),
 	      other_syntax = SYNTAX_WITH_FLAGS (c1),
 	      SYNTAX_FLAGS_COMMENT_STYLE (other_syntax, syntax) == style
 	      && SYNTAX_FLAGS_COMSTART_SECOND (other_syntax))
@@ -2429,7 +2469,7 @@ between them, return t; otherwise return nil.  */)
 	      SET_PT_BOTH (from, from_byte);
 	      return Qnil;
 	    }
-	  c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	  c = syntax_char_at (from_byte);
 	  syntax = SYNTAX_WITH_FLAGS (c);
 	  code = SYNTAX (c);
 	  comstart_first = SYNTAX_FLAGS_COMSTART_FIRST (syntax);
@@ -2438,7 +2478,7 @@ between them, return t; otherwise return nil.  */)
 	  inc_both (&from, &from_byte);
 	  UPDATE_SYNTAX_TABLE_FORWARD (from);
 	  if (from < stop && comstart_first
-	      && (c1 = FETCH_CHAR_AS_MULTIBYTE (from_byte),
+	      && (c1 = syntax_char_at (from_byte),
 		  other_syntax = SYNTAX_WITH_FLAGS (c1),
 		  SYNTAX_FLAGS_COMSTART_SECOND (other_syntax)))
 	    {
@@ -2493,7 +2533,7 @@ between them, return t; otherwise return nil.  */)
 	  dec_both (&from, &from_byte);
 	  /* char_quoted does UPDATE_SYNTAX_TABLE_BACKWARD (from).  */
 	  bool quoted = char_quoted (from, from_byte);
-	  c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	  c = syntax_char_at (from_byte);
 	  int syntax = SYNTAX_WITH_FLAGS (c);
 	  code = SYNTAX (c);
 	  comstyle = 0;
@@ -2512,7 +2552,7 @@ between them, return t; otherwise return nil.  */)
 	      code = Sendcomment;
 	      /* Calling char_quoted, above, set up global syntax position
 		 at the new value of FROM.  */
-	      c1 = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	      c1 = syntax_char_at (from_byte);
 	      other_syntax = SYNTAX_WITH_FLAGS (c1);
 	      comstyle = SYNTAX_FLAGS_COMMENT_STYLE (other_syntax, syntax);
 	      comnested |= SYNTAX_FLAGS_COMMENT_NESTED (other_syntax);
@@ -2530,7 +2570,7 @@ between them, return t; otherwise return nil.  */)
 		    {
 		      dec_both (&from, &from_byte);
 		      UPDATE_SYNTAX_TABLE_BACKWARD (from);
-		      c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+		      c = syntax_char_at (from_byte);
 		      if (SYNTAX (c) == Scomment_fence
 			  && !char_quoted (from, from_byte))
 			{
@@ -2648,7 +2688,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 	  bool comstart_first, prefix;
 	  int syntax, other_syntax;
 	  UPDATE_SYNTAX_TABLE_FORWARD (from);
-	  c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	  c = syntax_char_at (from_byte);
 	  syntax = SYNTAX_WITH_FLAGS (c);
 	  code = syntax_multibyte (c, multibyte_symbol_p);
 	  comstart_first = SYNTAX_FLAGS_COMSTART_FIRST (syntax);
@@ -2660,7 +2700,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 	  inc_both (&from, &from_byte);
 	  UPDATE_SYNTAX_TABLE_FORWARD (from);
 	  if (from < stop && comstart_first
-	      && (c = FETCH_CHAR_AS_MULTIBYTE (from_byte),
+	      && (c = syntax_char_at (from_byte),
 		  other_syntax = SYNTAX_WITH_FLAGS (c),
 		  SYNTAX_FLAGS_COMSTART_SECOND (other_syntax))
 	      && parse_sexp_ignore_comments)
@@ -2697,7 +2737,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 		{
 		  UPDATE_SYNTAX_TABLE_FORWARD (from);
 
-		  c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+		  c = syntax_char_at (from_byte);
 		  switch (syntax_multibyte (c, multibyte_symbol_p))
 		    {
 		    case Scharquote:
@@ -2742,7 +2782,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 	    case Smath:
 	      if (!sexpflag)
 		break;
-	      if (from != stop && c == FETCH_CHAR_AS_MULTIBYTE (from_byte))
+	      if (from != stop && c == syntax_char_at (from_byte))
 		{
 		  inc_both (&from, &from_byte);
 		}
@@ -2769,14 +2809,14 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 	    case Sstring:
 	    case Sstring_fence:
 	      temp_pos = dec_bytepos (from_byte);
-	      stringterm = FETCH_CHAR_AS_MULTIBYTE (temp_pos);
+	      stringterm = syntax_char_at (temp_pos);
 	      while (1)
 		{
 		  enum syntaxcode c_code;
 		  if (from >= stop)
 		    goto lose;
 		  UPDATE_SYNTAX_TABLE_FORWARD (from);
-		  c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+		  c = syntax_char_at (from_byte);
 		  c_code = syntax_multibyte (c, multibyte_symbol_p);
 		  if (code == Sstring
 		      ? c == stringterm && c_code == Sstring
@@ -2815,7 +2855,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 	  rarely_quit (++quit_count);
 	  dec_both (&from, &from_byte);
 	  UPDATE_SYNTAX_TABLE_BACKWARD (from);
-	  c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	  c = syntax_char_at (from_byte);
 	  int syntax = SYNTAX_WITH_FLAGS (c);
 	  code = syntax_multibyte (c, multibyte_symbol_p);
 	  if (depth == min_depth)
@@ -2835,7 +2875,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 	      dec_both (&from, &from_byte);
 	      UPDATE_SYNTAX_TABLE_BACKWARD (from);
 	      code = Sendcomment;
-	      c2 = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	      c2 = syntax_char_at (from_byte);
 	      other_syntax = SYNTAX_WITH_FLAGS (c2);
 	      comstyle = SYNTAX_FLAGS_COMMENT_STYLE (other_syntax, syntax);
 	      comnested |= SYNTAX_FLAGS_COMMENT_NESTED (other_syntax);
@@ -2865,7 +2905,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 		{
 		  temp_pos = dec_bytepos (from_byte);
 		  UPDATE_SYNTAX_TABLE_BACKWARD (from - 1);
-		  c1 = FETCH_CHAR_AS_MULTIBYTE (temp_pos);
+		  c1 = syntax_char_at (temp_pos);
 		  /* Don't allow comment-end to be quoted.  */
 		  if (syntax_multibyte (c1, multibyte_symbol_p) == Sendcomment)
 		    goto done2;
@@ -2876,7 +2916,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 		      temp_pos = dec_bytepos (temp_pos);
 		      UPDATE_SYNTAX_TABLE_BACKWARD (from - 1);
 		    }
-		  c1 = FETCH_CHAR_AS_MULTIBYTE (temp_pos);
+		  c1 = syntax_char_at (temp_pos);
 		  if (! quoted)
 		    switch (syntax_multibyte (c1, multibyte_symbol_p))
 		      {
@@ -2895,7 +2935,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 		{
 		  temp_pos = dec_bytepos (from_byte);
 		  UPDATE_SYNTAX_TABLE_BACKWARD (from - 1);
-		  if (from != stop && c == FETCH_CHAR_AS_MULTIBYTE (temp_pos))
+		  if (from != stop && c == syntax_char_at (temp_pos))
 		    dec_both (&from, &from_byte);
 		}
 	      if (mathexit)
@@ -2943,7 +2983,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 		  UPDATE_SYNTAX_TABLE_BACKWARD (from);
 		  if (!char_quoted (from, from_byte))
 		    {
-		      c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+		      c = syntax_char_at (from_byte);
 		      if (syntax_multibyte (c, multibyte_symbol_p) == code)
 			break;
 		    }
@@ -2953,7 +2993,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 	      break;
 
 	    case Sstring:
-	      stringterm = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	      stringterm = syntax_char_at (from_byte);
 	      while (true)
 		{
 		  if (from == stop)
@@ -2962,7 +3002,7 @@ scan_lists (EMACS_INT from0, EMACS_INT count, EMACS_INT depth, bool sexpflag)
 		  UPDATE_SYNTAX_TABLE_BACKWARD (from);
 		  if (!char_quoted (from, from_byte))
 		    {
-		      c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+		      c = syntax_char_at (from_byte);
 		      if (c == stringterm
 			  && (syntax_multibyte (c, multibyte_symbol_p)
 			      == Sstring))
@@ -3072,7 +3112,7 @@ the prefix syntax flag (p).  */)
 
   while (!char_quoted (pos, pos_byte)
 	 /* Previous statement updates syntax table.  */
-	 && ((c = FETCH_CHAR_AS_MULTIBYTE (pos_byte), SYNTAX (c) == Squote)
+	 && ((c = syntax_char_at (pos_byte), SYNTAX (c) == Squote)
 	     || syntax_prefix_flag_p (c)))
     {
       opoint = pos;
@@ -3101,7 +3141,7 @@ in_2char_comment_start (struct lisp_parse_state *state,
 {
   int c1, syntax;
   if (SYNTAX_FLAGS_COMSTART_FIRST (prev_from_syntax)
-      && (c1 = FETCH_CHAR_AS_MULTIBYTE (from_byte),
+      && (c1 = syntax_char_at (from_byte),
           syntax = SYNTAX_WITH_FLAGS (c1),
           SYNTAX_FLAGS_COMSTART_SECOND (syntax)))
     {
@@ -3164,7 +3204,7 @@ scan_sexps_forward (struct lisp_parse_state *state,
 #define INC_FROM				\
 do { prev_from = from;				\
      prev_from_byte = from_byte; 		\
-     temp = FETCH_CHAR_AS_MULTIBYTE (prev_from_byte);	\
+     temp = syntax_char_at (prev_from_byte);	\
      prev_prev_from_syntax = prev_from_syntax;  \
      prev_from_syntax = SYNTAX_WITH_FLAGS (temp); \
      inc_both (&from, &from_byte);		\
@@ -3264,7 +3304,7 @@ do { prev_from = from;				\
                   goto atcomment;
                 }
 
-	      int symchar = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+	      int symchar = syntax_char_at (from_byte);
               switch (SYNTAX (symchar))
 		{
 		case Scharquote:
@@ -3359,7 +3399,7 @@ do { prev_from = from;				\
 	  if (stopbefore) goto stop;  /* this arg means stop at sexp start */
 	  curlevel->last = prev_from;
 	  state->instring = (code == Sstring
-			    ? (FETCH_CHAR_AS_MULTIBYTE (prev_from_byte))
+			    ? (syntax_char_at (prev_from_byte))
 			    : ST_STRING_STYLE);
 	  if (boundary_stop) goto done;
 	startinstring:
@@ -3372,7 +3412,7 @@ do { prev_from = from;				\
 		enum syntaxcode c_code;
 
 		if (from >= end) goto done;
-		c = FETCH_CHAR_AS_MULTIBYTE (from_byte);
+		c = syntax_char_at (from_byte);
 		c_code = SYNTAX (c);
 
 		/* Check C_CODE here so that if the char has

@@ -17469,3 +17469,41 @@ observed anywhere.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 437. Syntax scan family via a rope leaf cursor (2026-12-19)
+
+Top census target cleared: the 41110 FETCH_CHAR_AS_
+MULTIBYTE gap reads in the syntax scanner (section
+435's table) now go through a leaf cursor.  A
+static (ROOT, LEAF, LEAF-START) cache serves each byte
+read in O(1) while the position stays inside the
+cached leaf and re-seeks (O(depth)) only on a leaf
+crossing; the root is compared by identity on every
+read, so any buffer or version change re-seeks.  The
+two cached Lisp objects are staticpro'd -- MPS may move
+them, the section 244 discipline for static Lisp
+caches.  All 38 call sites in syntax.c use the new
+syntax_char_at, which keeps FETCH_CHAR_AS_MULTIBYTE's
+semantics exactly: multibyte buffers decode with
+STRING_CHAR on the leaf bytes, unibyte ones promote
+the raw byte with UNIBYTE_TO_CHAR, and the original
+macro is still used whenever the mirror is not current.
+
+Backward scans (scan_sexps backward, back_comment) are
+safe across leaves because leaves split only at
+character boundaries: a seek to any byte position
+lands in the leaf containing it, and a backward walk
+re-seeks once per leaf instead of once per byte.
+
+Verified: syntax-tests 100/100; the section 435 census
+in a Checking build shows FETCH_CHAR_AS_MULTIBYTE gone
+entirely (41110 -> 0; the thread suite keeps only
+Fbolp 6 and search_buffer 6), every other census row
+unchanged; buffer 444/0/1, thread 58/0, coding 9/0.
+The checking tree was scratch and deleted.  Remaining
+census rows: Fsubst_char_in_region 209, looking_at_1
+188, search_buffer 37, find_newline 26, Fchar_after 4,
+Fforward_line 3, Fbolp 6.
+
+Files: `src/syntax.c` (cursor and syntax_char_at, 38
+sites).
