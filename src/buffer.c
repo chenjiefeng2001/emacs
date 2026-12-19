@@ -2123,6 +2123,10 @@ rope_leaf_limit (struct buffer *b)
 static Lisp_Object
 rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
 {
+#ifdef ENABLE_CHECKING
+  /* Section 435: the mirror builder is the one gap reader M2 keeps.  */
+  crdt_gap_trap_exempt++;
+#endif
   Lisp_Object root = Qnil;
   for (ptrdiff_t p = cs; p < ce; )
     {
@@ -2138,6 +2142,9 @@ rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
 	root = rope_join (root, leaf);
       p = e;
     }
+#ifdef ENABLE_CHECKING
+  crdt_gap_trap_exempt--;
+#endif
   return root;
 }
 
@@ -2208,6 +2215,44 @@ crdt_event_seq_next (void)
 /* Section 415: mirror repairs performed by the double-write
    reconciliation loop (see `crdt-mirror-check').  */
 static ptrdiff_t mirror_repairs;
+
+/* Section 435: gap-read census (checking builds only).  CRDT_GAP_TRAP
+   is the Lisp switch (DEFVAR_BOOL below); hits are collected per caller
+   return address so one run yields the whole list of still-active gap
+   readers.  */
+#ifdef ENABLE_CHECKING
+ptrdiff_t crdt_gap_trap_exempt;
+
+struct gap_hit
+{
+  const void *ra;
+  ptrdiff_t count;
+};
+
+static struct gap_hit gap_hits[256];
+static ptrdiff_t gap_hit_count;
+
+void
+crdt_gap_note (ptrdiff_t pos)
+{
+  if (crdt_gap_trap_exempt > 0
+      || !buffer_rope_is_current (current_buffer))
+    return;
+  const void *ra = __builtin_return_address (0);
+  for (ptrdiff_t i = 0; i < gap_hit_count; i++)
+    if (gap_hits[i].ra == ra)
+      {
+	gap_hits[i].count++;
+	return;
+      }
+  if (gap_hit_count < 256)
+    {
+      gap_hits[gap_hit_count].ra = ra;
+      gap_hits[gap_hit_count].count = 1;
+      gap_hit_count++;
+    }
+}
+#endif /* ENABLE_CHECKING */
 
 /* Record that the gap buffer is about to change.  Called by
    signal_before_change after the user's before-change hooks ran.  */
@@ -6624,6 +6669,33 @@ DEFUN ("crdt--replay-inserted-text", Freplay_inserted_text,
 {
   return replay_record_text (rec, 5);
 }
+
+#ifdef ENABLE_CHECKING
+DEFUN ("crdt--gap-census", Fcrdt_gap_census, Scrdt_gap_census, 0, 0, 0,
+       doc: /* Return the gap-read census as a list of (CALLER . COUNT).
+CALLER is a caller return address (resolve with addr2line).  Filled while
+`crdt-gap-trap' is on and the rope mirror is current.  */)
+  (void)
+{
+  Lisp_Object res = Qnil;
+
+  for (ptrdiff_t i = gap_hit_count - 1; i >= 0; i--)
+    res = Fcons (Fcons (make_uint ((uintptr_t) gap_hits[i].ra),
+		       make_fixnum (gap_hits[i].count)),
+		 res);
+  return res;
+}
+
+DEFUN ("crdt--gap-census-reset", Fcrdt_gap_census_reset,
+       Scrdt_gap_census_reset, 0, 0, 0,
+       doc: /* Clear the gap-read census.  */)
+  (void)
+{
+  gap_hit_count = 0;
+  return Qnil;
+}
+
+#endif /* ENABLE_CHECKING */
 
 DEFUN ("crdt--mirror-corrupt", Fmirror_corrupt, Smirror_corrupt, 0, 0, 0,
        doc: /* Test hook: flip one byte of the current buffer's rope
@@ -11364,6 +11436,10 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sreplay_clear);
   defsubr (&Sapply_snapshot);
   defsubr (&Smirror_corrupt);
+#ifdef ENABLE_CHECKING
+  defsubr (&Scrdt_gap_census);
+  defsubr (&Scrdt_gap_census_reset);
+#endif
   defsubr (&Smirror_repairs);
   defsubr (&Sreplay_seq);
   defsubr (&Sreplay_buffer);
@@ -11398,6 +11474,12 @@ recording.  */);
 	       doc: /* If non-nil, cross-check the rope mirror against the
 gap text after every successful incremental splice (aborts on mismatch).
 Debugging aid for the M2 migration; off by default.  */);
+#ifdef ENABLE_CHECKING
+  DEFVAR_BOOL ("crdt-gap-trap", crdt_gap_trap,
+	       doc: /* If non-nil, census direct gap reads (BYTE_POS_ADDR)
+while the rope mirror is current; see `crdt--gap-census'.  Debugging aid
+for the M2 migration; off by default.  */);
+#endif
   DEFVAR_BOOL ("crdt-mirror-repair", mirror_repair,
 	       doc: /* If non-nil with `crdt-mirror-check', repair a mismatched
 mirror from the gap text and count it (`crdt-mirror-repairs') instead of

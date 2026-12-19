@@ -348,6 +348,14 @@ extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
 extern Lisp_Object buffer_rope_sync (struct buffer *);
 extern bool buffer_rope_is_current (struct buffer *);
 extern void buffer_rope_invalidate (struct buffer *);
+/* Section 435: gap-read census (M2.3), compiled only when checking
+   is enabled.  While `crdt-gap-trap' is on and the rope mirror is
+   current, BYTE_POS_ADDR notes its caller; reads inside the mirror
+   builder are exempt via CRDT_GAP_TRAP_EXEMPT.  */
+#ifdef ENABLE_CHECKING
+extern ptrdiff_t crdt_gap_trap_exempt;
+extern void crdt_gap_note (ptrdiff_t);
+#endif
 extern int rope_char_at_byte (Lisp_Object, ptrdiff_t);
 extern int rope_char_at_byte_and_len (Lisp_Object, ptrdiff_t, int *);
 extern int rope_byte_at (Lisp_Object, ptrdiff_t);
@@ -1326,6 +1334,10 @@ SET_BUF_PT_BOTH (struct buffer *buf, ptrdiff_t charpos, ptrdiff_t byte)
 INLINE unsigned char *
 BYTE_POS_ADDR (ptrdiff_t n)
 {
+#ifdef ENABLE_CHECKING
+  if (crdt_gap_trap)
+    crdt_gap_note (n);
+#endif
   return (n < GPT_BYTE ? 0 : GAP_SIZE) + n + BEG_ADDR - BEG_BYTE;
 }
 

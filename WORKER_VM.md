@@ -17393,3 +17393,58 @@ attempt active.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 435. Gap-read census trap (M2.3 discovery tool) (2026-12-19)
+
+To turn "which readers still touch the gap with a live
+mirror" from a manual grep into data, BYTE_POS_ADDR now
+notes its caller while `crdt-gap-trap' is on and the
+rope mirror is current: a checking-build-only branch
+(#ifdef ENABLE_CHECKING, zero cost otherwise) records
+the caller's return address in a 256-entry table
+(`crdt--gap-census', `crdt--gap-census-reset'), with
+the mirror builder exempt through a counter.  Addresses
+resolve to functions via /proc/self/maps plus
+addr2line.
+
+Census over the buffer, thread and coding suites
+(hits with the mirror current):
+
+  buffer:  looking_at_1 162, search_buffer 7,
+           Fchar_after 1, find_newline 1, Fforward_line 1
+  thread:  FETCH_CHAR_AS_MULTIBYTE 41110, Fbolp 6,
+           search_buffer 6
+  coding:  Fsubst_char_in_region 209, looking_at_1 26,
+           find_newline 25, search_buffer 24,
+           Fchar_after 3, Fforward_line 2
+
+Reading: the syntax scanner (FETCH_CHAR_AS_MULTIBYTE is
+concentrated in syntax.c) is by far the hottest live gap
+reader, then the in-place writer subst-char (known
+write-side), the regex staging in looking_at_1, the
+search entry reads, and small line/char readers
+(newline-cache loops, forward-line, char-after, bolp).
+These are the concrete M2.3 targets, in that order.
+
+Notes from the development: the exemption counter's
+decrement was first placed after the builder's return
+(dead code), which silently disabled all recording --
+found by printing the guard values, and fixed by moving
+it before the return.  The census observes
+BYTE_POS_ADDR only, not direct GPT_ADDR/BEG_ADDR users;
+it is a discovery tool, not yet a gate.
+
+Verified: main build compiles with the census compiled
+out; a Checking build compiles and runs it (see below).
+
+The Checking build (MPS, --enable-checking=yes,glyphs)
+compiles and runs the guarded census: the buffer and
+coding suites reproduce the same caller counts as
+above (looking_at_1 162/26, search_buffer 7/24,
+Fsubst_char_in_region 209, find_newline 1/25, ...),
+so the ENABLE_CHECKING path is verified, not just
+assumed.  The checking tree was scratch and deleted.
+
+Files: `src/buffer.h` (guarded declarations and inline
+note), `src/buffer.c` (census state, accessors, builder
+exemption).
