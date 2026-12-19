@@ -17372,3 +17372,24 @@ only; string matching untouched.
 
 Files: `src/regex-emacs.c` (re_search_window,
 rx_hit_end, PREFETCH/endbuf flags, call site).
+
+### 434. Full sweep after the regex window (2026-12-19)
+
+Capstone pass on current HEAD (after section 433):
+all 158 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound with the C
+mirror gate and resource-slope checks), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 157
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 159
+includes gc_cost).
+
+No regressions observed anywhere, including the
+regex-heavy benches with the section 433 window
+attempt active.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
