@@ -1020,7 +1020,7 @@ DEFUN ("bolp", Fbolp, Sbolp, 0, 0, 0,
        doc: /* Return t if point is at the beginning of a line.  */)
   (void)
 {
-  if (PT == BEGV || FETCH_BYTE (PT_BYTE - 1) == '\n')
+  if (PT == BEGV || BYTE_AT_BYTEPOS (PT_BYTE - 1) == '\n')
     return Qt;
   return Qnil;
 }
@@ -1030,7 +1030,7 @@ DEFUN ("eolp", Feolp, Seolp, 0, 0, 0,
 `End of a line' includes point being at the end of the buffer.  */)
   (void)
 {
-  if (PT == ZV || FETCH_BYTE (PT_BYTE) == '\n')
+  if (PT == ZV || BYTE_AT_BYTEPOS (PT_BYTE) == '\n')
     return Qt;
   return Qnil;
 }
@@ -1064,7 +1064,7 @@ If POS is out of range, the value is nil.  */)
       pos_byte = CHAR_TO_BYTE (p);
     }
 
-  return make_fixnum (FETCH_CHAR (pos_byte));
+  return make_fixnum (CHAR_AT_BYTEPOS (pos_byte));
 }
 
 DEFUN ("char-before", Fchar_before, Schar_before, 0, 1, 0,

@@ -746,7 +746,7 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 		   we bump into, and exit if we found enough off them.  */
 		start_byte = CHAR_TO_BYTE (start);
 		while (start < lim1
-		       && FETCH_BYTE (start_byte) == '\n')
+		       && BYTE_AT_BYTEPOS (start_byte) == '\n')
 		  {
 		    start_byte++;
 		    start++;
@@ -928,7 +928,7 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 		  lim1 = max (next_change, end);
 		start_byte = CHAR_TO_BYTE (start);
 		while (start > lim1
-		       && FETCH_BYTE (start_byte - 1) == '\n')
+		       && BYTE_AT_BYTEPOS (start_byte - 1) == '\n')
 		  {
 		    if (++count == 0)
 		      {

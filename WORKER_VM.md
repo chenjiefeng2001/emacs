@@ -17527,3 +17527,34 @@ cursor change.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 439. Small readers: bolp/eolp/char-after, newline cache loops (2026-12-19)
+
+Next census rows (section 437 leftovers), grouped into
+one slice.  Two shared inline helpers were added to
+buffer.h: BYTE_AT_BYTEPOS and CHAR_AT_BYTEPOS read the
+byte / character at a byte position from the rope
+mirror when it is current (leaf-local, section 325
+readers) and use FETCH_BYTE / FETCH_CHAR otherwise, so
+semantics are identical on both arms (leaves split at
+character boundaries; unibyte leaves read raw bytes).
+
+Wired on the observed census sites only:
+* Fbolp / Feolp: the byte before / at point.
+* Fchar-after: the character at POS (the FETCH_CHAR
+  was attributed to Fchar_after in the census).
+* find_newline's forward/backward newline-cache consult
+  loops (FETCH_BYTE at START_BYTE / START_BYTE - 1).
+
+Census in a Checking build after the slice: Fbolp,
+Fchar_after, find_newline and Fforward_line are all
+gone (0 hits); exactly three rows remain -- looking_at_1
+188, search_buffer 37, Fsubst_char_in_region 209 (the
+regex staging pair and the in-place writer, the next
+slices).  Suites buffer 444/0/1, thread 58/0,
+coding 9/0; egwalk_findnewlinerope and
+egwalk_newline1rope green.  The checking tree was
+scratch and deleted.
+
+Files: `src/buffer.h` (helpers), `src/editfns.c`,
+`src/search.c`.

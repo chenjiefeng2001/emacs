@@ -1667,6 +1667,27 @@ FETCH_CHAR (ptrdiff_t pos)
 	  : FETCH_BYTE (pos));
 }
 
+/* Section 439 (M1 wiring): byte / character at byte position N, served
+   from the rope mirror when it is current; gap otherwise.  Same
+   semantics as FETCH_BYTE / FETCH_CHAR for the rope arm (leaves split
+   at character boundaries, unibyte leaves read raw bytes).  */
+INLINE int
+BYTE_AT_BYTEPOS (ptrdiff_t n)
+{
+  return (buffer_rope_is_current (current_buffer)
+	  ? rope_byte_at (buffer_rope_sync (current_buffer), n - BEG_BYTE)
+	  : FETCH_BYTE (n));
+}
+
+INLINE int
+CHAR_AT_BYTEPOS (ptrdiff_t n)
+{
+  return (buffer_rope_is_current (current_buffer)
+	  ? rope_char_at_byte (buffer_rope_sync (current_buffer),
+			       n - BEG_BYTE)
+	  : FETCH_CHAR (n));
+}
+
 /* Return the address of character at byte position POS in buffer BUF.
    Note that both arguments can be computed more than once.  */
 
