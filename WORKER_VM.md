@@ -17507,3 +17507,23 @@ Fforward_line 3, Fbolp 6.
 
 Files: `src/syntax.c` (cursor and syntax_char_at, 38
 sites).
+
+### 438. Full sweep after the syntax cursor (2026-12-19)
+
+Capstone pass on current HEAD (after section 437):
+all 158 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound with the C
+mirror gate and resource-slope checks), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 157
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 159
+includes gc_cost).
+
+No regressions observed anywhere after the syntax.c
+cursor change.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
