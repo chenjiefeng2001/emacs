@@ -17704,3 +17704,46 @@ looking-at window and the exported regex flags.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 444. Search window: serving successes too (2026-12-21)
+
+Section 433's window accepted only failures; this
+slice lets it serve successes, which is the "wean the
+gap fallback" step of the M2.3 plan.  re_search_window
+now takes the caller's registers: the attempt runs
+with a private register block (regs_allocated
+temporarily REGS_REALLOCATE, restored afterwards) and,
+on an exact verdict, the offsets are rebased by
+(window base - BEGV_BYTE) and copied into the caller's
+registers (growing them like the engine would).  The
+caller's `if (val >= 0) return startpos' path then
+behaves exactly as with the gap attempt.
+
+Exactness for successes uses the same argument as the
+failure case: the engine flags any consultation of the
+window end (PREFETCH, endbuf, word boundary), so an
+unflagged success was determined entirely within the
+window plus the exact lookahead bytes and cannot
+change with more text.
+
+Also rope-served: the advance step's per-candidate
+character length reads (forward via a single byte,
+backward via the rope iterator's prev, which respects
+character-boundary leaf splits).  Note the match
+itself always runs forward from the candidate start,
+so the window is direction-independent even for
+re-search-backward.
+
+Census in a Checking build afterwards: search_buffer
+is unchanged (7/6/24) -- the remaining hits are the
+staging of the two gap segments at the search_buffer_re
+call site (two per call), which only a rope-input
+re_search_2 interface can remove, not the attempt
+loop; the advance-step reads wired here did not
+dominate.  looking_at_1 stays 161 (empty region) and
+Fsubst_char_in_region 209 (write side).
+egwalk_regexrope green twice; buffer 444/0/1,
+thread 58/0, coding 9/0.
+
+Files: `src/regex-emacs.c` (re_search_window regs,
+rx_byte_at / rx_prev_char_len, advance reads).

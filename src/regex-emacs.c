@@ -3410,6 +3410,37 @@ re_search (struct re_pattern_buffer *bufp, const char *string, ptrdiff_t size,
 bool rx_in_window;
 bool rx_hit_end;
 
+/* Section 444: byte at virtual position POS in the current buffer,
+   rope-served when the mirror is current (the search advance step
+   reads it once per candidate position).  */
+static int
+rx_byte_at (ptrdiff_t pos, re_char *string1, ptrdiff_t size1, re_char *string2)
+{
+  if (buffer_rope_is_current (current_buffer))
+    return rope_byte_at (buffer_rope_sync (current_buffer),
+			 BEGV_BYTE - BEG_BYTE + pos);
+  return *((pos >= size1 ? string2 - size1 : string1) + pos);
+}
+
+/* Section 444: length of the multibyte character ending just after
+   virtual position STARTPOS + 1 (the backward advance step).  */
+static int
+rx_prev_char_len (ptrdiff_t startpos, re_char *string1, ptrdiff_t size1,
+		  re_char *string2)
+{
+  if (!buffer_rope_is_current (current_buffer))
+    return raw_prev_char_len (((startpos >= size1 ? string2 - size1 : string1)
+			       + startpos) + 1);
+  struct crdt_rope_biter it;
+
+  crdt_rope_biter_init (&it, buffer_rope_sync (current_buffer),
+			BEGV_BYTE - BEG_BYTE + startpos + 1);
+  ptrdiff_t end = it.bytepos;
+
+  crdt_rope_biter_prev (&it);
+  return end - it.bytepos;
+}
+
 /* Section 430 (M1 wiring): try a match attempt on a bounded window of
    the rope mirror instead of the gap segments.  The window is the text
    from STARTPOS up to at most two leaves (capped at 8192 bytes), with
@@ -3425,7 +3456,8 @@ bool rx_hit_end;
    STRING1 starts before STARTPOS unless STARTPOS is the region start.  */
 static bool
 re_search_window (struct re_pattern_buffer *bufp,
-		  ptrdiff_t startpos, ptrdiff_t stop, ptrdiff_t *result)
+		  ptrdiff_t startpos, ptrdiff_t stop,
+		  struct re_registers *regs, ptrdiff_t *result)
 {
   if (stop <= startpos || !buffer_rope_is_current (current_buffer))
     return false;
@@ -3470,19 +3502,55 @@ re_search_window (struct re_pattern_buffer *bufp,
 	 ? (unsigned char) rope_byte_at (root, w_end + k - BEG_BYTE)
 	 : 0);
 
+  ptrdiff_t cap = max (regs ? regs->num_regs : 0, bufp->re_nsub + 1);
+  unsigned saved_alloc = bufp->regs_allocated;
+  struct re_registers wr = { 0 };
+
+  bufp->regs_allocated = REGS_REALLOCATE;
+  if (regs && cap > 0)
+    {
+      wr.start = xnmalloc (cap, sizeof *wr.start);
+      wr.end = xnmalloc (cap, sizeof *wr.end);
+      wr.num_regs = cap;
+    }
   rx_in_window = true;
   rx_hit_end = false;
   ptrdiff_t v = re_match_2_internal (bufp, win, pre + wlen,
 				     win + pre + wlen, 8,
-				     pre, NULL, pre + wlen);
+				     pre, regs ? &wr : NULL, pre + wlen);
   rx_in_window = false;
+  bufp->regs_allocated = saved_alloc;
 
-  if (v == -1 && !rx_hit_end)
+  bool exact = !rx_hit_end;
+
+  if (exact)
     {
-      *result = -1;
-      return true;
+      *result = v;
+      /* Section 444: serve successes too.  Rebase the register offsets
+	 from the window base (POS_ABS - PRE) to the BEGV-relative
+	 coordinates the caller expects.  */
+      if (v >= 0 && regs)
+	{
+	  ptrdiff_t adj = (pos_abs - pre) - BEGV_BYTE;
+
+	  if (wr.num_regs > regs->num_regs)
+	    {
+	      regs->start = xnrealloc (regs->start, wr.num_regs,
+				      sizeof *regs->start);
+	      regs->end = xnrealloc (regs->end, wr.num_regs,
+				    sizeof *regs->end);
+	      regs->num_regs = wr.num_regs;
+	    }
+	  for (ptrdiff_t k = 0; k < wr.num_regs; k++)
+	    {
+	      regs->start[k] = wr.start[k] >= 0 ? wr.start[k] + adj : -1;
+	      regs->end[k] = wr.end[k] >= 0 ? wr.end[k] + adj : -1;
+	    }
+	}
     }
-  return false;
+  xfree (wr.start);
+  xfree (wr.end);
+  return exact;
 }
 
 ptrdiff_t
@@ -3660,9 +3728,10 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
       ptrdiff_t window_result;
 
       if (string1 != NULL
-	  && re_search_window (bufp, startpos, stop, &window_result))
-	/* Conclusive failure within the window: the full attempt would
-	   fail too, so the gap text is never consulted.  */
+	  && re_search_window (bufp, startpos, stop, regs, &window_result))
+	/* Exact verdict within the window: for a failure the full
+	   attempt would fail too; for a success the registers are
+	   already filled and rebased.  */
 	val = window_result;
       else
 	val = re_match_2_internal (bufp, string1, size1, string2, size2,
@@ -3682,8 +3751,8 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	  /* Update STARTPOS to the next character boundary.  */
 	  if (multibyte)
 	    {
-	      re_char *p = POS_ADDR_VSTRING (startpos);
-	      int len = BYTES_BY_CHAR_HEAD (*p);
+	      int len = BYTES_BY_CHAR_HEAD (rx_byte_at (startpos, string1,
+						       size1, string2));
 
 	      range -= len;
 	      if (range < 0)
@@ -3704,8 +3773,8 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	  /* Update STARTPOS to the previous character boundary.  */
 	  if (multibyte)
 	    {
-	      re_char *p = POS_ADDR_VSTRING (startpos) + 1;
-	      int len = raw_prev_char_len (p);
+	      int len = rx_prev_char_len (startpos, string1, size1,
+					 string2);
 
 	      range += len - 1;
 	      if (range > 0)
