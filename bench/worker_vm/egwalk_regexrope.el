@@ -81,4 +81,35 @@
                   (let ((case-fold-search t))
                     (re-search-forward "\\(FN-1200\\) " nil t))))))
 
+;; looking-at through the section 442 window: match data must be exact
+;; (group offsets rebased; expected values computed by hand from the
+;; 1-based text "alpha(beta)gamma").
+(dolist (build '(nil t))
+  (with-temp-buffer
+    (insert "alpha(beta)gamma")
+    (when build
+      (crdt--rope-char-at 0))
+    (goto-char 6)
+    (let ((tag (if build "-built" "-fresh")))
+      (egr--check (concat "regexrope-la-match" tag) t
+                  (looking-at "(\\([a-z]+\\))"))
+      (egr--check (concat "regexrope-la-g0" tag) '(6 12)
+                  (list (match-beginning 0) (match-end 0)))
+      (egr--check (concat "regexrope-la-g1" tag) '(7 11)
+                  (list (match-beginning 1) (match-end 1)))
+      (goto-char 1)
+      (egr--check (concat "regexrope-la-unmatched" tag) t
+                  (looking-at "\\(alpha\\)\\(zzz\\)?"))
+      (egr--check (concat "regexrope-la-g2" tag) nil
+                  (match-beginning 2))
+      (egr--check (concat "regexrope-la-g1b" tag) '(1 6)
+                  (list (match-beginning 1) (match-end 1)))
+      (egr--check (concat "regexrope-la-posix" tag) t
+                  (progn (goto-char 6)
+                         (posix-looking-at "(\\([a-z]+\\))")))
+      (egr--check (concat "regexrope-la-posix-g1" tag) '(7 11)
+                  (list (match-beginning 1) (match-end 1)))
+      (egr--check (concat "regexrope-la-fail" tag) nil
+                  (progn (goto-char 6) (looking-at "zzz"))))))
+
 (princ (format "CRDT|done|bad=%d\n" egr--bad))

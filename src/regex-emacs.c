@@ -3407,8 +3407,8 @@ re_search (struct re_pattern_buffer *bufp, const char *string, ptrdiff_t size,
    RX_IN_WINDOW is true while the engine runs on a window copy;
    RX_HIT_END records that the attempt consulted the window end as the
    end of the data, so its verdict is not conclusive.  */
-static bool rx_in_window;
-static bool rx_hit_end;
+bool rx_in_window;
+bool rx_hit_end;
 
 /* Section 430 (M1 wiring): try a match attempt on a bounded window of
    the rope mirror instead of the gap segments.  The window is the text
@@ -4838,12 +4838,12 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	/* Match at the very end of the data.  */
 	case endbuf:
 	  DEBUG_PRINT ("EXECUTING endbuf.\n");
+	  /* Section 442: at a window end the real data end may lie
+	     beyond, so this test is inconclusive either way.  */
+	  if (rx_in_window && d == end_match_2)
+	    rx_hit_end = true;
 	  if (AT_STRINGS_END (d))
-	    {
-	      if (rx_in_window && d == end_match_2)
-		rx_hit_end = true;
-	      break;
-	    }
+	    break;
 	  goto fail;
 
 
@@ -5081,6 +5081,8 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		nchars++;
 		s1 = SYNTAX (c1);
 		UPDATE_SYNTAX_TABLE_FORWARD (charpos + 1);
+		if (rx_in_window && d == end_match_2)
+		  rx_hit_end = true;
 		PREFETCH_NOLIMIT ();
 		GET_CHAR_AFTER (c2, d, dummy);
 		nchars++;

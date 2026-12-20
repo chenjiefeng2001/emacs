@@ -265,6 +265,118 @@ compile_pattern (Lisp_Object pattern, struct re_registers *regp,
 }
 
 
+#ifndef REGS_REALLOCATE
+# define REGS_REALLOCATE 1
+#endif
+
+/* Section 442 (M1 wiring): one bounded rope window attempt for
+   looking-at.  Returns true when the verdict is exact; *RESULT gets the
+   engine value (-1 failure, >= 0 match length) and, on an accepted
+   success when REGS_P, SEARCH_REGS is filled with byte offsets rebased
+   to the BEGV-relative coordinates the caller's epilogue expects.
+   False means: fall back to the gap segments.
+
+   Exactness: the window holds the text from PT up to at most two leaves
+   with the real bytes before PT (so beginning-of-data and word-boundary
+   context is exact unless PT is the region start) and eight exact
+   lookahead bytes.  A verdict is conclusive only if the engine never
+   consulted the window end (RX_HIT_END); otherwise the tail could
+   change it and the caller must retry with the full text.  */
+static bool
+looking_at_window (struct re_pattern_buffer *bufp, bool regs_p,
+		   ptrdiff_t *result)
+{
+  ptrdiff_t pos_abs = PT_BYTE;
+  ptrdiff_t stop_abs = ZV_BYTE;
+
+  if (!buffer_rope_is_current (current_buffer) || pos_abs >= stop_abs)
+    return false;
+
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  struct crdt_rope_biter it;
+
+  crdt_rope_biter_init (&it, root, pos_abs - BEG_BYTE);
+  if (NILP (it.leaf))
+    return false;
+  ptrdiff_t w1_end = BEG_BYTE + it.leaf_start + SBYTES (it.leaf);
+  ptrdiff_t w_end = w1_end;
+
+  if (w1_end < stop_abs)
+    {
+      crdt_rope_biter_seek (&it, w1_end - BEG_BYTE);
+      if (!NILP (it.leaf))
+	w_end = BEG_BYTE + it.leaf_start + SBYTES (it.leaf);
+    }
+  w_end = min (w_end, stop_abs);
+  if (w_end - pos_abs > 8192)
+    w_end = pos_abs + 8192;
+  if (w_end <= pos_abs)
+    return false;
+
+  unsigned char win[8192 + 16];
+  ptrdiff_t pre = pos_abs > BEGV_BYTE ? min (8, pos_abs - BEG_BYTE) : 0;
+  ptrdiff_t wlen = w_end - pos_abs;
+
+  for (ptrdiff_t k = 1; k <= pre; k++)
+    win[pre - k] = rope_byte_at (root, pos_abs - k - BEG_BYTE);
+  buffer_rope_copy_bytes (current_buffer, pos_abs - BEG_BYTE,
+			  w_end - BEG_BYTE, win + pre);
+  for (ptrdiff_t k = 0; k < 8; k++)
+    win[pre + wlen + k]
+      = (w_end + k < Z_BYTE
+	 ? (unsigned char) rope_byte_at (root, w_end + k - BEG_BYTE)
+	 : 0);
+
+  ptrdiff_t cap = max (search_regs.num_regs, bufp->re_nsub + 1);
+  unsigned saved_alloc = bufp->regs_allocated;
+  struct re_registers wr = { 0 };
+
+  bufp->regs_allocated = REGS_REALLOCATE;
+  if (regs_p && cap > 0)
+    {
+      wr.start = xnmalloc (cap, sizeof *wr.start);
+      wr.end = xnmalloc (cap, sizeof *wr.end);
+      wr.num_regs = cap;
+    }
+  rx_in_window = true;
+  rx_hit_end = false;
+  ptrdiff_t v = re_match_2 (bufp, (char *) win, pre + wlen,
+			    (char *) win + pre + wlen, 8, pre,
+			    regs_p ? &wr : NULL, pre + wlen);
+  rx_in_window = false;
+  bufp->regs_allocated = saved_alloc;
+
+  bool exact = !rx_hit_end;
+
+  if (exact)
+    {
+      *result = v;
+      if (v >= 0 && regs_p)
+	{
+	  ptrdiff_t adj = (pos_abs - pre) - BEGV_BYTE;
+
+	  if (wr.num_regs > search_regs.num_regs)
+	    {
+	      search_regs.start
+		= xnrealloc (search_regs.start, wr.num_regs,
+			     sizeof *search_regs.start);
+	      search_regs.end
+		= xnrealloc (search_regs.end, wr.num_regs,
+			     sizeof *search_regs.end);
+	      search_regs.num_regs = wr.num_regs;
+	    }
+	  for (ptrdiff_t k = 0; k < wr.num_regs; k++)
+	    {
+	      search_regs.start[k] = wr.start[k] >= 0 ? wr.start[k] + adj : -1;
+	      search_regs.end[k] = wr.end[k] >= 0 ? wr.end[k] + adj : -1;
+	    }
+	}
+    }
+  xfree (wr.start);
+  xfree (wr.end);
+  return exact;
+}
+
 static Lisp_Object
 looking_at_1 (Lisp_Object string, bool posix, bool modify_data)
 {
@@ -297,33 +409,45 @@ looking_at_1 (Lisp_Object string, bool posix, bool modify_data)
   /* Do a pending quit right away, to avoid paradoxical behavior */
   maybe_quit ();
 
-  /* Get pointers and sizes of the two strings
-     that make up the visible portion of the buffer. */
-
-  p1 = BEGV_ADDR;
-  s1 = GPT_BYTE - BEGV_BYTE;
-  p2 = GAP_END_ADDR;
-  s2 = ZV_BYTE - GPT_BYTE;
-  if (s1 < 0)
-    {
-      p2 = p1;
-      s2 = ZV_BYTE - BEGV_BYTE;
-      s1 = 0;
-    }
-  if (s2 < 0)
-    {
-      s1 = ZV_BYTE - BEGV_BYTE;
-      s2 = 0;
-    }
-
   specpdl_ref count = SPECPDL_INDEX ();
   freeze_buffer_relocation ();
   freeze_pattern (cache_entry);
   re_match_object = Qnil;
-  i = re_match_2 (&cache_entry->buf, (char *) p1, s1, (char *) p2, s2,
-		  PT_BYTE - BEGV_BYTE,
-		  modify_match_data ? &search_regs : NULL,
-		  ZV_BYTE - BEGV_BYTE);
+  /* Section 442: a conclusive bounded attempt avoids staging the gap
+     segments entirely; anything else falls through to the original.  */
+  {
+    ptrdiff_t window_result;
+
+    if (looking_at_window (&cache_entry->buf, modify_match_data,
+			   &window_result))
+      i = window_result;
+    else
+      {
+	/* Get pointers and sizes of the two strings
+	   that make up the visible portion of the buffer. */
+
+	p1 = BEGV_ADDR;
+	s1 = GPT_BYTE - BEGV_BYTE;
+	p2 = GAP_END_ADDR;
+	s2 = ZV_BYTE - GPT_BYTE;
+	if (s1 < 0)
+	  {
+	    p2 = p1;
+	    s2 = ZV_BYTE - BEGV_BYTE;
+	    s1 = 0;
+	  }
+	if (s2 < 0)
+	  {
+	    s1 = ZV_BYTE - BEGV_BYTE;
+	    s2 = 0;
+	  }
+
+	i = re_match_2 (&cache_entry->buf, (char *) p1, s1, (char *) p2, s2,
+			PT_BYTE - BEGV_BYTE,
+			modify_match_data ? &search_regs : NULL,
+			ZV_BYTE - BEGV_BYTE);
+      }
+  }
 
   if (i == -2)
     {

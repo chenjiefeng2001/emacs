@@ -17634,3 +17634,53 @@ host.
 Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the state).
+
+### 442. looking-at through the bounded window (2026-12-20)
+
+Next census row (looking_at_1, 188 hits): the staging
+of the two gap segments now happens only on fallback.
+looking_at_window (search.c) runs one bounded attempt
+first -- from PT, up to two leaves capped at 8192
+bytes, with the real bytes before PT (so
+beginning-of-data and word-boundary tests are exact
+unless PT is the region start) and eight exact
+lookahead bytes.  The verdict is conclusive only if
+the engine never consulted the window end
+(rx_hit_end, now exported alongside rx_in_window);
+otherwise the original staging and re_match_2 run
+unchanged.
+
+Register groups are rebased: the window starts at
+PT - PRE, so accepted offsets are shifted by
+(PT_BYTE - PRE - BEGV_BYTE) before the caller's
+existing byte-to-char epilogue, which then produces
+exactly the positions the gap attempt would.  The
+probe passes a private register block (bufp->
+regs_allocated temporarily REGS_REALLOCATE, restored
+after) and copies into search_regs only on
+acceptance, so a rejected attempt leaves no trace.
+
+Unlike the search window (section 433), the attempt
+may also cover the whole remaining region: endbuf and
+the word-boundary operator now mark a consultation of
+the window end as inconclusive in either case, so a
+verdict at the region end is accepted only when the
+engine never looked past it.
+
+Census in a Checking build after the slice:
+looking_at_1 falls from 188 to 161 in the buffer suite
+and from 26 to 0 in coding; the 161 remaining are all
+empty-region calls (PT == ZV), where there is no text
+to window and the two-pointer staging is
+semantically required.  search_buffer stays 37 and
+Fsubst_char_in_region 209.  Suites buffer 444/0/1,
+thread 58/0, coding 9/0; egwalk_regexrope green twice,
+including hand-computed looking-at match-data cases
+(groups, unmatched group, posix) in fresh and built
+mirror states.  The checking tree was scratch and
+deleted.
+
+Files: `src/search.c` (looking_at_window, restaged
+fallback), `src/regex-emacs.c` and `src/lisp.h`
+(window flags exported), `bench/worker_vm/
+egwalk_regexrope.el` (looking-at match-data cases).
