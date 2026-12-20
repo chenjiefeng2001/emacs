@@ -17768,3 +17768,37 @@ reads.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 446. Four-hour soak (2026-12-21)
+
+Second rung above the ten-minute pre-check (after the
+one-hour run of section 441): CRDT_SOAK_SECONDS=14400,
+same fixed seed and operation mix, C mirror gate and
+resource sampling active.
+
+Result: 14400 s, 569378 operations, 1138 samples, zero
+invariant failures.  Free heap space ended at 1028128
+above the warmup minimum (240324), so the free-slope
+assertion passes; the rope peaked at 51 leaves (bound
+buffer-size/256 + 64), still compact after four hours
+of growth.
+
+Two honest caveats.  The operation rate fell to ~40
+ops/s (from ~51 at one hour and ~138 at ten minutes):
+the per-operation Lisp invariant and the debug mirror
+gate are O(buffer), and the buffer keeps growing, so
+these are debug-cost scaling, not an edit-path
+regression; the rate is not asserted.  And
+`memory-info' reports system-wide free memory, not
+this process's heap, so the slope check is coarse -- it
+is why only warmup-minimum versus final is compared
+with a fixed tolerance, and the absolute minimum
+(240 KB) says more about the shared machine than about
+Emacs.  A per-process RSS / MPS-page sampler is the
+honest fix and remains on the section 413 list.
+
+The 24 h rung follows; 168 h still needs a dedicated
+host.
+
+Files: none (verification run; `WORKER_VM.md` records
+the result).
