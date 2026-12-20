@@ -17747,3 +17747,24 @@ thread 58/0, coding 9/0.
 
 Files: `src/regex-emacs.c` (re_search_window regs,
 rx_byte_at / rx_prev_char_len, advance reads).
+
+### 445. Full sweep after the success-serving window (2026-12-21)
+
+Capstone pass on current HEAD (after section 444):
+all 158 egwalk_*_run.sh runners at defaults (cancel
+at reduced env; soak at its 30 s bound with the C
+mirror gate and resource-slope checks), the full
+gc_cost bench, and fresh buffer/thread suites.
+Result identical pattern to prior sweeps: 157
+egwalk runners bad=0, gc_cost GCC|done, buffer
+444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only
+NONZERO-BAD line in the log (sweep count 159
+includes gc_cost).
+
+No regressions observed anywhere after the
+success-serving window and the rope-served advance
+reads.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
