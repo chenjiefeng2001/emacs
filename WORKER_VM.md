@@ -18119,3 +18119,20 @@ could be hiding.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 456. Durable soak verdict logging (2026-12-22)
+
+The 24h run's verdict was lost because a long soak's stdout may
+belong to a detached or cancelled shell (section 454).  Soak summary
+lines (the memory line, the ops line and the final done line) now
+also append to the file named by CRDT_SOAK_LOG when that variable is
+set, via soak--emit; a bad log path is ignored so it can never fail
+the soak itself.  Unset (the default, and what the sweep runner uses)
+the behaviour is unchanged.
+
+Verified: a 30 s run with CRDT_SOAK_LOG set writes exactly the three
+summary lines to the file (samples=85, max-leaves=3, ops=42533,
+bad=0), and a run with an unwritable path still finishes with
+CRDT|done|bad=0.  Long runs should set the variable.
+
+Files: `bench/worker_vm/egwalk_soak.el` (soak--emit).

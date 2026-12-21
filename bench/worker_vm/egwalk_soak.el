@@ -29,6 +29,16 @@
     (setq egr--bad (1+ egr--bad))
     (princ (format "CRDT|FAIL|%s\n" name))))
 
+;; Section 456: a long run's verdict should survive a detached or
+;; cancelled launching shell.  When CRDT_SOAK_LOG names a file, the
+;; summary lines are appended there as well as printed.
+(defun soak--emit (line)
+  (princ line)
+  (let ((log (getenv "CRDT_SOAK_LOG")))
+    (when (and log (not (string-empty-p log)))
+      ;; A bad log path must never fail the soak itself.
+      (ignore-errors (write-region line nil log t 'silent)))))
+
 ;; Section 409: enable the C-level mirror cross-check when the build
 ;; has it, so every splice in the soak is double-verified in C too.
 (when (boundp 'crdt-mirror-check)
@@ -134,8 +144,9 @@
                   (>= final-free (- min-free 524288)))
       (egr--check "soak-leaves-bounded" t
                   (<= max-leaves (+ 64 (/ (buffer-size) 256))))
-      (princ (format "CRDT|soak|mem|samples=%d|min-free=%d|final-free=%d|max-leaves=%d\n"
-                     n min-free final-free max-leaves)))
+      (soak--emit
+       (format "CRDT|soak|mem|samples=%d|min-free=%d|final-free=%d|max-leaves=%d\n"
+               n min-free final-free max-leaves)))
 
     ;; Undo everything restores the initial text.
     (let ((guard 0) (done nil))
@@ -155,7 +166,7 @@
                     (buffer-substring-no-properties (point-min) (point-max)))
       (egr--check "soak-undo-all" initial
                   (buffer-substring-no-properties (point-min) (point-max))))
-    (princ (format "CRDT|soak|ops=%d|sec=%.0f|bad=%d\n"
-                   ops soak--seconds egr--bad))))
+    (soak--emit (format "CRDT|soak|ops=%d|sec=%.0f|bad=%d\n"
+                        ops soak--seconds egr--bad))))
 
-(princ (format "CRDT|done|bad=%d\n" egr--bad))
+(soak--emit (format "CRDT|done|bad=%d\n" egr--bad))
