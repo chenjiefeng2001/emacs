@@ -4652,7 +4652,7 @@ ring.  */)
   ptrdiff_t start1_byte, end1_byte, start2_byte, end2_byte;
   ptrdiff_t gap, len1, len_mid, len2;
   ptrdiff_t len1_byte, len_mid_byte, len2_byte;
-  unsigned char *start1_addr, *start2_addr, *temp;
+  unsigned char *temp;
 
   INTERVAL cur_intv, tmp_interval1, tmp_interval2;
   INTERVAL tmp_interval_mid, tmp_interval3;
@@ -4824,58 +4824,12 @@ ring.  */)
 	set_text_properties_1 (startr1, endr2, Qnil, buf, tmp_interval3);
     }
 
-  USE_SAFE_ALLOCA;
-  if (len1_byte == len2_byte)
-    {
-      temp = SAFE_ALLOCA (len1_byte);
-      start1_addr = BYTE_POS_ADDR (start1_byte);
-      start2_addr = BYTE_POS_ADDR (start2_byte);
-      memcpy (temp, start1_addr, len1_byte);
-      memcpy (start1_addr, start2_addr, len2_byte);
-      memcpy (start2_addr, temp, len1_byte);
-    }
-  else if (len1_byte < len2_byte)	/* Second region larger than first */
-    {
-      /* holds region 2 */
-      temp = SAFE_ALLOCA (len2_byte);
-      start1_addr = BYTE_POS_ADDR (start1_byte);
-      start2_addr = BYTE_POS_ADDR (start2_byte);
-      memcpy (temp, start2_addr, len2_byte);
-      memcpy (start1_addr + len_mid_byte + len2_byte, start1_addr, len1_byte);
-      memmove (start1_addr + len2_byte, start1_addr + len1_byte, len_mid_byte);
-      memcpy (start1_addr, temp, len2_byte);
-    }
-  else
-    /* Second region smaller than first.  */
-    {
-      /* holds region 1 */
-      temp = SAFE_ALLOCA (len1_byte);
-      start1_addr = BYTE_POS_ADDR (start1_byte);
-      start2_addr = BYTE_POS_ADDR (start2_byte);
-      memcpy (temp, start1_addr, len1_byte);
-      memcpy (start1_addr, start2_addr, len2_byte);
-      memmove (start1_addr + len2_byte, start1_addr + len1_byte, len_mid_byte);
-      memcpy (start1_addr + len2_byte + len_mid_byte, temp, len1_byte);
-    }
-  SAFE_FREE ();
-
-  if (len1 != len2)
-    /* Restore intervals of the mid.  */
-    {
-      graft_intervals_into_buffer (tmp_interval_mid, start1 + len2,
-                                   len_mid, current_buffer, 0);
-    }
-  graft_intervals_into_buffer (tmp_interval1, end2 - len1,
-                               len1, current_buffer, 0);
-  graft_intervals_into_buffer (tmp_interval2, start1,
-                               len2, current_buffer, 0);
-
-  update_compositions (start1, start1 + len2, CHECK_BORDER);
-  update_compositions (end2 - len1, end2, CHECK_BORDER);
-
-  /* When doing multiple transpositions, it might be nice
-     to optimize this.  Perhaps the markers in any one buffer
-     should be organized in some sorted data tree.  */
+  /* Section 452: the text move is an engine splice, not an in-place
+     byte shuffle: R2 M R1 is assembled in scratch and the whole span
+     replaced in one go.  The gap was moved out of the span above, so
+     each piece is a contiguous read.  Undo records, interval grafting
+     and the marker permutation (done before the splice) are
+     unchanged.  */
   if (NILP (leave_markers))
     {
       /* FIXME: Since the undo info doesn't record the transposition as its own
@@ -4892,6 +4846,31 @@ ring.  */)
 	 make some original byte positions of the markers invalid.  */
       adjust_markers_bytepos (start1, start1_byte, end2, end2_byte, 0);
     }
+
+  USE_SAFE_ALLOCA;
+  temp = SAFE_ALLOCA (len2_byte + len_mid_byte + len1_byte);
+  memcpy (temp, BYTE_POS_ADDR (start2_byte), len2_byte);
+  memcpy (temp + len2_byte, BYTE_POS_ADDR (end1_byte), len_mid_byte);
+  memcpy (temp + len2_byte + len_mid_byte,
+	  BYTE_POS_ADDR (start1_byte), len1_byte);
+  replace_range_2 (start1, start1_byte, end2, end2_byte,
+		   (const char *) temp, end2 - start1,
+		   len2_byte + len_mid_byte + len1_byte, false);
+  SAFE_FREE ();
+
+  if (len1 != len2)
+    /* Restore intervals of the mid.  */
+    {
+      graft_intervals_into_buffer (tmp_interval_mid, start1 + len2,
+                                   len_mid, current_buffer, 0);
+    }
+  graft_intervals_into_buffer (tmp_interval1, end2 - len1,
+                               len1, current_buffer, 0);
+  graft_intervals_into_buffer (tmp_interval2, start1,
+                               len2, current_buffer, 0);
+
+  update_compositions (start1, start1 + len2, CHECK_BORDER);
+  update_compositions (end2 - len1, end2, CHECK_BORDER);
 
 #ifdef HAVE_TREE_SITTER
   treesit_record_change (start1_byte, end2_byte, end2_byte,

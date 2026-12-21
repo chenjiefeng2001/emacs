@@ -18010,3 +18010,52 @@ both.
 Files: `src/coding.c` (mac branch),
 `bench/worker_vm/egwalk_eolpin.el`,
 `bench/worker_vm/egwalk_eolpin_run.sh` (new).
+
+### 453. transpose-regions through the facade (2026-12-22)
+
+B1 last writer, and the most intricate: Ftranspose_regions
+permuted bytes in place with memcpy/memmove, then fixed
+intervals and markers by hand.  The text move is now one
+engine splice: the final text R2 M R1 is assembled in
+scratch (the three pieces are contiguous reads because
+the gap is still moved out of the span first) and the
+whole span is replaced by replace_range_2 (start1 ..
+end2, same char count, same byte count, markers false).
+Everything else keeps its exact contract: the undo
+records, the interval copies and grafting, the
+update_compositions calls, the tree-sitter record and
+the final signal_after_change.
+
+The one ordering change is the marker block: the
+permutation (transpose_markers) or the bytepos refresh
+(adjust_markers_bytepos, leave_markers non-nil) now runs
+before the splice.  The splice's own bytepos adjustment
+then recomputes each in-range marker's bytepos from its
+final charpos against the new text, which is exactly the
+permutation's result; done the other way round it would
+have read the old charpos against the new text.  As
+before, no marker adjustment happens for a one-character
+span -- and that cannot occur: with both regions empty or
+adjacent the function returns early, so the span is at
+least two characters.
+
+egwalk_transposepin pins the pre-change behaviour and is
+green on both the old Checking tree and the new build:
+marker permutation (6 4 2) and leave-marker stability
+(2 4 6), property movement, one before/one after-change
+with the whole-span delta, the exact undo entries and
+primitive-undo restore, one replay record, an unequal
+byte-length transposition, and mirror consistency on
+multibyte text.  editfns (33/0, including the
+transpose-regions matrix), buffer 444/0/1, thread 58/0
+and coding 9/0 pass on both builds.
+
+The section 412 class-C list is now fully migrated
+(subst 449, translate 450, casify 451, decode_eol mac
+452, transpose 453).  Remaining write-side work is B2
+(the facade itself: rope-primary double write) and its
+debug switch B3.
+
+Files: `src/editfns.c` (transpose text move),
+`bench/worker_vm/egwalk_transposepin.el`,
+`bench/worker_vm/egwalk_transposepin_run.sh` (new).
