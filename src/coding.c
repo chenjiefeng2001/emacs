@@ -6845,9 +6845,36 @@ decode_eol (struct coding_system *coding)
 
   if (EQ (eol_type, Qmac))
     {
-      for (p = pbeg; p < pend; p++)
-	if (*p == '\r')
-	  *p = '\n';
+      if (NILP (coding->dst_object))
+	{
+	  for (p = pbeg; p < pend; p++)
+	    if (*p == '\r')
+	      *p = '\n';
+	}
+      else
+	{
+	  /* Section 452 (B1 writer): the in-place CR->LF byte write is a
+	     same-length engine splice, so the rope mirror is never
+	     silently stale.  Positions are decoded from the mirror, as
+	     in the DOS branch below.  A raw CR byte is always a
+	     standalone character, so byte and char walks agree.  */
+	  ptrdiff_t pos = coding->dst_pos;
+	  ptrdiff_t pos_byte = coding->dst_pos_byte;
+	  ptrdiff_t end_byte = pos_byte + coding->produced;
+
+	  while (pos_byte < end_byte)
+	    {
+	      Lisp_Object root = buffer_rope_sync (current_buffer);
+	      int incr;
+	      int ch = rope_char_at_byte_and_len (root, pos_byte - BEG_BYTE,
+						 &incr);
+	      if (ch == '\r')
+		replace_range_2 (pos, pos_byte, pos + 1, pos_byte + 1,
+				 "\n", 1, 1, false);
+	      pos++;
+	      pos_byte += incr;
+	    }
+	}
     }
   else if (EQ (eol_type, Qdos))
     {

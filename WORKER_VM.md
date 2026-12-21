@@ -17969,3 +17969,44 @@ transpose-regions and decode_eol's mac CR->LF conversion remain on
 the section 412 class-C list.
 
 Files: `src/casefiddle.c` (rope reads and facade splices).
+
+### 452. decode_eol's mac conversion through the facade (2026-12-22)
+
+B1 fourth writer, last of the single-site class-C
+entries: decode_eol's mac branch wrote '\n' over each
+'\r' byte in place (pbeg from BYTE_POS_ADDR) with no
+signal, so a mirror built before the conversion was
+silently stale.  For buffer destinations the loop now
+walks characters (pos/pos_byte from coding->dst_pos)
+reading through buffer_rope_sync and converts each CR
+with replace_range_2 (same byte length, markers
+false), exactly the shape the DOS branch already
+uses with del_range_2.  The string destination path
+(dst_object nil) keeps the original in-place loop
+untouched.
+
+Honest detail: the first version of the patch was
+unbraced -- `if (NILP ...) for (...) if (*p == '\r')
+...; else { ... }' -- and the else bound to the inner
+if (classic dangling else), which silently disabled
+the conversion.  Caught by the probe (CRs stayed
+unconverted in both buffer and string paths, which
+made the change look impossible until the parse was
+seen); fixed by bracing the for body.
+
+Modification tick is deliberately not pinned: an
+engine splice bumps it once per converted CR (delta 6
+instead of 4 for one CR), the same accounting the DOS
+branch's deletions already produce.  Everything else
+is pinned in egwalk_eolpin and was taken from the
+pre-change binary: converted bytes, snapshot text
+equality (mirror consistency), the string path, the
+non-inheritance of text properties around converted
+CRs, the undo list, DOS CRLF conversion and the
+untouched unix case.  Both the pre-change Checking
+tree and the new build pass the bench; coding 9/0 on
+both.
+
+Files: `src/coding.c` (mac branch),
+`bench/worker_vm/egwalk_eolpin.el`,
+`bench/worker_vm/egwalk_eolpin_run.sh` (new).
