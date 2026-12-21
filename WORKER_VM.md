@@ -18059,3 +18059,63 @@ debug switch B3.
 Files: `src/editfns.c` (transpose text move),
 `bench/worker_vm/egwalk_transposepin.el`,
 `bench/worker_vm/egwalk_transposepin_run.sh` (new).
+
+### 454. 24-hour soak: wall clock completed, verdict lost (2026-12-22)
+
+The 24h rung ran from Dec 21 06:54 to Dec 22 ~06:54 on the
+then-current build (pre-450; the tree was rebuilt many
+times meanwhile, which does not affect the running
+process's image on Linux).  The process kept ~99.9% CPU
+throughout and was gone by 06:57, i.e. it ended at the
+intended 24h rather than at the 24h10m timeout, and no
+early abort was observed.
+
+The final result line cannot be read: the launching shell
+session had been cancelled hours earlier, and the soak's
+stdout pipe was never drained -- the recorded output file
+sh_295a9df90001LxKfQ8eLP93Pt0.out is 0 bytes.  So the
+ending assertions (mirror/point invariants, C mirror
+gate, free-heap slope, leaves bound) are NOT verified for
+this run and must not be claimed as a pass; the exit
+status is likewise unavailable.  What is measured is
+resource use: RSS samples were 877 MB at start, 1.62 GB
+at ~21 h (4.9% of host memory) and 1.80 GB at 23:59, and
+the rate was ~40/s (O(buffer) debug checks per op, as in
+section 446).
+
+The RSS trajectory is exactly the kind of growth the
+soak's own slope check cannot see: it samples
+`memory-info' (host-level free memory), not the process
+heap, and MPS may hold committed pages long before
+reclaiming them.  The per-process RSS / MPS-page sampler
+remains a pending item (section 413), and a 24h run with
+a captured verdict needs a dedicated host.  Soak ladder
+state: 30 s, 10 min, 1 h and 4 h verified; 24 h ran but
+is unverified; 168 h needs a dedicated host.
+
+Files: none (observation; `WORKER_VM.md` records it).
+
+### 455. Full sweep after the class-C writers (2026-12-22)
+
+Capstone pass on HEAD ab6354e (after sections 448-453):
+all 162 egwalk_*_run.sh runners at defaults (the 158
+previous ones plus the four new pin benches substpin,
+trcasepin, transposepin, eolpin; cancel at reduced env,
+soak at its 30 s bound), the full gc_cost bench, and
+fresh buffer/thread suites.  Result: 161 runners
+bad=0, gc_cost GCC|done, buffer 444/0/1 skipped,
+thread 58/0; egwalk_hybrid bad=3 by design (section
+65 negative probe) and the only NONZERO-BAD line
+(sweep count 163 includes gc_cost).  No regressions.
+
+Companion check: the eight writer pin benches
+(substpin, substchar, trcasepin, translaterope,
+casefiddle, checktrans, transposepin, eolpin) were
+also rerun with `crdt-mirror-check' on and
+`crdt-mirror-repair' off -- abort mode, no repair --
+and all completed with bad=0, so the migrated writers
+leave no mirror inconsistency that the repair mode
+could be hiding.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
