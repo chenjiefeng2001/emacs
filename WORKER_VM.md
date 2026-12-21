@@ -17829,3 +17829,66 @@ tree's own compile flags: all three are clean.  A full
 gate; the structs checking net is now unblocked.
 
 Files: `src/igc.c` (hash pin).
+
+### 448. Pinned observable semantics of subst-char-in-region (2026-12-22)
+
+Before touching the write side (the recommended B1
+step), the behaviour the migration must preserve was
+pinned in egwalk_substpin, because no suite covered
+it: text and text-property preservation on replaced
+characters (position-keyed properties survive the
+in-place byte writes), the undo record shape (one
+(POS . POS+1) pair plus the old text per match -- 12
+entries for six matches -- with primitive-undo
+restoring the original text), marker positions
+unchanged (in-place writes shift nothing; a
+marker at the region start with insertion-type t
+stays), one before-change and one after-change for
+the whole region with the exact delta, zero replay
+records (the writer invalidates the mirror), and the
+read-only error path leaving text intact.  Values
+were probed from the pre-change binary and are pinned
+literally; the bench is green on the baseline.
+
+Files: `bench/worker_vm/egwalk_substpin.el`,
+`bench/worker_vm/egwalk_substpin_run.sh` (new).
+
+### 449. subst-char-in-region through the write facade (2026-12-22)
+
+First writer of the M2 facade (B1).  Fsubst_char_in_
+region no longer touches gap memory: the match read is
+BYTE_AT_BYTEPOS (section 439 helper) and the write is
+replace_range_2 (from, from_byte, to, to_byte,
+tostr, 1, len, markers=false) -- the engine's raw
+splice, exactly as casify uses it.  The surrounding
+structure is untouched: the per-character
+record_change entries (undo shape preserved), the
+single modify_text / after-change signal for the
+region, the restart-on-first-match protocol, and the
+read-only checks.  POS_BYTE stays valid across the
+write because the replacement has the same byte
+length, and the final signal keeps the mirror
+maintained (with the section 357 invalidation for the
+in-place history).
+
+Verified: every section 448 pin holds (properties,
+undo records and primitive-undo restore, markers,
+hook counts and deltas, replay records, read-only
+error), egwalk_substchar and egwalk_translaterope are
+green, and the editfns (33/0), buffer (444/0/1),
+thread (58/0) and coding (9/0) suites pass.  The gap
+census row Fsubst_char_in_region (209) is zero by
+construction: the function now contains no
+BYTE_POS_ADDR/FETCH_BYTE/FETCH_CHAR/GPT_ADDR/BEG_ADDR
+reference at all (grep-verified), so a Checking census
+would report nothing for it; the full sweep is
+deferred until the running 24-hour soak finishes so
+its memory-slope measurement is not disturbed.
+
+Scope: one writer, per-character splices (the merged
+run form is a follow-up once the pins are trusted);
+translate-region and the other in-place writers remain
+on the section 412 list.
+
+Files: `src/editfns.c` (subst write and read via the
+facade and the bytepos helper).

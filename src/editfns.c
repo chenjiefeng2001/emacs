@@ -2323,7 +2323,6 @@ Both characters must have the same length of multi-byte form.  */)
      if > 0 we've actually performed it and the value is its position.  */
   ptrdiff_t changed = 0;
   unsigned char fromstr[MAX_MULTIBYTE_LENGTH], tostr[MAX_MULTIBYTE_LENGTH];
-  unsigned char *p;
   specpdl_ref count = SPECPDL_INDEX ();
   ptrdiff_t last_changed = 0;
   bool multibyte_p
@@ -2395,7 +2394,6 @@ Both characters must have the same length of multi-byte form.  */)
 	  if (pos_byte >= end_byte) break;
 	  stop = end_byte;
 	}
-      p = BYTE_POS_ADDR (pos_byte);
       if (multibyte_p)
 	pos_byte_next += next_char_len (pos_byte_next);
       else
@@ -2415,7 +2413,7 @@ Both characters must have the same length of multi-byte form.  */)
 		  match = (c == fromc && clen == len);
 		}
 	      else
-		match = (p[0] == fromstr[0]);
+		match = (BYTE_AT_BYTEPOS (pos_byte) == fromstr[0]);
 	      if (pos_byte_next - pos_byte == len && match)
 	{
 	  if (changed < 0)
@@ -2443,7 +2441,14 @@ Both characters must have the same length of multi-byte form.  */)
 
 	  if (NILP (noundo))
 	    record_change (pos, 1);
-	  for (i = 0; i < len; i++) *p++ = tostr[i];
+	  /* Section 449 (M2 write facade, first writer): write through
+	     the engine instead of the gap pointer, so the change is a
+	     normal splice that the rope mirror follows.  The historical
+	     per-character undo record above and the single after-change
+	     signal below are unchanged, and POS_BYTE stays valid because
+	     the replacement has the same byte length.  */
+	  replace_range_2 (pos, pos_byte, pos + 1, pos_byte + len,
+			   (const char *) tostr, 1, len, false);
 
 	  last_changed =  pos + 1;
 	}
