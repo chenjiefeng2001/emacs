@@ -445,10 +445,15 @@ do_casify_unibyte_region (struct casing_context *ctx,
 {
   ptrdiff_t first = -1, last = -1;  /* Position of first and last changes.  */
   ptrdiff_t end = *endp;
+  /* Section 451: one immutable root serves the forward scan;
+     the one-byte splices do not shift later positions.  */
+  Lisp_Object root = buffer_rope_sync (current_buffer);
 
   for (ptrdiff_t pos = *startp; pos < end; ++pos)
     {
-      int ch = make_char_multibyte (FETCH_BYTE (pos));
+      ptrdiff_t pos_byte = CHAR_TO_BYTE (pos);
+      int ch = make_char_multibyte (rope_byte_at (root,
+						   pos_byte - BEG_BYTE));
       int cased = case_single_character (ctx, ch);
       if (cased == ch)
 	continue;
@@ -457,7 +462,10 @@ do_casify_unibyte_region (struct casing_context *ctx,
       if (first < 0)
 	first = pos;
 
-      FETCH_BYTE (pos) = make_char_unibyte (cased);
+      unsigned char c = make_char_unibyte (cased);
+      /* Section 451: facade splice, one byte to one byte.  */
+      replace_range_2 (pos, pos_byte, pos + 1, pos_byte + 1,
+		       (const char *) &c, 1, 1, false);
     }
 
   *startp = first;
@@ -478,18 +486,21 @@ do_casify_multibyte_region (struct casing_context *ctx,
   ptrdiff_t first = -1, last = -1;  /* Position of first and last changes.  */
   ptrdiff_t pos = *startp, pos_byte = CHAR_TO_BYTE (pos), size = *endp - pos;
   ptrdiff_t opoint = PT, added = 0;
+  /* Section 451: cached root; same-length splices leave the bytes
+     ahead untouched, length-changing ones refresh it below.  */
+  Lisp_Object root = buffer_rope_sync (current_buffer);
 
   for (; size; --size)
     {
-      /* Section 315 (M1 wiring): decode from the rope mirror.
-	 Reads stay ahead of writes in this forward loop, and
-	 length-changing replacements signal through insdel, so
-	 the mirror is never behind the read position.  */
-      int len, ch = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+      int len, ch = rope_char_at_byte_and_len (root,
 					       pos_byte - BEG_BYTE, &len);
       struct casing_str_buf buf;
+      unsigned char nextbuf[MAX_MULTIBYTE_LENGTH];
+      if (size > 1)
+	CHAR_STRING (rope_char_at_byte (root,
+					pos_byte + len - BEG_BYTE), nextbuf);
       if (!case_character (&buf, ctx, ch,
-			   size > 1 ? BYTE_POS_ADDR (pos_byte + len) : NULL))
+			   size > 1 ? nextbuf : NULL))
 	{
 	  pos_byte += len;
 	  ++pos;
@@ -501,7 +512,9 @@ do_casify_multibyte_region (struct casing_context *ctx,
 	first = pos;
 
       if (buf.len_chars == 1 && buf.len_bytes == len)
-	memcpy (BYTE_POS_ADDR (pos_byte), buf.data, len);
+	/* Section 451: facade splice, same byte length.  */
+	replace_range_2 (pos, pos_byte, pos + 1, pos_byte + len,
+			 (const char *) buf.data, 1, len, false);
       else
 	{
 	  /* Replace one character with the other(s), keeping text
@@ -513,6 +526,8 @@ do_casify_multibyte_region (struct casing_context *ctx,
 	  added += (ptrdiff_t) buf.len_chars - 1;
 	  if (opoint > pos)
 	    opoint += (ptrdiff_t) buf.len_chars - 1;
+	  /* Length changed: later byte positions shifted.  */
+	  root = buffer_rope_sync (current_buffer);
 	}
 
       pos_byte += buf.len_bytes;

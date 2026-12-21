@@ -2328,6 +2328,10 @@ Both characters must have the same length of multi-byte form.  */)
   bool multibyte_p
     = !NILP (BVAR (current_buffer, enable_multibyte_characters));
   int fromc, toc;
+  /* Section 450: one immutable mirror root serves the whole forward
+     scan; same-length splices do not shift the positions ahead.  */
+  Lisp_Object read_root = Qnil;
+  bool have_root = false;
 
 #ifdef HAVE_TREE_SITTER
   ptrdiff_t start_char = fix_position (start);
@@ -2343,6 +2347,8 @@ Both characters must have the same length of multi-byte form.  */)
 #endif
 
  restart:
+  /* A before-change hook can have edited the text; re-cache.  */
+  have_root = false;
 
   validate_region (&start, &end);
   CHECK_CHARACTER (fromchar);
@@ -2394,26 +2400,30 @@ Both characters must have the same length of multi-byte form.  */)
 	  if (pos_byte >= end_byte) break;
 	  stop = end_byte;
 	}
+      /* Section 450: read ahead from one cached root, not through
+	 the gap or a per-match buffer_rope_sync (which would rebuild
+	 the whole rope after every replace_range_2 modiff bump).  */
+      int clen;
+      bool match;
+      if (!have_root)
+	{
+	  read_root = buffer_rope_sync (current_buffer);
+	  have_root = true;
+	}
       if (multibyte_p)
-	pos_byte_next += next_char_len (pos_byte_next);
-      else
-	++pos_byte_next;
-	      /* Section 317 (M1 wiring): match-read via the rope
-		 mirror in multibyte buffers (byte compare in
-		 unibyte ones).  Writes below still go through p;
-		 this loop signals once at the end, but reads stay
-		 ahead of writes, and a dropped mirror rebuilds
-		 from the gap.  */
-	      bool match;
-	      if (multibyte_p)
-		{
-		  int clen;
-		  int c = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+	{
+	  int c = rope_char_at_byte_and_len (read_root,
 					     pos_byte - BEG_BYTE, &clen);
-		  match = (c == fromc && clen == len);
-		}
-	      else
-		match = (BYTE_AT_BYTEPOS (pos_byte) == fromstr[0]);
+	  match = (c == fromc && clen == len);
+	  pos_byte_next = pos_byte + clen;
+	}
+      else
+	{
+	  clen = 1;
+	  match = (rope_byte_at (read_root, pos_byte - BEG_BYTE)
+		   == fromstr[0]);
+	  pos_byte_next = pos_byte + 1;
+	}
 	      if (pos_byte_next - pos_byte == len && match)
 	{
 	  if (changed < 0)
@@ -2577,25 +2587,38 @@ It returns the number of characters changed.  */)
   ptrdiff_t end_pos = XFIXNUM (end);
   modify_text (pos, end_pos);
 
+  /* Section 450: one immutable root serves the forward scan;
+     same-length splices leave the positions ahead untouched.  A
+     length-changing splice (or an editing after-change hook)
+     refreshes it before the next read.  */
+  Lisp_Object read_root = buffer_rope_sync (current_buffer);
+  modiff_count root_modiff = CHARS_MODIFF;
+  bool root_dirty = false;
+
   ptrdiff_t characters_changed = 0;
 
   while (pos < end_pos)
     {
-      unsigned char *p = BYTE_POS_ADDR (pos_byte);
       unsigned char *str UNINIT;
       unsigned char buf[MAX_MULTIBYTE_LENGTH];
       int len, oc;
 
-      /* Section 311 (M1 wiring): decode from the rope mirror
-	 (the write side below still uses the gap pointer p, and
-	 every write in this loop signals through the insdel
-	 engine, keeping the mirror in sync for the next read).
-	 The unibyte case keeps the direct byte read.  */
+      if (root_dirty || CHARS_MODIFF != root_modiff)
+	{
+	  read_root = buffer_rope_sync (current_buffer);
+	  root_modiff = CHARS_MODIFF;
+	  root_dirty = false;
+	}
+      /* Section 450: both multibyte and unibyte decode from the
+	 cached rope root; no gap pointer remains in this loop.  */
       if (multibyte)
-	oc = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+	oc = rope_char_at_byte_and_len (read_root,
 					pos_byte - BEG_BYTE, &len);
       else
-	oc = *p, len = 1;
+	{
+	  oc = rope_byte_at (read_root, pos_byte - BEG_BYTE);
+	  len = 1;
+	}
       if (oc < translatable_chars)
 	{
 	  int nc; /* New character.  */
@@ -2658,6 +2681,8 @@ It returns the number of characters changed.  */)
 		  replace_range (pos, pos + 1, string,
 				 true, false, false);
 		  len = str_len;
+		  root_dirty = true;
+		  root_modiff = CHARS_MODIFF;
 		}
 	      else
 		{
@@ -2671,9 +2696,14 @@ It returns the number of characters changed.  */)
 					     start_linecol);
 #endif
 		  record_change (pos, 1);
-		  while (str_len-- > 0)
-		    *p++ = *str++;
+		  /* Section 450: facade splice (B1), same byte length.  */
+		  replace_range_2 (pos, pos_byte, pos + 1, pos_byte + len,
+				   (const char *) str, 1, len, false);
+		  modiff_count written_modiff = CHARS_MODIFF;
 		  signal_after_change (pos, 1, 1);
+		  if (CHARS_MODIFF != written_modiff)
+		    root_dirty = true; /* an after-change hook edited */
+		  root_modiff = CHARS_MODIFF;
 		  update_compositions (pos, pos + 1, CHECK_BORDER);
 
 #ifdef HAVE_TREE_SITTER
@@ -2715,6 +2745,8 @@ It returns the number of characters changed.  */)
 	      pos += SCHARS (string);
 	      characters_changed += SCHARS (string);
 	      end_pos += SCHARS (string) - len;
+	      root_dirty = true;
+	      root_modiff = CHARS_MODIFF;
 	      continue;
 	    }
 	}
@@ -2722,9 +2754,8 @@ It returns the number of characters changed.  */)
       pos++;
     }
 
-  /* Section 357: same-length translations write in place
-     past a mirror built mid-loop (see
-     buffer_rope_invalidate).  */
+  /* Sections 357/450: drop the mirror accumulated across the
+     mid-loop engine splices (see buffer_rope_invalidate).  */
   if (characters_changed)
     buffer_rope_invalidate (current_buffer);
   return make_fixnum (characters_changed);

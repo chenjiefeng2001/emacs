@@ -17892,3 +17892,80 @@ on the section 412 list.
 
 Files: `src/editfns.c` (subst write and read via the
 facade and the bytepos helper).
+
+### 450. Translate-region through the facade; cached read roots (2026-12-22)
+
+B1 second writer.  Before the change, egwalk_trcasepin pinned
+translate-region's observable semantics from the old binary:
+text-property preservation, the exact undo entries (four entries
+for two substitutions) and primitive-undo restore, unchanged markers,
+one before-change and one after-change per changed character with
+exact deltas, zero replay records, the read-only error path, and the
+unibyte string-table result.  All pins hold after the change.
+
+In Fsubst_char_in_region (section 449) the per-match
+buffer_rope_sync and next_char_len gap read are replaced by one
+immutable mirror root cached for the forward scan; same-length
+splices do not shift the positions ahead, and the restart path
+re-caches after before-change hooks.  In translate-region-internal
+the BYTE_POS_ADDR pointer is gone: multibyte and unibyte characters
+are decoded from a cached root, the same-length write is a
+replace_range_2 splice (markers=false) with the historical
+record_change and per-character signal intact, and a length-changing
+splice or an editing after-change hook marks the root dirty so the
+next read re-syncs.  The final buffer_rope_invalidate is kept.
+
+Why the cached root matters: replace_range_2 bumps chars_modiff per
+write, so re-syncing each iteration would rebuild the whole rope
+per match.  The cost is now per-match rather than per-match-times-
+buffer; a 5k/20k/50k all-match probe fell from 0.12/1.15/6.52 s
+to 0.06/0.73/4.52 s.  The remaining ~0.1 ms per splice is not yet
+isolated (engine gap/marker bookkeeping is the suspect) and is
+deferred to the M2 facade work; no claim of a fast path is made.
+
+Verified: pins, substchar/translaterope/checktrans benches, and
+editfns 33/0, buffer 444/0/1, thread 58/0, coding 9/0 on the main
+build; identical results on an --enable-checking=yes,glyphs tree.
+The checking gap census now reports only looking_at_1 161 and
+search_buffer 7/6/24 (198 hits total): the Fsubst_char_in_region
+209 row is gone.  The 24-hour soak is still running on the older
+binary; the full sweep waits for it.
+
+Files: `src/editfns.c` (cached roots, translate splice),
+`bench/worker_vm/egwalk_trcasepin.el`,
+`bench/worker_vm/egwalk_trcasepin_run.sh` (new).
+
+### 451. Casify through the write facade (2026-12-22)
+
+B1 third writer.  casify-region's bytes were written in place by
+do_casify_multibyte_region's memcpy and do_casify_unibyte_region's
+FETCH_BYTE assignment.  The multibyte path now uses replace_range_2
+for the same-length case (markers=false), and the Greek final-sigma
+lookahead reads the next character from the cached rope root via
+CHAR_STRING into a local buffer instead of BYTE_POS_ADDR.  A
+length-changing case mapping still uses replace_range_2 and then
+re-syncs the root because later byte positions shift.  The unibyte
+path decodes from rope_byte_at and writes one-byte splices through
+the same engine primitive.  casify_region's surrounding contract is
+untouched: modify_text, record_delete, record_insert, the single
+signal_after_change, update_compositions, buffer_rope_invalidate and
+the tree-sitter change notification.
+
+egwalk_trcasepin pins the behaviour from the pre-change binary:
+text and properties after upcase, the exact undo pair ((1 . 6)
+(old-text . -1)) and primitive-undo restore, one before/one
+after-change with the single whole-region delta, unchanged markers,
+zero replay records, the read-only error, unibyte upcase, the
+length-changing sharp-s mapping and its undo entry, and the Greek
+final-sigma context rule.  All pins hold after the migration.
+
+Verified: trcasepin, casefiddle and checktrans benches green;
+editfns 33/0, buffer 444/0/1, thread 58/0, coding 9/0 and
+casefiddle 11/0/1 skipped on the main build; identical on the
+--enable-checking=yes,glyphs tree.  No new gap-census rows: the
+remaining hits are the engine staging (section 441, option A),
+which stays on the read-side frontier.  Scope: one writer family;
+transpose-regions and decode_eol's mac CR->LF conversion remain on
+the section 412 class-C list.
+
+Files: `src/casefiddle.c` (rope reads and facade splices).
