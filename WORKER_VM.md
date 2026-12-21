@@ -18136,3 +18136,37 @@ bad=0), and a run with an unwritable path still finishes with
 CRDT|done|bad=0.  Long runs should set the variable.
 
 Files: `bench/worker_vm/egwalk_soak.el` (soak--emit).
+
+### 457. Rope-served regex search input, first slice (2026-12-22)
+
+A-line step A1 (section 425 option A, bounded first cut).  The
+remaining census after section 453 was looking_at_1 161 and
+search_buffer 37, all from staging the two gap segments before
+re_search_2.  re_search_2 is now a wrapper over a static core taking
+a rope_input flag; re_search_2_rope (new, regex-emacs.h) selects it.
+In rope mode the search target is the current buffer's accessible
+text: total size comes from ZV/BEGV, the anchored-start newline test
+and the fastmap pre-scan read through rope helpers
+(rx_rope_byte_at / rx_rope_char_at, with gap fallbacks if the mirror
+stops being current), the per-attempt window is always tried, and the
+two gap segments are staged only at the fallback re_match_2_internal
+call -- the one place BEGV_ADDR is evaluated now.
+search_buffer_re passes the rope entry point when the mirror is
+current and otherwise keeps the original staging and calls.
+
+Census after the change (Checking build, buffer/thread/coding):
+buffer looking_at_1 161 (search_buffer gone), thread none at all,
+coding re_search_2_core 13 (was search_buffer 24).  The 13 are
+inconclusive window attempts: strict-prefix windows (the window would
+cover the rest of the range) and backward searches still fall back
+and stage.  That residue is the next slice, not a regression.
+looking_at_1's 161 are empty-region (PT == ZV) calls, also next.
+
+Verified: buffer 444/0/1, thread 58/0, coding 9/0, editfns 33/0,
+search-tests 1/0, regex-emacs-tests 34/0, and the regexrope, bmrope,
+dispreadrope and replmatchrope benches are green; string searches are
+untouched (rope_input false keeps the original code path).
+
+Files: `src/regex-emacs.c` (core split, rope helpers, lazy staging),
+`src/regex-emacs.h` (re_search_2_rope), `src/search.c`
+(search_buffer_re rope entry).

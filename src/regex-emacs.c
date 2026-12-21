@@ -3440,6 +3440,54 @@ rx_prev_char_len (ptrdiff_t startpos, re_char *string1, ptrdiff_t size1,
   crdt_rope_biter_prev (&it);
   return end - it.bytepos;
 }
+/* Section 457: rope-served position helpers for re_search_2's rope
+   input mode (the search target is the current buffer).  They fall
+   back to the gap if the mirror stops being current mid-search.  */
+static inline int
+rx_rope_byte_at (ptrdiff_t pos)
+{
+  if (buffer_rope_is_current (current_buffer))
+    return rope_byte_at (buffer_rope_sync (current_buffer),
+			 BEGV_BYTE - BEG_BYTE + pos);
+  return FETCH_BYTE (BEGV_BYTE + pos);
+}
+
+static inline int
+rx_rope_char_at (ptrdiff_t pos, int *lenp)
+{
+  if (buffer_rope_is_current (current_buffer))
+    return rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+				      BEGV_BYTE - BEG_BYTE + pos, lenp);
+  int ch = FETCH_CHAR (BEGV_BYTE + pos);
+  if (lenp)
+    *lenp = next_char_len (BEGV_BYTE + pos);
+  return ch;
+}
+
+static inline int
+rx_rope_char_len (ptrdiff_t pos)
+{
+  int len;
+  rx_rope_char_at (pos, &len);
+  return len;
+}
+
+static inline int
+rx_rope_prev_char_len (ptrdiff_t startpos)
+{
+  if (buffer_rope_is_current (current_buffer))
+    {
+      struct crdt_rope_biter it;
+      crdt_rope_biter_init (&it, buffer_rope_sync (current_buffer),
+			    BEGV_BYTE - BEG_BYTE + startpos + 1);
+      ptrdiff_t end = it.bytepos;
+      crdt_rope_biter_prev (&it);
+      return end - it.bytepos;
+    }
+  return raw_prev_char_len (BYTE_POS_ADDR (BEGV_BYTE + startpos) + 1);
+}
+
+
 
 /* Section 430 (M1 wiring): try a match attempt on a bounded window of
    the rope mirror instead of the gap segments.  The window is the text
@@ -3553,18 +3601,22 @@ re_search_window (struct re_pattern_buffer *bufp,
   return exact;
 }
 
-ptrdiff_t
-re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
-	     const char *str2, ptrdiff_t size2,
-	     ptrdiff_t startpos, ptrdiff_t range,
-	     struct re_registers *regs, ptrdiff_t stop)
+static ptrdiff_t
+re_search_2_core (struct re_pattern_buffer *bufp, const char *str1,
+		  ptrdiff_t size1, const char *str2, ptrdiff_t size2,
+		  ptrdiff_t startpos, ptrdiff_t range,
+		  struct re_registers *regs, ptrdiff_t stop,
+		  bool rope_input)
 {
   ptrdiff_t val;
   re_char *string1 = (re_char *) str1;
   re_char *string2 = (re_char *) str2;
   char *fastmap = bufp->fastmap;
   Lisp_Object translate = bufp->translate;
-  ptrdiff_t total_size = size1 + size2;
+  /* Section 457: in rope input mode the accessible buffer text is
+     the search target and no gap segments are staged.  */
+  ptrdiff_t total_size = (rope_input
+			  ? ZV_BYTE - BEGV_BYTE : size1 + size2);
   ptrdiff_t endpos = startpos + range;
   bool anchored_start;
   /* Nonzero if we are searching multibyte string.  */
@@ -3619,9 +3671,12 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	 because that case doesn't repeat.  */
       if (anchored_start && startpos > 0)
 	{
-	  if (! ((startpos <= size1 ? string1[startpos - 1]
-		  : string2[startpos - size1 - 1])
-		 == '\n'))
+	  int prev_byte = (rope_input
+			   ? rx_rope_byte_at (startpos - 1)
+			   : (startpos <= size1
+			      ? string1[startpos - 1]
+			      : string2[startpos - size1 - 1]));
+	  if (prev_byte != '\n')
 	    goto advance;
 	}
 
@@ -3634,9 +3689,86 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	  re_char *d;
 	  int buf_ch;
 
-	  d = POS_ADDR_VSTRING (startpos);
+	  d = rope_input ? NULL : POS_ADDR_VSTRING (startpos);
 
-	  if (range > 0)	/* Searching forwards.  */
+	  if (rope_input)
+	    {
+	      if (range > 0)	/* Searching forwards.  */
+		{
+		  if (!NILP (translate))
+		    {
+		      if (multibyte)
+			while (range > 0)
+			  {
+			    int buf_charlen;
+
+			    buf_ch = rx_rope_char_at (startpos, &buf_charlen);
+			    buf_ch = RE_TRANSLATE (translate, buf_ch);
+			    if (fastmap[CHAR_LEADING_CODE (buf_ch)])
+			      break;
+
+			    range -= buf_charlen;
+			    startpos += buf_charlen;
+			  }
+		      else
+			while (range > 0)
+			  {
+			    buf_ch = rx_rope_byte_at (startpos);
+			    int ch = RE_CHAR_TO_MULTIBYTE (buf_ch);
+			    int translated = RE_TRANSLATE (translate, ch);
+			    if (translated != ch
+				&& (ch = RE_CHAR_TO_UNIBYTE (translated)) >= 0)
+			      buf_ch = ch;
+			    if (fastmap[buf_ch])
+			      break;
+			    startpos++;
+			    range--;
+			  }
+		    }
+		  else
+		    {
+		      if (multibyte)
+			while (range > 0)
+			  {
+			    int buf_charlen;
+
+			    buf_ch = rx_rope_char_at (startpos, &buf_charlen);
+			    if (fastmap[CHAR_LEADING_CODE (buf_ch)])
+			      break;
+			    range -= buf_charlen;
+			    startpos += buf_charlen;
+			  }
+		      else
+			while (range > 0 && !fastmap[rx_rope_byte_at (startpos)])
+			  {
+			    startpos++;
+			    range--;
+			  }
+		    }
+		}
+	      else			/* Searching backwards.  */
+		{
+		  if (multibyte)
+		    {
+		      buf_ch = rx_rope_char_at (startpos, NULL);
+		      buf_ch = TRANSLATE (buf_ch);
+		      if (! fastmap[CHAR_LEADING_CODE (buf_ch)])
+			goto advance;
+		    }
+		  else
+		    {
+		      buf_ch = rx_rope_byte_at (startpos);
+		      int ch = RE_CHAR_TO_MULTIBYTE (buf_ch);
+		      int translated = TRANSLATE (ch);
+		      if (translated != ch
+			  && (ch = RE_CHAR_TO_UNIBYTE (translated)) >= 0)
+			buf_ch = ch;
+		      if (! fastmap[TRANSLATE (buf_ch)])
+			goto advance;
+		    }
+		}
+	    }
+	  else if (range > 0)	/* Searching forwards.  */
 	    {
 	      ptrdiff_t irange = range, lim = 0;
 
@@ -3727,15 +3859,43 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 
       ptrdiff_t window_result;
 
-      if (string1 != NULL
-	  && re_search_window (bufp, startpos, stop, regs, &window_result))
+      if ((rope_input ? buffer_rope_is_current (current_buffer)
+	   : string1 != NULL)
+	  && re_search_window (bufp, startpos, stop, regs,
+			     &window_result))
 	/* Exact verdict within the window: for a failure the full
 	   attempt would fail too; for a success the registers are
 	   already filled and rebased.  */
 	val = window_result;
       else
-	val = re_match_2_internal (bufp, string1, size1, string2, size2,
-				   startpos, regs, stop);
+	{
+	  if (rope_input)
+	    {
+	      /* Section 457: the only place the two gap segments are
+		 staged now.  Same construction the caller used to do
+		 unconditionally.  */
+	      re_char *p1 = BEGV_ADDR;
+	      ptrdiff_t s1 = GPT_BYTE - BEGV_BYTE;
+	      re_char *p2 = GAP_END_ADDR;
+	      ptrdiff_t s2 = ZV_BYTE - GPT_BYTE;
+	      if (s1 < 0)
+		{
+		  p2 = p1;
+		  s2 = ZV_BYTE - BEGV_BYTE;
+		  s1 = 0;
+		}
+	      if (s2 < 0)
+		{
+		  s1 = ZV_BYTE - BEGV_BYTE;
+		  s2 = 0;
+		}
+	      val = re_match_2_internal (bufp, p1, s1, p2, s2,
+					  startpos, regs, stop);
+	    }
+	  else
+	    val = re_match_2_internal (bufp, string1, size1, string2, size2,
+				       startpos, regs, stop);
+	}
 
       if (val >= 0)
 	return startpos;
@@ -3751,8 +3911,10 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	  /* Update STARTPOS to the next character boundary.  */
 	  if (multibyte)
 	    {
-	      int len = BYTES_BY_CHAR_HEAD (rx_byte_at (startpos, string1,
-						       size1, string2));
+	      int len = (rope_input
+			 ? rx_rope_char_len (startpos)
+			 : BYTES_BY_CHAR_HEAD (rx_byte_at (startpos, string1,
+						    size1, string2)));
 
 	      range -= len;
 	      if (range < 0)
@@ -3773,8 +3935,10 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	  /* Update STARTPOS to the previous character boundary.  */
 	  if (multibyte)
 	    {
-	      int len = rx_prev_char_len (startpos, string1, size1,
-					 string2);
+	      int len = (rope_input
+			 ? rx_rope_prev_char_len (startpos)
+			 : rx_prev_char_len (startpos, string1, size1,
+					       string2));
 
 	      range += len - 1;
 	      if (range > 0)
@@ -3784,7 +3948,30 @@ re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
 	}
     }
   return -1;
-} /* re_search_2 */
+}
+
+ptrdiff_t
+re_search_2 (struct re_pattern_buffer *bufp, const char *str1, ptrdiff_t size1,
+	     const char *str2, ptrdiff_t size2,
+	     ptrdiff_t startpos, ptrdiff_t range,
+	     struct re_registers *regs, ptrdiff_t stop)
+{
+  return re_search_2_core (bufp, str1, size1, str2, size2,
+			   startpos, range, regs, stop, false);
+}
+
+/* Section 457: rope-served search over the current buffer's
+   accessible text.  No gap segments are staged up front: a windowed
+   attempt is served from the rope mirror and the segments are built
+   only when that attempt is inconclusive.  */
+ptrdiff_t
+re_search_2_rope (struct re_pattern_buffer *bufp,
+		  ptrdiff_t startpos, ptrdiff_t range,
+		  struct re_registers *regs, ptrdiff_t stop)
+{
+  return re_search_2_core (bufp, NULL, 0, NULL, 0,
+			   startpos, range, regs, stop, true);
+}
 
 /* Declarations and macros for re_match_2.  */
 

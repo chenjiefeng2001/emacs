@@ -1429,23 +1429,33 @@ search_buffer_re (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
 
   maybe_quit ();		/* Do a pending quit right away,
 				   to avoid paradoxical behavior */
-  /* Get pointers and sizes of the two strings
-     that make up the visible portion of the buffer. */
+  /* Section 457: rope-served input when the mirror is current -- the
+     two gap segments are no longer staged here; re_search_2 stages
+     them only when a windowed attempt is inconclusive.  Otherwise the
+     original two-segment staging.  */
+  bool rope_input = buffer_rope_is_current (current_buffer);
+  if (rope_input)
+    p1 = NULL, s1 = 0, p2 = NULL, s2 = 0;
+  else
+    {
+      /* Get pointers and sizes of the two strings
+	 that make up the visible portion of the buffer. */
 
-  p1 = BEGV_ADDR;
-  s1 = GPT_BYTE - BEGV_BYTE;
-  p2 = GAP_END_ADDR;
-  s2 = ZV_BYTE - GPT_BYTE;
-  if (s1 < 0)
-    {
-      p2 = p1;
-      s2 = ZV_BYTE - BEGV_BYTE;
-      s1 = 0;
-    }
-  if (s2 < 0)
-    {
-      s1 = ZV_BYTE - BEGV_BYTE;
-      s2 = 0;
+      p1 = BEGV_ADDR;
+      s1 = GPT_BYTE - BEGV_BYTE;
+      p2 = GAP_END_ADDR;
+      s2 = ZV_BYTE - GPT_BYTE;
+      if (s1 < 0)
+	{
+	  p2 = p1;
+	  s2 = ZV_BYTE - BEGV_BYTE;
+	  s1 = 0;
+	}
+      if (s2 < 0)
+	{
+	  s1 = ZV_BYTE - BEGV_BYTE;
+	  s2 = 0;
+	}
     }
 
   specpdl_ref count = SPECPDL_INDEX ();
@@ -1457,11 +1467,17 @@ search_buffer_re (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
       ptrdiff_t val;
 
       re_match_object = Qnil;
-      val = re_search_2 (bufp, (char *) p1, s1, (char *) p2, s2,
-                         pos_byte - BEGV_BYTE, lim_byte - pos_byte,
-                         preserve_match_data ? &search_regs : &search_regs_1,
-                         /* Don't allow match past current point */
-                         pos_byte - BEGV_BYTE);
+      val = (rope_input
+             ? re_search_2_rope (bufp, pos_byte - BEGV_BYTE,
+                                 lim_byte - pos_byte,
+                                 preserve_match_data ? &search_regs : &search_regs_1,
+                                 /* Don't allow match past current point */
+                                 pos_byte - BEGV_BYTE)
+             : re_search_2 (bufp, (char *) p1, s1, (char *) p2, s2,
+                            pos_byte - BEGV_BYTE, lim_byte - pos_byte,
+                            preserve_match_data ? &search_regs : &search_regs_1,
+                            /* Don't allow match past current point */
+                            pos_byte - BEGV_BYTE));
       if (val == -2)
         {
           unbind_to (count, Qnil);
@@ -1504,10 +1520,15 @@ search_buffer_re (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
       ptrdiff_t val;
 
       re_match_object = Qnil;
-      val = re_search_2 (bufp, (char *) p1, s1, (char *) p2, s2,
-                         pos_byte - BEGV_BYTE, lim_byte - pos_byte,
-                         preserve_match_data ? &search_regs : &search_regs_1,
-                         lim_byte - BEGV_BYTE);
+      val = (rope_input
+             ? re_search_2_rope (bufp, pos_byte - BEGV_BYTE,
+                                 lim_byte - pos_byte,
+                                 preserve_match_data ? &search_regs : &search_regs_1,
+                                 lim_byte - BEGV_BYTE)
+             : re_search_2 (bufp, (char *) p1, s1, (char *) p2, s2,
+                            pos_byte - BEGV_BYTE, lim_byte - pos_byte,
+                            preserve_match_data ? &search_regs : &search_regs_1,
+                            lim_byte - BEGV_BYTE));
       if (val == -2)
         {
           unbind_to (count, Qnil);
