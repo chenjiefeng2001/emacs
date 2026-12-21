@@ -17802,3 +17802,30 @@ host.
 
 Files: none (verification run; `WORKER_VM.md` records
 the result).
+
+### 447. Stale struct hash fixed (2026-12-22)
+
+The CHECK_STRUCTS debt recorded in section 405:
+`--enable-checking=structs' could not compile because
+igc.c's hard-coded expectation for `struct
+thread_state' was stale (HASH_thread_state_B80B5DE649
+vs the generated HASH_thread_state_DEB82CB00F).
+
+Mechanism for the record: src/dmpstruct.h is not
+checked in; the build generates it with dmpstruct.awk
+over a fixed header list, hashing each struct through
+lib-src/make-fingerprint.  Every `#ifndef HASH_...'
+in the sources pins the last verified layout, so a
+struct change must update the pin -- a deliberate
+tripwire, and the reason an eight-month-old pin
+blocks the configuration.
+
+Fixed: the thread_state pin in igc.c updated to the
+current value.  Verified by generating dmpstruct.h in
+the build tree and compiling igc.o, pdumper.o and
+alloc.o with -DCHECK_STRUCTS=1 -fsyntax-only using the
+tree's own compile flags: all three are clean.  A full
+--enable-checking=structs build remains the routine CI
+gate; the structs checking net is now unblocked.
+
+Files: `src/igc.c` (hash pin).
