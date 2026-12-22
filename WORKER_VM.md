@@ -18329,3 +18329,38 @@ regexrope/bmrope/dispreadrope/replmatchrope benches
 pass.
 
 Files: `src/regex-emacs.c` (rx_byte_at, rx_prev_char_len).
+
+### 464. Engine positions as offsets, first stage (2026-12-22)
+
+A3.1, first stage of the multi-leaf cursor project (section 425
+option A): the regex engine's *stored* positions stop being raw
+pointers into the two input segments.  regstart/regend,
+best_regstart/best_regend, match_end and the failure stack's saved
+string position are now ptrdiff_t offsets into the virtual
+concatenation of the search text, with -1 as the unset sentinel
+(REG_UNSET is `e < 0', keeping its boolean use in the ordering
+assertions).  PUSH_FAILURE_POINT saves an offset (or -1 for the
+on_failure_keep_string_jump NULL), POP_FAILURE_POINT restores one,
+and FAILURE_STR for loop-cycle detection is an offset too.  A new
+RX_ADDR macro maps a stored offset back to a pointer for the
+remaining pointer-based code (duplicate's register comparison and
+best-match restore); the best-match ordering test collapses to
+`offset (d) > match_end', which orders positions exactly like the
+old same-segment/different-segment comparison.
+
+Input is still the two segments and `d' is still a pointer; this
+stage only moves the state that must survive backtracking onto a
+stable representation, which is what a sliding window cannot keep
+as pointers.  The build is clean (no warnings).
+
+Verified: regex-emacs-tests 34/0, buffer 444/0/1, thread 58/0,
+coding 9/0, editfns 33/0, search-tests 1/0, and the
+regexrope/bmrope/dispreadrope/replmatchrope benches.  A new
+differential fuzz (2000 seeded valid regexes -- atoms, classes,
+quantifiers, groups, alternation, anchors, word boundaries -- against
+random multibyte strings with random start offsets, results and full
+match data) is byte-identical between the pre-change Checking engine
+and the new one; the 153-case mirror/plain battery and the 476-line
+looking-at battery are identical too.
+
+Files: `src/regex-emacs.c` (register and failure-stack positions).

@@ -975,7 +975,7 @@ typedef struct
 
 /* Used to examine the stack (to detect infinite loops).  */
 #define FAILURE_PAT(h) fail_stack.stack[(h) - 1].pointer
-#define FAILURE_STR(h) (fail_stack.stack[(h) - 2].pointer)
+#define FAILURE_STR(h) (fail_stack.stack[(h) - 2].integer)
 #define NEXT_FAILURE_HANDLE(h) fail_stack.stack[(h) - 3].integer
 #define TOP_FAILURE_HANDLE() fail_stack.frame
 
@@ -1000,10 +1000,10 @@ do {									\
   eassert (0 < n && n < num_regs);					\
   eassert (REG_UNSET (regstart[n]) <= REG_UNSET (regend[n]));		\
   ENSURE_FAIL_STACK(3);							\
-  DEBUG_PRINT ("    Push reg %"PRIdPTR" (spanning %p -> %p)\n",		\
+  DEBUG_PRINT ("    Push reg %"PRIdPTR" (spanning %"PRIdPTR" -> %"PRIdPTR")\n", \
 	       n, regstart[n], regend[n]);				\
-  PUSH_FAILURE_POINTER (regstart[n]);					\
-  PUSH_FAILURE_POINTER (regend[n]);					\
+  PUSH_FAILURE_INT (regstart[n]);					\
+  PUSH_FAILURE_INT (regend[n]);						\
   PUSH_FAILURE_INT (n);							\
 } while (false)
 
@@ -1038,10 +1038,10 @@ do {									\
   else									\
     {									\
       eassert (0 < pfreg && pfreg < num_regs);				\
-      regend[pfreg] = POP_FAILURE_POINTER ();				\
-      regstart[pfreg] = POP_FAILURE_POINTER ();				\
+      regend[pfreg] = POP_FAILURE_INT ();				\
+      regstart[pfreg] = POP_FAILURE_INT ();				\
       eassert (REG_UNSET (regstart[pfreg]) <= REG_UNSET (regend[pfreg])); \
-      DEBUG_PRINT ("     Pop reg %ld (spanning %p -> %p)\n",		\
+      DEBUG_PRINT ("     Pop reg %ld (spanning %"PRIdPTR" -> %"PRIdPTR")\n", \
 		   pfreg, regstart[pfreg], regend[pfreg]);		\
     }									\
 } while (false)
@@ -1052,8 +1052,8 @@ do {									\
   ptrdiff_t failure = TOP_FAILURE_HANDLE ();				\
   /* Check for infinite matching loops */				\
   while (failure > 0							\
-	 && (FAILURE_STR (failure) == string_place			\
-	     || FAILURE_STR (failure) == NULL))				\
+	 && (FAILURE_STR (failure) == (string_place)			\
+	     || FAILURE_STR (failure) == -1))				\
     {									\
       eassert (FAILURE_PAT (failure) >= bufp->buffer			\
 	       && FAILURE_PAT (failure) <= bufp->buffer + bufp->used);	\
@@ -1065,7 +1065,7 @@ do {									\
       DEBUG_PRINT ("  Other pattern: %p\n", FAILURE_PAT (failure));	\
       failure = NEXT_FAILURE_HANDLE(failure);				\
     }									\
-  DEBUG_PRINT ("  Other string: %p\n", FAILURE_STR (failure));		\
+  DEBUG_PRINT ("  Other string: %td\n", FAILURE_STR (failure));		\
 } while (false)
 
 /* Push the information about the state we will need
@@ -1092,8 +1092,10 @@ do {									\
   DEBUG_PRINT ("  Push frame index: %td\n", fail_stack.frame);		\
   PUSH_FAILURE_INT (fail_stack.frame);					\
 									\
-  DEBUG_PRINT ("  Push string %p: \"", string_place);			\
-  DEBUG_PRINT_DOUBLE_STRING (string_place, string1, size1, string2, size2);\
+  DEBUG_PRINT ("  Push string %td: \"", \
+	       (string_place) ? POINTER_TO_OFFSET ((re_char *) (string_place)) : -1);	\
+  PUSH_FAILURE_INT ((string_place)					\
+		    ? POINTER_TO_OFFSET ((re_char *) (string_place)) : -1);	\
   DEBUG_PRINT ("\"\n");							\
   PUSH_FAILURE_POINTER (string_place);					\
 									\
@@ -1142,13 +1144,15 @@ do {									\
   DEBUG_PRINT ("  Popping pattern %p: ", pat);				\
   DEBUG_PRINT_COMPILED_PATTERN (bufp, pat, pend);			\
 									\
-  /* If the saved string location is NULL, it came from an		\
-     on_failure_keep_string_jump opcode, and we want to throw away the	\
-     saved NULL, thus retaining our current position in the string.  */	\
-  str = POP_FAILURE_POINTER ();						\
-  DEBUG_PRINT ("  Popping string %p: \"", str);				\
-  DEBUG_PRINT_DOUBLE_STRING (str, string1, size1, string2, size2);	\
-  DEBUG_PRINT ("\"\n");							\
+  /* If the saved string location is -1, it came from an
+     on_failure_keep_string_jump opcode, and we keep our current
+     position.  Section 464: the entry is an offset.  */		\
+  {									\
+    intptr_t str_off = POP_FAILURE_INT ();				\
+    if (str_off >= 0)							\
+      str = RX_ADDR (str_off);						\
+  }									\
+  DEBUG_PRINT ("  Popping string %td: \"", POINTER_TO_OFFSET (str));	\
 									\
   fail_stack.frame = POP_FAILURE_INT ();				\
   DEBUG_PRINT ("  Popping  frame index: %td\n", fail_stack.frame);	\
@@ -1162,7 +1166,7 @@ do {									\
 
 
 /* Registers are set to a sentinel when they haven't yet matched.  */
-#define REG_UNSET(e) ((e) == NULL)
+#define REG_UNSET(e) ((e) < 0)
 
 /* Subroutine declarations and macros for regex_compile.  */
 
@@ -3989,6 +3993,11 @@ static bool bcmp_translate (re_char *, re_char *, ptrdiff_t,
    ? (ptr) - string1				\
    : (ptr) - string2 + size1)
 
+/* Section 464: the converse, for the two-segment input (used to turn
+   stored register offsets back into pointers).  */
+#define RX_ADDR(off)				\
+  ((off) < size1 ? string1 + (off) : string2 + (off) - size1)
+
 /* Call before fetching a character with *d.  This switches over to
    string2 if necessary.
    `reset' is executed before backtracking if there are no more characters.
@@ -4484,14 +4493,15 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
      regnum-th regstart pointer points to where in the pattern we began
      matching and the regnum-th regend points to right after where we
      stopped matching the regnum-th subexpression.  */
-  re_char **regstart UNINIT, **regend UNINIT;
+  /* Section 464: positions are offsets (ptrdiff_t), -1 when unset.  */
+  ptrdiff_t *regstart UNINIT, *regend UNINIT;
 
   /* The following record the register info as found in the above
      variables when we find a match better than any we've seen before.
      This happens as we backtrack through the failure points, which in
      turn happens only if we have not yet matched the entire string. */
   bool best_regs_set = false;
-  re_char **best_regstart UNINIT, **best_regend UNINIT;
+  ptrdiff_t *best_regstart UNINIT, *best_regend UNINIT;
 
   /* Logically, this is 'best_regend[0]'.  But we don't want to have to
      allocate space for that if we're not allocating space for anything
@@ -4501,7 +4511,9 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
      the end of the best match so far in a separate variable.  We
      initialize this to NULL so that when we backtrack the first time
      and need to test it, it's not garbage.  */
-  re_char *match_end = NULL;
+  /* Section 464: the end of the best match so far is an offset into
+     the virtual concatenation; -1 means none yet.  */
+  ptrdiff_t match_end = -1;
 
   /* This keeps track of how many buffer/string positions we examined.  */
   ptrdiff_t nchars = 0;
@@ -4551,8 +4563,8 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 
       /* Initialize subexpression text positions to unset, to mark ones
 	 that no start_memory/stop_memory has been seen for.  */
-      for (re_char **apos = regstart + 1; apos < best_regstart + 1; apos++)
-	*apos = NULL;
+	for (ptrdiff_t *apos = regstart + 1; apos < best_regstart + 1; apos++)
+	  *apos = -1;
     }
 
   /* We move 'string1' into 'string2' if the latter's empty -- but not if
@@ -4634,15 +4646,9 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 
 	      {
 		/* True if this match ends in the same string (string1
-		   or string2) as the best previous match.  */
-		bool same_str_p = (FIRST_STRING_P (match_end)
-				   == FIRST_STRING_P (d));
-
-		/* AIX compiler got confused when this was combined
-		   with the previous declaration.  */
-		if (same_str_p)
-		  best_match_p = d > match_end;
-		else
+	    /* Section 464: offsets order positions exactly like the
+	       old same-string/segment comparison.  */
+	    best_match_p = POINTER_TO_OFFSET (d) > match_end;
 		  best_match_p = !FIRST_STRING_P (d);
 	      }
 
@@ -4655,7 +4661,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		  if (!best_regs_set || best_match_p)
 		    {
 		      best_regs_set = true;
-		      match_end = d;
+		      match_end = POINTER_TO_OFFSET (d);
 
 		      DEBUG_PRINT ("\nSAVING match as best so far.\n");
 
@@ -4681,7 +4687,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		     not consecutive in memory.  */
 		  DEBUG_PRINT ("Restoring best registers.\n");
 
-		  d = match_end;
+		  d = RX_ADDR (match_end);
 		  dend = ((d >= string1 && d <= end1)
 			   ? end_match_1 : end_match_2);
 
@@ -4744,8 +4750,8 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		    regs->start[reg] = regs->end[reg] = -1;
 		  else
 		    {
-		      regs->start[reg] = POINTER_TO_OFFSET (regstart[reg]);
-		      regs->end[reg] = POINTER_TO_OFFSET (regend[reg]);
+		  regs->start[reg] = regstart[reg];
+		  regs->end[reg] = regend[reg];
 		    }
 		}
 
@@ -4948,8 +4954,8 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	  /* In case we need to undo this operation (via backtracking).  */
 	  PUSH_FAILURE_REG (*p);
 
-	  regstart[*p] = d;
-	  DEBUG_PRINT ("  regstart: %td\n", POINTER_TO_OFFSET (regstart[*p]));
+	  regstart[*p] = POINTER_TO_OFFSET (d);
+	  DEBUG_PRINT ("  regstart: %td\n", regstart[*p]);
 
 	  /* Move past the register number and inner group count.  */
 	  p += 1;
@@ -4977,8 +4983,8 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	     the very end and both events can only happen if this stop_memory
 	     is *not* undone.  */
 
-	  regend[*p] = d;
-	  DEBUG_PRINT ("      regend: %td\n", POINTER_TO_OFFSET (regend[*p]));
+	  regend[*p] = POINTER_TO_OFFSET (d);
+	  DEBUG_PRINT ("      regend: %td\n", regend[*p]);
 
 	  /* Move past the register number and the inner group count.  */
 	  p += 1;
@@ -5000,7 +5006,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      goto fail;
 
 	    /* Where in input to try to start matching.  */
-	    d2 = regstart[regno];
+	    d2 = RX_ADDR (regstart[regno]);
 
 	    /* Remember the start point to rollback upon failure.  */
 	    dfail = d;
@@ -5010,10 +5016,9 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	       set to the place to stop, otherwise, for now have to use
 	       the end of the first string.  */
 
-	    dend2 = ((FIRST_STRING_P (regstart[regno])
-		      == FIRST_STRING_P (regend[regno]))
-		     ? regend[regno] : end_match_1);
-	    for (;;)
+	    dend2 = (((regstart[regno] < size1)
+		      == (regend[regno] < size1))
+		     ? RX_ADDR (regend[regno]) : end_match_1);
 	      {
 		ptrdiff_t dcnt;
 
@@ -5022,11 +5027,11 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		while (d2 == dend2)
 		  {
 		    if (dend2 == end_match_2) break;
-		    if (dend2 == regend[regno]) break;
+		    if (dend2 == RX_ADDR (regend[regno])) break;
 
 		    /* End of string1 => advance to string2. */
 		    d2 = string2;
-		    dend2 = regend[regno];
+		    dend2 = RX_ADDR (regend[regno]);
 		  }
 		/* At end of register contents => success */
 		if (d2 == dend2) break;
@@ -5153,7 +5158,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	  eassert ((re_opcode_t)p[-4] == no_op);
 	  {
 	    bool cycle = false;
-	    CHECK_INFINITE_LOOP (p - 4, d);
+	    CHECK_INFINITE_LOOP (p - 4, POINTER_TO_OFFSET (d));
 	    if (!cycle)
 	      /* If there's a cycle, just continue without pushing
 		 this failure point.  The failure point is the "try again"
@@ -5172,7 +5177,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		       mcnt, p + mcnt);
 	  {
 	    bool cycle = false;
-	    CHECK_INFINITE_LOOP (p - 3, d);
+	    CHECK_INFINITE_LOOP (p - 3, POINTER_TO_OFFSET (d));
 	    if (cycle)
 	      /* If there's a cycle, get out of the loop, as if the matching
 		 had failed.  We used to just 'goto fail' here, but that was
