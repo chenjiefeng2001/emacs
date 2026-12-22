@@ -18182,3 +18182,44 @@ by design (section 65 negative probe) and the only NONZERO-BAD line
 buffer regex searches through the rope-served entry.
 
 Files: none (verification pass; `WORKER_VM.md` records the result).
+
+### 459. Empty looking-at region without staging (2026-12-22)
+
+A-line second slice, and the largest census row: looking_at_1
+161 (buffer suite), all with PT == ZV, where the region is empty
+and the window attempt declines (stop <= startpos), so the two
+gap segments were always staged.
+
+The engine starts at the very end of the text, so for this case
+it can only read backwards (or fail forward at the end).  A
+short prefix of the first segment plus the real second segment
+therefore reproduces its view exactly: the prefix is the last
+min (8, s1) bytes before the gap end, read from the rope; the
+second segment stays GAP_END_ADDR/s2, so AT_STRINGS_BEG keeps
+its size2-dependent value unchanged.  GET_CHAR_BEFORE_2 crosses
+from string2 into string1 via end1, and the prefix's bytes are
+the original segment's tail, so the crossing reads the same
+bytes; 8 >= MAX_MULTIBYTE_LENGTH covers any character that
+overlaps the prefix start.  The case s1 < 0 or s2 < 0 keeps the
+original staging.  Register offsets from the fake start are
+rebased by s1 - pre before the caller's BEGV-relative
+conversion.
+
+Equivalence was checked exhaustively rather than argued only:
+a probe with five texts (including multibyte and embedded
+newlines), 25 patterns (anchors, word/symbol/syntax boundaries,
+zero-width and quantified patterns, classes), three gap states
+(end, middle, beginning) and a narrowed buffer -- 476 result
+lines -- is byte-identical between the pre-change Checking build
+and the new binary.
+
+Census after this slice (Checking build, buffer/thread/coding):
+buffer none, thread none, coding re_search_2_core 13 (the
+inconclusive window fallbacks from section 457).  The whole
+original ~41,500-hit census is down to 13.
+
+Verified: buffer 444/0/1, thread 58/0, coding 9/0, editfns 33/0,
+search-tests 1/0, and the regexrope/bmrope/dispreadrope/
+replmatchrope benches green.
+
+Files: `src/search.c` (looking_at_1 empty-region attempt).
