@@ -18364,3 +18364,89 @@ and the new one; the 153-case mirror/plain battery and the 476-line
 looking-at battery are identical too.
 
 Files: `src/regex-emacs.c` (register and failure-stack positions).
+
+### 465. Engine positions as offsets, complete (2026-12-22)
+
+A3.1 second stage: every position in re_match_2_internal is now an
+offset into the virtual concatenation of the search text -- `d',
+`dend', `dfail', `end_match_1', `end_match_2', `end1', `end2' -- with
+byte access through RX_BYTE and character decoding through
+rx_virtual_char (a segment-crossing character is assembled from its
+bytes), rx_virtual_char_after (GET_CHAR_AFTER's unibyte conversion)
+and rx_virtual_char_before (GET_CHAR_BEFORE_2's scan and limit rules).
+PREFETCH no longer switches pointers: it only extends `dend' to
+end_match_2.  The `duplicate' opcode compares the register span with
+the text in contiguous chunk pairs (RX_ADDR), so segment boundaries
+behave exactly as before.  `at_dot' compares BEGV_BYTE + d with
+PT_BYTE.  String matching is unchanged in semantics: the same
+two segments are still passed in, only addressed by offset.
+
+Found by the Checking build (not by reasoning): string_char_and_length
+in character.h writes *LEN unconditionally, and rx_virtual_char passed
+NULL for lenp from rx_virtual_char_before and the RE_STRING_CHAR
+call sites.  In the non-checking build GCC eliminated the write, so
+the undefined behaviour was invisible; in the Checking build it became
+a NULL write during loadup's dump (gdb: movl $1,(%rsi) with rsi = 0,
+reached from re_match_2_internal via rx_virtual_char_before).  Fixed
+by substituting a local dummy length inside rx_virtual_char.
+
+Verified: 2000-case seeded valid-regex differential fuzz (results and
+match data, random starts) byte-identical to the pre-change engine;
+153-case mirror battery and 476-line looking-at battery identical;
+regex-emacs 34/0, buffer 444/0/1, thread 58/0, coding 9/0, editfns
+33/0, search 1/0, and the four regex benches.  Both Checking
+configurations (MPS and classic GC) now build and pass the same
+suites and the writer pin benches; they failed to dump before the
+lenp fix.
+
+Performance: a same-configuration A/B was attempted on the Checking
+build, but repeated runs of the *same* binary varied by 30-50% on a
+catastrophic-backtracking pattern on this shared machine, so no
+performance claim is made.  No regression appears in the benchmarked
+suites.
+
+Files: `src/regex-emacs.c` (positions, accessors, macros).
+
+### 466. Register block off-by-one (2026-12-22)
+
+Found while chasing the section-465 dump crash (which turned out to
+be the NULL length write, not this).  re_match_2_internal carves one
+SAFE_ALLOCA block into four register arrays:
+
+  regstart = block, regend = regstart + num_regs,
+  best_regstart = regend + re_nsub,
+  best_regend = best_regstart + re_nsub,
+
+with num_regs = re_nsub + 1 and a block of (re_nsub * 4 + 1)
+elements.  best_regstart's base is therefore 2*re_nsub + 1 and
+best_regend's is 3*re_nsub + 1, so best_regend[re_nsub] -- written by
+the save and restore loops, which run for reg < num_regs -- lands at
+index 4*re_nsub + 1, one past the last valid element (4*re_nsub).
+Since SAFE_ALLOCA blocks are adjacent on the stack, that write could
+clobber whatever was allocated just before, e.g. the failure stack.
+The block is now (re_nsub * 4 + 2) elements.
+
+This is a pre-existing latent bug (the layout is upstream's), not a
+regression of this work; it is fixed here because the investigation
+proved the overflow is real.  The section 465 crash persisted after
+this change and was fixed separately, so no causal claim is made for
+this one; the fix is arithmetic, not a behaviour change.
+
+Verified: same test battery as section 465 on the main build and both
+Checking configurations.
+
+Files: `src/regex-emacs.c` (register block size).
+
+### 467. Full sweep after the engine offset conversion (2026-12-22)
+
+Capstone pass on the section 465/466 engine: all 162
+egwalk_*_run.sh runners at defaults, the full gc_cost
+bench, and fresh buffer/thread suites.  Result: 161
+runners bad=0, gc_cost GCC|done, buffer 444/0/1
+skipped, thread 58/0; egwalk_hybrid bad=3 by design
+(section 65 negative probe) and the only NONZERO-BAD
+line (sweep count 163 includes gc_cost).  No
+regressions from the offset conversion.
+
+Files: none (verification pass; `WORKER_VM.md` records
+the result).
