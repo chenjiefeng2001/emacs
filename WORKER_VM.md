@@ -18235,3 +18235,34 @@ by design (section 65 negative probe) and the only NONZERO-BAD line
 empty-region looking-at path.
 
 Files: none (verification pass; `WORKER_VM.md` records the result).
+
+### 461. Per-process RSS sampling in the soak (2026-12-22)
+
+The section 413 pending item, first part: the soak
+sampled only `memory-info' free space (host-level)
+and the rope leaf count, so a growing process heap
+could not be seen -- exactly the gap the 24h run
+showed (section 454: RSS 0.88 -> 1.8 GB while the
+free-slope check still passed).  Every 500 operations
+now also reads VmRSS from /proc/self/status (KiB);
+the summary line reports max-rss and final-rss
+alongside the existing fields.
+
+RSS is reported, not asserted: there is no justified
+bound yet, and a fixed tolerance would be the same
+kind of guess section 413 already called out.  The
+series is what a slope analysis (or a later assertion)
+needs.  MPS committed/live pages and fd counts remain
+unsampled.
+
+Verified: 30 s run -- samples=74, min-free 29622956,
+final-free 29621948, max-leaves 3, max-rss 125364,
+final-rss 126764, bad=0; the CRDT_SOAK_LOG file
+receives the same line.  A first attempt silently
+reported zeros: the regex was written through a
+non-raw patch string, losing one level of backslash
+escaping, so it matched a literal parenthesis group
+and never VmRSS -- fixed and re-verified.
+
+Files: `bench/worker_vm/egwalk_soak.el` (soak--rss,
+sample tuple and summary).
