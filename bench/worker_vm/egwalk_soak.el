@@ -41,6 +41,16 @@
       (when (re-search-forward "^VmRSS:[ \t]+\\([0-9]+\\)" nil t)
         (string-to-number (match-string 1))))))
 
+(defun soak--fds ()
+  "Number of open file descriptors, or nil if unknown."
+  (when (file-directory-p "/proc/self/fd")
+    (length (directory-files "/proc/self/fd" nil "\\`[0-9]+\\'"))))
+
+(defun soak--mps-committed ()
+  "MPS committed bytes, or nil on a non-MPS build or if unknown."
+  (when (fboundp 'igc-info)
+    (nth 2 (assoc "committed" (igc-info)))))
+
 (defun soak--emit (line)
   (princ line)
   (let ((log (getenv "CRDT_SOAK_LOG")))
@@ -130,11 +140,14 @@
       ;; leaves) for the leak-slope check below.
       (when (zerop (mod ops 500))
         (let ((snap (buffer-snapshot)))
-          ;; Section 461: also sample this process's RSS (KiB); the
-          ;; host-level memory-info cannot see MPS committed pages.
+          ;; Sections 461/462: also sample this process's RSS (KiB)
+          ;; and its fd count; the host-level memory-info cannot see
+          ;; MPS committed pages.  MPS committed is read once at the
+          ;; end because igc-info walks every pool.
           (push (list (nth 1 (memory-info))
                       (buffer-snapshot-rope-leaves snap)
-                      (or (soak--rss) 0))
+                      (or (soak--rss) 0)
+                      (or (soak--fds) 0))
                 soak--samples))))
     (widen)
     ;; Final snapshot equals the buffer.
@@ -153,16 +166,21 @@
            (final-free (nth 1 (memory-info)))
            (max-leaves (apply #'max (mapcar #'cadr samples)))
            (max-rss (apply #'max (mapcar #'caddr samples)))
-           (final-rss (or (soak--rss) 0)))
+           (final-rss (or (soak--rss) 0))
+           (max-fds (apply #'max (mapcar #'cadddr samples)))
+           (final-fds (or (soak--fds) 0))
+           (mps-committed (or (soak--mps-committed) 0)))
       (egr--check "soak-free-slope" t
                   (>= final-free (- min-free 524288)))
       (egr--check "soak-leaves-bounded" t
                   (<= max-leaves (+ 64 (/ (buffer-size) 256))))
-      ;; RSS is reported, not asserted: there is no justified bound
-      ;; yet; the per-process series is what the slope analysis needs.
+      ;; RSS, fd count and MPS committed are reported, not asserted:
+      ;; there is no justified bound yet; the per-process series is
+      ;; what the slope analysis needs.
       (soak--emit
-       (format "CRDT|soak|mem|samples=%d|min-free=%d|final-free=%d|max-leaves=%d|max-rss=%d|final-rss=%d\n"
-               n min-free final-free max-leaves max-rss final-rss)))
+       (format "CRDT|soak|mem|samples=%d|min-free=%d|final-free=%d|max-leaves=%d|max-rss=%d|final-rss=%d|max-fds=%d|final-fds=%d|mps-committed=%d\n"
+               n min-free final-free max-leaves max-rss final-rss
+               max-fds final-fds mps-committed)))
 
     ;; Undo everything restores the initial text.
     (let ((guard 0) (done nil))

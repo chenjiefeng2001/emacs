@@ -18266,3 +18266,26 @@ and never VmRSS -- fixed and re-verified.
 
 Files: `bench/worker_vm/egwalk_soak.el` (soak--rss,
 sample tuple and summary).
+
+### 462. fd count and MPS committed sampling (2026-12-22)
+
+Completes the section 413 sampler list.  Alongside free space,
+rope leaves and RSS (section 461), each 500-operation sample now
+records the open file descriptor count (/proc/self/fd), and the
+summary reads MPS committed bytes once at the end via igc-info --
+once, because igc-info walks every pool and would be too costly
+per sample.  The summary line gains max-fds, final-fds and
+mps-committed.  As with RSS they are reported, not asserted:
+no justified bound exists yet.
+
+Verified on a 30 s run: samples=57, max-leaves=2, max-rss=89256,
+final-rss=90264, max-fds=7, final-fds=7, mps-committed=85315584,
+bad=0; the CRDT_SOAK_LOG file receives the same line.  The
+entry shape was checked first: igc-info returns
+("committed" nil BYTES nil).  The operation rate in this run
+(~28.7k/30 s) is lower than the previous (~37k) because the run
+shared core 4 with the 24 h soak -- it was not pinned -- not
+because of the sampler.
+
+Files: `bench/worker_vm/egwalk_soak.el` (soak--fds,
+soak--mps-committed, sample tuple and summary).
