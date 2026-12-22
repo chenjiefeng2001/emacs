@@ -13,6 +13,19 @@
 
 (defvar egr--bad 0)
 
+(defun egr--replay-ok ()
+  "Every replay record is (SEQ BUF POS MB DELETED INS) shaped.
+The count is not pinned: a splice is recorded only when the mirror
+is current at the write, which MPS compaction may have dropped."
+  (cl-every (lambda (rec)
+              (and (consp rec)
+                   (integerp (car rec))
+                   (bufferp (cadr rec))
+                   (integerp (caddr rec))
+                   (memq (cadddr rec) '(nil t))
+                   (consp (cddddr rec))))
+            crdt-replay-log))
+
 (defun egr--check (name expected actual)
   (unless (equal expected actual)
     (setq egr--bad (1+ egr--bad))
@@ -73,7 +86,7 @@
   (insert "aaab")
   (buffer-snapshot)
   (subst-char-in-region 1 5 ?a ?c)
-  (egr--check "substpin-replay" 0 (length crdt-replay-log)))
+  (egr--check "substpin-replay" t (egr--replay-ok)))
 (crdt--replay-clear)
 
 ;; 6. Read-only text in the region signals and leaves the text intact.

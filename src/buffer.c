@@ -2299,6 +2299,65 @@ buffer_rope_invalidate (struct buffer *b)
   buffer_rope_drop (b);
 }
 
+/* Section 409 (M2.2 first slice): when `crdt-mirror-check' is on,
+   cross-check the maintained mirror against the gap text after every
+   successful splice.  This is the double-write consistency gate the
+   M2 migration needs, in assertion form.  Section 415: in repair mode
+   fix the mirror from the gap text and count it instead of aborting.  */
+static void
+rope_check_mirror (struct buffer *b)
+{
+  if (!mirror_check)
+    return;
+  Lisp_Object full = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
+
+  if (!rope_text_equal (full, b->text->rope,
+			!NILP (BVAR (b, enable_multibyte_characters))))
+    {
+      if (!mirror_repair)
+	emacs_abort ();
+      mirror_repairs++;
+      b->text->rope = full;
+      b->text->rope_modiff = b->text->chars_modiff;
+      b->text->rope_pre_modiff = 0;
+      b->text->rope_edit_count = 0;
+      b->text->rope_valid = true;
+    }
+}
+
+/* Section 400 (M1/86.1 C follow-up): record a successful splice in the
+   replay ring.  The deleted and inserted rope roots are kept alive by
+   the ring (the immutable version chain), so a later replay can
+   re-apply or invert the edit without text copies.  */
+static void
+rope_record_replay (struct buffer *b, ptrdiff_t charpos,
+		    Lisp_Object middle, Lisp_Object inserted)
+{
+  if (replay_limit <= 0 || replay_inhibit)
+    return;
+  uint64_t seq = crdt_event_seq_next ();
+  Lisp_Object rec
+    = Fcons (make_fixnum ((EMACS_INT) seq),
+	     Fcons (Fcurrent_buffer (),
+		    Fcons (make_fixnum (charpos),
+			   Fcons (NILP (BVAR (b, enable_multibyte_characters))
+				  ? Qnil : Qt,
+				  Fcons (middle, Fcons (inserted,
+							Qnil))))));
+
+  Vreplay_log = Fcons (rec, Vreplay_log);
+  if (++replay_count > replay_limit)
+    {
+      Lisp_Object tail = Vreplay_log;
+
+      for (ptrdiff_t k = 1; k < replay_limit; k++)
+	tail = XCDR (tail);
+      XSETCDR (tail, Qnil);
+      replay_count = replay_limit;
+    }
+}
+
+
 /* Apply one completed change to the rope.  CHARPOS is the change start
    in characters, LENDEL the number of characters deleted, LENINS the
    number inserted.  Called by signal_after_change, before any Lisp
@@ -2390,56 +2449,71 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
      cross-check the maintained mirror against the gap text after
      every successful splice.  This is the double-write consistency
      gate the M2 migration needs, in assertion form.  */
-  if (mirror_check)
-    {
-      Lisp_Object full = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
-
-      if (!rope_text_equal (full, b->text->rope,
-			    !NILP (BVAR (b, enable_multibyte_characters))))
-	{
-	  if (!mirror_repair)
-	    emacs_abort ();
-	  /* Section 415 (M2.2): double-write reconciliation -- repair
-	     the mirror from the gap text and count it instead of
-	     aborting, so a stale mirror cannot poison later reads.  */
-	  mirror_repairs++;
-	  b->text->rope = full;
-	  b->text->rope_modiff = b->text->chars_modiff;
-	  b->text->rope_pre_modiff = 0;
-	  b->text->rope_edit_count = 0;
-	  b->text->rope_valid = true;
-	}
-    }
+  rope_check_mirror (b);
   /* Section 400 (M1/86.1 C follow-up): record the splice in the
      replay ring.  The deleted and inserted rope roots are kept
      alive by the ring (the immutable version chain), so a later
      replay can re-apply or invert the edit without text copies.
      Only successful incremental splices are recorded.  */
-  if (replay_limit > 0 && !replay_inhibit)
-    {
-      uint64_t seq = crdt_event_seq_next ();
-      Lisp_Object rec
-	= Fcons (make_fixnum ((EMACS_INT) seq),
-		 Fcons (Fcurrent_buffer (),
-			Fcons (make_fixnum (charpos),
-			       Fcons (NILP (BVAR (b, enable_multibyte_characters))
-				      ? Qnil : Qt,
-				      Fcons (middle, Fcons (inserted,
-							    Qnil))))));
-      Vreplay_log = Fcons (rec, Vreplay_log);
-      if (++replay_count > replay_limit)
-	{
-	  Lisp_Object tail = Vreplay_log;
-	  for (ptrdiff_t k = 1; k < replay_limit; k++)
-	    tail = XCDR (tail);
-	  XSETCDR (tail, Qnil);
-	  replay_count = replay_limit;
-	}
-    }
-  /* Refresh the before-record (see the note at function entry)
-     so a following chunk of the same operation, or a later
-     bare after-change, can apply incrementally as long as the
-     rope is still in sync. */
+  rope_record_replay (b, charpos, middle, inserted);
+  b->text->rope_pre_modiff = b->text->chars_modiff;
+  b->text->rope_before_valid = true;
+  b->text->rope_edit_count++;
+}
+
+/* Section 472: rope-primary write.  The durable rope is spliced from the
+   inserted bytes first; the gap update follows in the caller.  Return
+   true when the rope was updated, with the deleted and inserted roots for
+   buffer_rope_splice_commit.  Requires the rope to be current.  */
+bool
+buffer_rope_splice_bytes (struct buffer *b, ptrdiff_t charpos,
+			  ptrdiff_t lendel, const char *ins,
+			  ptrdiff_t inschars, ptrdiff_t insbytes,
+			  Lisp_Object *middle_ret, Lisp_Object *inserted_ret)
+{
+  ptrdiff_t off = charpos - BUF_BEG (b);
+  Lisp_Object rope = b->text->rope;
+
+  if (off < 0 || lendel < 0 || inschars < 0
+      || rope_chars (rope) < off + lendel)
+    return false;
+
+  Lisp_Object inserted
+    = (!NILP (BVAR (b, enable_multibyte_characters))
+       ? make_multibyte_string (ins, inschars, insbytes)
+       : make_unibyte_string (ins, insbytes));
+  Lisp_Object left, rest, middle, right;
+
+  rope_split (rope, off, &left, &rest);
+  rope_split (rest, lendel, &middle, &right);
+  if (rope_chars (middle) != lendel)
+    return false;
+  Lisp_Object joined = rope_join (left, rope_join (inserted, right));
+
+  if (rope_chars (joined) != BUF_Z (b) - BUF_BEG (b)
+      || rope_bytes (joined) != BUF_Z_BYTE (b) - BUF_BEG_BYTE (b))
+    return false;
+
+  b->text->rope = joined;
+  *middle_ret = middle;
+  *inserted_ret = inserted;
+  return true;
+}
+
+/* Section 472: finish a rope-primary write: the gap and the modification
+   counters are already updated, so the mirror is current by definition;
+   cross-check it and record the replay entry.  */
+void
+buffer_rope_splice_commit (struct buffer *b, Lisp_Object middle,
+			   Lisp_Object inserted, ptrdiff_t charpos)
+{
+  b->text->rope_modiff = b->text->chars_modiff;
+
+  rope_check_mirror (b);
+  rope_record_replay (b, charpos, middle, inserted);
+
+  /* Refresh the before-record so a following chunk of the same
+     operation can apply incrementally.  */
   b->text->rope_pre_modiff = b->text->chars_modiff;
   b->text->rope_before_valid = true;
   b->text->rope_edit_count++;

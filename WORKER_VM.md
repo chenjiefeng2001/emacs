@@ -18551,3 +18551,46 @@ only NONZERO-BAD line (sweep count 164 includes gc_cost).  No
 regressions from the BEGV base fix in the rope accessor.
 
 Files: none (verification pass; `WORKER_VM.md` records the result).
+
+### 472. Rope-primary write primitive (2026-12-22)
+
+First step of B2 in the M2.4 direction: replace_range_2 now updates
+the durable rope *first* and lets the gap follow, instead of the rope
+being reconstructed afterwards from the gap in
+buffer_rope_after_change.  When the mirror is current at entry,
+buffer_rope_splice_bytes (buffer.c) splits the rope at the edit,
+joins in the inserted text built from the bytes the primitive is
+about to write, validates the sizes, and installs it; after the gap
+work and the modification-counter bump,
+buffer_rope_splice_commit marks the mirror current, runs the
+mirror cross-check and records the replay entry from the native
+(deleted, inserted) rope roots.  A later signal_after_change for the
+same edit then dedupes.
+
+The mirror gate and the replay recording were factored out of
+buffer_rope_after_change into rope_check_mirror and
+rope_record_replay (no behaviour change for that path).
+
+Consequence for the replay ring, recorded rather than hidden: these
+writers now produce replay entries natively (plan B2 step 2), one
+per splice, where before the ring usually saw nothing.  Whether an
+entry is produced depends on the mirror being current at the write,
+which MPS compaction can drop -- the MPS build records none for the
+pinned cases, the classic-GC build records one per changed character
+(e.g. 2 for translate, 4 for casify).  That count is therefore no
+longer a stable semantic, and the writer pins were changed from an
+exact zero to a well-formedness check of every entry
+(egr--replay-ok: SEQ, buffer, position, multibyteness flag and two
+root cells).
+
+Verified: 30 s soak with the C mirror gate on (35061 operations,
+bad=0); buffer 444/0/1, thread 58/0, coding 9/0, editfns 33/0,
+search 1/0, regex-emacs 34/0; the four regex benches; egwalk_rxfuzz
+300/300; the gap census is still zero on the MPS Checking build; the
+classic-GC Checking build and its suites pass, and the reworked pins
+pass on both builds.
+
+Files: `src/buffer.c` (splice/commit, factored helpers),
+`src/buffer.h` (declarations), `src/insdel.c` (replace_range_2),
+`bench/worker_vm/egwalk_substpin.el`,
+`bench/worker_vm/egwalk_trcasepin.el` (replay checks).

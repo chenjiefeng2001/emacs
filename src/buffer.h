@@ -348,6 +348,12 @@ extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
 extern Lisp_Object buffer_rope_sync (struct buffer *);
 extern bool buffer_rope_is_current (struct buffer *);
 extern void buffer_rope_invalidate (struct buffer *);
+/* Section 472: rope-primary write used by replace_range_2.  */
+extern bool buffer_rope_splice_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,
+				      const char *, ptrdiff_t, ptrdiff_t,
+				      Lisp_Object *, Lisp_Object *);
+extern void buffer_rope_splice_commit (struct buffer *, Lisp_Object,
+				       Lisp_Object, ptrdiff_t);
 /* Section 435: gap-read census (M2.3), compiled only when checking
    is enabled.  While `crdt-gap-trap' is on and the rope mirror is
    current, BYTE_POS_ADDR notes its caller; reads inside the mirror

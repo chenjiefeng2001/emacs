@@ -13,6 +13,19 @@
 
 (defvar egr--bad 0)
 
+(defun egr--replay-ok ()
+  "Every replay record is (SEQ BUF POS MB DELETED INS) shaped.
+The count is not pinned: a splice is recorded only when the mirror
+is current at the write, which MPS compaction may have dropped."
+  (cl-every (lambda (rec)
+              (and (consp rec)
+                   (integerp (car rec))
+                   (bufferp (cadr rec))
+                   (integerp (caddr rec))
+                   (memq (cadddr rec) '(nil t))
+                   (consp (cddddr rec))))
+            crdt-replay-log))
+
 (defun egr--check (name expected actual)
   (unless (equal expected actual)
     (setq egr--bad (1+ egr--bad))
@@ -72,14 +85,14 @@
     (egr--check "trpin-hooks" '(1 2 ((2 3 1) (3 4 1)))
                 (list before after (nreverse deltas)))))
 
-;; 5. translate: replay ring stays empty for same-length writes.
+;; 5. translate: replay entries (if any) are well formed.
 (setq crdt-replay-limit 64)
 (crdt--replay-clear)
 (with-temp-buffer
   (insert "xa" #xE9 "z")
   (buffer-snapshot)
   (translate-region 1 (point-max) tcp--tbl)
-  (egr--check "trpin-replay" 0 (length crdt-replay-log)))
+  (egr--check "trpin-replay" t (egr--replay-ok)))
 (crdt--replay-clear)
 
 ;; 6. translate: read-only text in the region signals and is intact.
@@ -125,7 +138,7 @@
     (primitive-undo 1 buffer-undo-list)
     (egr--check "capin-restored" "abé x" (buffer-string))))
 
-;; 9. casify: markers unchanged and no replay record.
+;; 9. casify: markers unchanged and replay entries well formed.
 (setq crdt-replay-limit 64)
 (crdt--replay-clear)
 (with-temp-buffer
@@ -138,7 +151,7 @@
                 (list (marker-position m1) (marker-position m2)
                       (marker-position m4)))
     (egr--check "capin-text2" "ABÉZ" (buffer-string))
-    (egr--check "capin-replay" 0 (length crdt-replay-log))))
+    (egr--check "capin-replay" t (egr--replay-ok))))
 (crdt--replay-clear)
 
 ;; 10. casify: length-changing mapping and its undo entry.

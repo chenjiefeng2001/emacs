@@ -1781,6 +1781,12 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
 		 bool markers)
 {
   ptrdiff_t nbytes_del, nchars_del;
+  /* Section 472: rope-primary write.  The durable rope is spliced from
+     the inserted bytes before the gap moves; the mirror is committed as
+     current once the modification counters are updated.  */
+  bool rope_current = buffer_rope_is_current (current_buffer);
+  bool rope_spliced = false;
+  Lisp_Object rope_middle = Qnil, rope_inserted = Qnil;
 
   check_markers ();
 
@@ -1789,6 +1795,12 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
 
   if (nbytes_del <= 0 && insbytes == 0)
     return;
+
+  if (rope_current)
+    rope_spliced
+      = buffer_rope_splice_bytes (current_buffer, from, nchars_del,
+				  ins, inschars, insbytes,
+				  &rope_middle, &rope_inserted);
 
   /* Make sure the gap is somewhere in or next to what we are deleting.  */
   if (from > GPT)
@@ -1874,6 +1886,10 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
 
   modiff_incr (&MODIFF, nchars_del + inschars);
   CHARS_MODIFF = MODIFF;
+
+  if (rope_spliced)
+    buffer_rope_splice_commit (current_buffer, rope_middle, rope_inserted,
+			       from);
 }
 
 /* Delete characters in current buffer
