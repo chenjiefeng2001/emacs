@@ -3958,6 +3958,8 @@ struct rx_source
   re_char *string2;
   ptrdiff_t size2;
   Lisp_Object rope;
+  /* BEGV_BYTE - BEG_BYTE: positions are BEGV-relative, the rope is not.  */
+  ptrdiff_t base;
   struct crdt_rope_biter bit;
 };
 
@@ -3967,11 +3969,13 @@ rx_src_byte (struct rx_source *src, ptrdiff_t pos)
   if (NILP (src->rope))
     return pos < src->size1
       ? src->string1[pos] : src->string2[pos - src->size1];
+  ptrdiff_t off = src->base + pos;
+
   if (NILP (src->bit.leaf)
-      || pos < src->bit.leaf_start
-      || pos >= src->bit.leaf_start + SBYTES (src->bit.leaf))
-    crdt_rope_biter_seek (&src->bit, pos);
-  return SDATA (src->bit.leaf)[pos - src->bit.leaf_start];
+      || off < src->bit.leaf_start
+      || off >= src->bit.leaf_start + SBYTES (src->bit.leaf))
+    crdt_rope_biter_seek (&src->bit, off);
+  return SDATA (src->bit.leaf)[off - src->bit.leaf_start];
 }
 
 static int
@@ -4006,10 +4010,12 @@ rx_virtual_char (struct rx_source *src, ptrdiff_t pos,
 	       ? src->string1 + pos : src->string2 + pos - src->size1);
       else
 	{
+	  ptrdiff_t off = src->base + pos;
+
 	  rx_src_byte (src, pos);	/* fill the leaf cache */
-	  ptr = SDATA (src->bit.leaf) + pos - src->bit.leaf_start;
+	  ptr = SDATA (src->bit.leaf) + off - src->bit.leaf_start;
 	  avail = min (avail, src->bit.leaf_start
-		       + SBYTES (src->bit.leaf) - pos);
+		       + SBYTES (src->bit.leaf) - off);
 	}
       if (BYTES_BY_CHAR_HEAD (*ptr) <= avail)
 	return string_char_and_length (ptr, lenp);
@@ -4705,12 +4711,13 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
       size1 = 0;
     }
   /* Section 468: the view the accessors read through.  */
-  struct rx_source src = { string1, size1, string2, size2, Qnil };
+  struct rx_source src = { string1, size1, string2, size2, Qnil, 0 };
 
   if (rope_input)
     {
       src.rope = buffer_rope_sync (current_buffer);
-      crdt_rope_biter_init (&src.bit, src.rope, 0);
+      src.base = BEGV_BYTE - BEG_BYTE;
+      crdt_rope_biter_init (&src.bit, src.rope, src.base);
     }
   end1 = size1;
   end2 = size1 + size2;

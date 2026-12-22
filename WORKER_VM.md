@@ -18502,3 +18502,52 @@ gc_cost).  No regressions from serving the engine's input from the
 rope.
 
 Files: none (verification pass; `WORKER_VM.md` records the result).
+
+### 470. Rope-mode differential fuzz, and a narrowing bug (2026-12-22)
+
+The rope input mode was exercised by the suites and the earlier
+batteries, but not systematically compared against the two-segment
+path.  New egwalk_rxfuzz does exactly that: 300 seeded cases, each a
+random text (multibyte, newlines, 0-39 chars) and a valid random
+regex (atoms, classes, quantifiers, groups, anchors, word boundaries).
+For every case the same sequence runs twice in fresh temporary
+buffers -- once with the rope mirror current (rope input) and once in
+a buffer that never built one (two segments) -- recording forward
+searches from three positions, a backward search, looking-at at three
+positions, and a search inside a narrowed restriction, with full
+match data.
+
+The first run found a real bug: in rope mode the byte accessor used
+BEGV-relative offsets directly as rope offsets, but the rope covers
+the whole buffer (BUF_BEG..BUF_Z).  Without narrowing the two coincide,
+which is why every earlier test passed; with BEGV > BEG every read was
+shifted.  The accessor now carries `base = BEGV_BYTE - BEG_BYTE' in the
+input view and adds it before the leaf lookup (initialized for the
+rope arm; zero for the segment view).  The narrowed case that differed
+(re-search-forward returned 11 spanning (7 11) instead of 10 spanning
+(5 10)) is now equal.
+
+Also honest process note: the first comparison had to be normalized --
+match-data returns markers, and markers never compare equal, so the
+initial output was mostly noise; rxf--md maps them to positions.
+
+Verified after the fix: 300/300 cases identical, the Checking gap
+census still zero on buffer/thread/coding, and the whole battery
+(buffer 444/0/1, thread 58/0, coding 9/0, editfns 33/0, search 1/0,
+regex-emacs 34/0, the four regex benches).
+
+Files: `bench/worker_vm/egwalk_rxfuzz.el`,
+`bench/worker_vm/egwalk_rxfuzz_run.sh` (new), `src/regex-emacs.c`
+(BEGV base in the rope accessor).
+
+### 471. Full sweep after the rope differential fuzz (2026-12-22)
+
+Capstone pass after section 470: all 163 egwalk_*_run.sh runners
+(the 162 previous ones plus egwalk_rxfuzz) at defaults, the full
+gc_cost bench, and fresh buffer/thread suites.  Result: 162 runners
+bad=0, gc_cost GCC|done, buffer 444/0/1 skipped, thread 58/0;
+egwalk_hybrid bad=3 by design (section 65 negative probe) and the
+only NONZERO-BAD line (sweep count 164 includes gc_cost).  No
+regressions from the BEGV base fix in the rope accessor.
+
+Files: none (verification pass; `WORKER_VM.md` records the result).
