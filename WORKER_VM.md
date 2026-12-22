@@ -18673,3 +18673,15 @@ order by count; the three core suites stay at zero.
 Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 476. Full sweep after rope-primary writes (2026-12-23)
+
+Capstone pass on HEAD fb98480 (after sections 472-475): all 163
+egwalk_*_run.sh runners at defaults, the full gc_cost bench, and
+fresh buffer/thread suites.  Result: 162 runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only NONZERO-BAD line
+(sweep count 164 includes gc_cost).  No regressions from the
+rope-primary write primitives.
+
+Files: none (verification pass; `WORKER_VM.md` records the result).
