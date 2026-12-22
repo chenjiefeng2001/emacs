@@ -18223,3 +18223,15 @@ search-tests 1/0, and the regexrope/bmrope/dispreadrope/
 replmatchrope benches green.
 
 Files: `src/search.c` (looking_at_1 empty-region attempt).
+
+### 460. Full sweep after the empty-region slice (2026-12-22)
+
+Capstone pass on HEAD bb7c98b (after section 459): all 162
+egwalk_*_run.sh runners at defaults, the full gc_cost bench, and
+fresh buffer/thread suites.  Result: 161 runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only NONZERO-BAD line
+(sweep count 163 includes gc_cost).  No regressions from the
+empty-region looking-at path.
+
+Files: none (verification pass; `WORKER_VM.md` records the result).
