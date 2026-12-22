@@ -18644,3 +18644,32 @@ the MPS Checking build; the classic-GC Checking build and its
 suites plus the writer pins pass.
 
 Files: `src/insdel.c` (del_range_2).
+
+### 475. Extended gap census beyond the three core suites (2026-12-23)
+
+The census (section 435) had only ever been run over the buffer,
+thread and coding suites.  With those at zero, it was extended to ten
+more C suites on the MPS Checking build (search, editfns,
+casefiddle, syntax, regex-emacs, marker, textprop, undo, indent,
+cmds), each run with `crdt-gap-trap' on and resolved through
+/proc/self/maps plus addr2line.
+
+Zero hits: search (1 test), editfns (33), casefiddle (12), textprop
+(3), indent (3).  Remaining live gap readers, by caller and count:
+
+  syntax-tests:      prev_char_comend_first 32
+  regex-emacs-tests: Freplace_match 55
+  marker-tests:      composition_compute_stop_pos 1208,
+                     scan_for_column 960, Fprevious_char 8
+  undo-tests:        Freplace_match 12
+  cmds-tests:        internal_self_insert 9
+
+Reading: after the engine migration the residue is no longer search or
+staging but replace-match (undo records and match substitution),
+display-side composition and column scanning, previous-char and
+self-insert.  These are the next M2.3-extension targets, in that
+order by count; the three core suites stay at zero.
+
+Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
