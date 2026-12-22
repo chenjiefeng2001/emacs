@@ -161,6 +161,13 @@ extern ptrdiff_t re_search_2_rope (struct re_pattern_buffer *buffer,
 				  ptrdiff_t stop);
 
 
+/* Section 468: like 're_match_2' over the current buffer's accessible
+   text, served from the rope mirror.  POS and STOP are BEGV-relative
+   byte offsets.  */
+extern ptrdiff_t re_match_2_rope (struct re_pattern_buffer *buffer,
+				 ptrdiff_t pos, struct re_registers *regs,
+				 ptrdiff_t stop);
+
 /* Like 're_search_2', but return how many characters in STRING the regexp
    in BUFFER matched, starting at position START.  */
 extern ptrdiff_t re_match_2 (struct re_pattern_buffer *buffer,

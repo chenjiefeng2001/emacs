@@ -3860,35 +3860,11 @@ re_search_2_core (struct re_pattern_buffer *bufp, const char *str1,
 	   attempt would fail too; for a success the registers are
 	   already filled and rebased.  */
 	val = window_result;
-      else
-	{
-	  if (rope_input)
-	    {
-	      /* Section 457: the only place the two gap segments are
-		 staged now.  Same construction the caller used to do
-		 unconditionally.  */
-	      re_char *p1 = BEGV_ADDR;
-	      ptrdiff_t s1 = GPT_BYTE - BEGV_BYTE;
-	      re_char *p2 = GAP_END_ADDR;
-	      ptrdiff_t s2 = ZV_BYTE - GPT_BYTE;
-	      if (s1 < 0)
-		{
-		  p2 = p1;
-		  s2 = ZV_BYTE - BEGV_BYTE;
-		  s1 = 0;
-		}
-	      if (s2 < 0)
-		{
-		  s1 = ZV_BYTE - BEGV_BYTE;
-		  s2 = 0;
-		}
-	      val = re_match_2_internal (bufp, p1, s1, p2, s2,
-					  startpos, regs, stop);
-	    }
-	  else
-	    val = re_match_2_internal (bufp, string1, size1, string2, size2,
-				       startpos, regs, stop);
-	}
+else
+	val = (rope_input
+	       ? re_match_2_rope (bufp, startpos, regs, stop)
+	       : re_match_2_internal (bufp, string1, size1, string2, size2,
+				      startpos, regs, stop));
 
       if (val >= 0)
 	return startpos;
@@ -3968,17 +3944,39 @@ re_search_2_rope (struct re_pattern_buffer *bufp,
 
 /* Declarations and macros for re_match_2.  */
 
-/* Section 465: virtual accessors over the two-segment input.  A
-   position is an offset into the concatenation of STRING1 (SIZE1
-   bytes) and STRING2; a character may straddle the boundary, so
-   decoding assembles its bytes first.  */
-#define RX_BYTE_AT(pos, s1, n1, s2) \
-  ((pos) < (n1) ? (s1)[(pos)] : (s2)[(pos) - (n1)])
+static bool bcmp_translate (re_char *, re_char *, ptrdiff_t,
+			    Lisp_Object, bool);
+
+/* Section 468: the input view shared by the engine's accessors.  In
+   segment mode STRING1/SIZE1 and STRING2/SIZE2 describe the virtual
+   text; in rope mode ROPE is the current buffer's mirror and the
+   segments are unused, with BIT caching the leaf for byte access.  */
+struct rx_source
+{
+  re_char *string1;
+  ptrdiff_t size1;
+  re_char *string2;
+  ptrdiff_t size2;
+  Lisp_Object rope;
+  struct crdt_rope_biter bit;
+};
+
+static inline int
+rx_src_byte (struct rx_source *src, ptrdiff_t pos)
+{
+  if (NILP (src->rope))
+    return pos < src->size1
+      ? src->string1[pos] : src->string2[pos - src->size1];
+  if (NILP (src->bit.leaf)
+      || pos < src->bit.leaf_start
+      || pos >= src->bit.leaf_start + SBYTES (src->bit.leaf))
+    crdt_rope_biter_seek (&src->bit, pos);
+  return SDATA (src->bit.leaf)[pos - src->bit.leaf_start];
+}
 
 static int
-rx_virtual_char (ptrdiff_t pos, re_char *string1, ptrdiff_t size1,
-		 re_char *string2, ptrdiff_t size2, bool target_multibyte,
-		 int *lenp)
+rx_virtual_char (struct rx_source *src, ptrdiff_t pos,
+		 bool target_multibyte, int *lenp)
 {
   /* string_char_and_length writes *LEN unconditionally.  */
   int local_len;
@@ -3987,75 +3985,111 @@ rx_virtual_char (ptrdiff_t pos, re_char *string1, ptrdiff_t size1,
     lenp = &local_len;
   if (!target_multibyte)
     {
-      if (lenp)
-	*lenp = 1;
+      *lenp = 1;
       /* RE_STRING_CHAR_AND_LENGTH returns the raw byte here; the
 	 callers that want RE_CHAR_TO_MULTIBYTE use rx_virtual_char_after.  */
-      return RX_BYTE_AT (pos, string1, size1, string2);
+      return rx_src_byte (src, pos);
     }
-  ptrdiff_t total = size1 + size2;
-  re_char *ptr = pos < size1 ? string1 + pos : string2 + pos - size1;
-  ptrdiff_t avail = pos < size1 ? size1 - pos : total - pos;
+  ptrdiff_t total = src->size1 + src->size2;
+  ptrdiff_t avail = (NILP (src->rope)
+		     ? (pos < src->size1 ? src->size1 - pos : total - pos)
+		     : total - pos);
 
-  /* Fast path: the character does not cross the segment boundary, so
-     it can be decoded in place (the assembled path below is only for
-     a character split by the boundary).  */
-  if (BYTES_BY_CHAR_HEAD (*ptr) <= avail)
-    return string_char_and_length (ptr, lenp);
+  /* Fast path: the character does not cross the segment (or leaf)
+     boundary, so it can be decoded in place.  */
+  if (avail > 0)
+    {
+      re_char *ptr;
+
+      if (NILP (src->rope))
+	ptr = (pos < src->size1
+	       ? src->string1 + pos : src->string2 + pos - src->size1);
+      else
+	{
+	  rx_src_byte (src, pos);	/* fill the leaf cache */
+	  ptr = SDATA (src->bit.leaf) + pos - src->bit.leaf_start;
+	  avail = min (avail, src->bit.leaf_start
+		       + SBYTES (src->bit.leaf) - pos);
+	}
+      if (BYTES_BY_CHAR_HEAD (*ptr) <= avail)
+	return string_char_and_length (ptr, lenp);
+    }
 
   unsigned char bytes[MAX_MULTIBYTE_LENGTH];
 
   for (int k = 0; k < MAX_MULTIBYTE_LENGTH; k++)
-    bytes[k] = (pos + k < total
-		? RX_BYTE_AT (pos + k, string1, size1, string2) : 0);
+    bytes[k] = (pos + k < total ? rx_src_byte (src, pos + k) : 0);
   int len;
   int ch = string_char_and_length (bytes, &len);
 
-  if (lenp)
-    *lenp = len;
+  *lenp = len;
   return ch;
 }
 
 /* Like rx_virtual_char, for GET_CHAR_AFTER users (which convert a
    unibyte byte to multibyte).  */
 static int
-rx_virtual_char_after (ptrdiff_t pos, re_char *string1, ptrdiff_t size1,
-		       re_char *string2, ptrdiff_t size2,
+rx_virtual_char_after (struct rx_source *src, ptrdiff_t pos,
 		       bool target_multibyte, int *lenp)
 {
-  int c = rx_virtual_char (pos, string1, size1, string2, size2,
-			   target_multibyte, lenp);
+  int c = rx_virtual_char (src, pos, target_multibyte, lenp);
 
   return target_multibyte ? c : RE_CHAR_TO_MULTIBYTE (c);
 }
 
 /* The character before POS, mirroring GET_CHAR_BEFORE_2.  */
 static int
-rx_virtual_char_before (ptrdiff_t pos, re_char *string1, ptrdiff_t size1,
-			re_char *string2, ptrdiff_t size2,
+rx_virtual_char_before (struct rx_source *src, ptrdiff_t pos,
 			bool target_multibyte)
 {
   if (!target_multibyte)
     return RE_CHAR_TO_MULTIBYTE (
-      RX_BYTE_AT ((pos == size1 ? size1 : pos) - 1,
-		  string1, size1, string2));
-  ptrdiff_t start = (pos == size1) ? size1 : pos;
-  ptrdiff_t limit = (pos > size1 && pos <= size1 + size2) ? size1 : 0;
+      rx_src_byte (src, (pos == src->size1 ? src->size1 : pos) - 1));
+  ptrdiff_t start = (pos == src->size1) ? src->size1 : pos;
+  ptrdiff_t limit = (pos > src->size1 && pos <= src->size1 + src->size2)
+    ? src->size1 : 0;
   ptrdiff_t i = start;
 
-  while (i-- > limit && !CHAR_HEAD_P (RX_BYTE_AT (i, string1, size1, string2)))
+  while (i-- > limit && !CHAR_HEAD_P (rx_src_byte (src, i)))
     continue;
-  return rx_virtual_char (i, string1, size1, string2, size2, true, NULL);
+  int len;
+  return rx_virtual_char (src, i, true, &len);
 }
 
+/* Compare N bytes at virtual positions PA and PB; true if they differ
+   (TRANSLATE applied like bcmp_translate).  */
+static bool
+rx_src_mismatch (struct rx_source *src, ptrdiff_t pa, ptrdiff_t pb,
+		 ptrdiff_t n, Lisp_Object translate, bool target_multibyte)
+{
+  if (NILP (src->rope))
+    {
+      re_char *a = (pa < src->size1
+		    ? src->string1 + pa : src->string2 + pa - src->size1);
+      re_char *b = (pb < src->size1
+		    ? src->string1 + pb : src->string2 + pb - src->size1);
 
-static bool bcmp_translate (re_char *, re_char *, ptrdiff_t,
-			    Lisp_Object, bool);
+      return (!NILP (translate)
+	      ? bcmp_translate (a, b, n, translate, target_multibyte)
+	      : memcmp (a, b, n) != 0);
+    }
+  /* Rope mode: compare through contiguous scratch copies.  */
+  USE_SAFE_ALLOCA;
+  unsigned char *a = SAFE_ALLOCA (n);
+  unsigned char *b = SAFE_ALLOCA (n);
 
-/* Section 464: offset <-> address for the two-segment input (used to
-   turn stored register offsets back into pointers).  */
-#define RX_ADDR(off)				\
-  ((off) < size1 ? string1 + (off) : string2 + (off) - size1)
+  for (ptrdiff_t k = 0; k < n; k++)
+    {
+      a[k] = rx_src_byte (src, pa + k);
+      b[k] = rx_src_byte (src, pb + k);
+    }
+  bool res = (!NILP (translate)
+	      ? bcmp_translate (a, b, n, translate, target_multibyte)
+	      : memcmp (a, b, n) != 0);
+  SAFE_FREE ();
+  return res;
+}
+
 
 /* Call before fetching a character with *d.  This switches over to
    string2 if necessary.
@@ -4089,9 +4123,8 @@ static bool bcmp_translate (re_char *, re_char *, ptrdiff_t,
 #define AT_STRINGS_BEG(d) ((d) == 0 || !size2)
 #define AT_STRINGS_END(d) ((d) == end2)
 
-/* Section 465: byte at virtual offset POS.  */
-#define RX_BYTE(pos) \
-  RX_BYTE_AT (pos, string1, size1, string2)
+/* Section 465/468: byte at virtual offset POS.  */
+#define RX_BYTE(pos) rx_src_byte (&src, (pos))
 
 /* Disabled due to a compiler bug -- see comment at case wordbound */
 
@@ -4477,6 +4510,15 @@ re_match_2 (struct re_pattern_buffer *bufp,
   return result;
 }
 
+/* Section 468: like re_match_2, over the current buffer's accessible
+   text served from the rope mirror (no gap segments staged).  */
+ptrdiff_t
+re_match_2_rope (struct re_pattern_buffer *bufp, ptrdiff_t pos,
+		 struct re_registers *regs, ptrdiff_t stop)
+{
+  return re_match_2_internal (bufp, NULL, 0, NULL, 0, pos, regs, stop);
+}
+
 static void
 unwind_re_match (Lisp_Object obj)
 {
@@ -4492,6 +4534,27 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		     re_char *string2, ptrdiff_t size2,
 		     ptrdiff_t pos, struct re_registers *regs, ptrdiff_t stop)
 {
+  /* Section 468: rope mode -- the search target is the current
+     buffer's accessible text served from the mirror, with no gap
+     segments (both are NULL).  */
+  bool rope_input = (string1 == NULL && string2 == NULL);
+
+  if (rope_input)
+    {
+      size1 = GPT_BYTE - BEGV_BYTE;
+      size2 = ZV_BYTE - GPT_BYTE;
+      if (size1 < 0)
+	{
+	  size1 = 0;
+	  size2 = ZV_BYTE - BEGV_BYTE;
+	}
+      if (size2 < 0)
+	{
+	  size2 = 0;
+	  size1 = ZV_BYTE - BEGV_BYTE;
+	}
+    }
+
   eassume (0 <= size1);
   eassume (0 <= size2);
   eassume (0 <= pos && pos <= stop && stop <= size1 + size2);
@@ -4633,12 +4696,21 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 
   /* We move 'string1' into 'string2' if the latter's empty -- but not if
      'string1' is null.  */
-  if (size2 == 0 && string1 != NULL)
+  if (size2 == 0 && (rope_input || string1 != NULL))
     {
-      string2 = string1;
+      if (!rope_input)
+	string2 = string1;
       size2 = size1;
       string1 = 0;
       size1 = 0;
+    }
+  /* Section 468: the view the accessors read through.  */
+  struct rx_source src = { string1, size1, string2, size2, Qnil };
+
+  if (rope_input)
+    {
+      src.rope = buffer_rope_sync (current_buffer);
+      crdt_rope_biter_init (&src.bit, src.rope, 0);
     }
   end1 = size1;
   end2 = size1 + size2;
@@ -4871,7 +4943,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		    pat_ch = RE_CHAR_TO_MULTIBYTE (*p);
 		    pat_charlen = 1;
 		  }
-		buf_ch = rx_virtual_char (d, string1, size1, string2, size2,
+		buf_ch = rx_virtual_char (&src, d,
 					  true, &buf_charlen);
 
 		if (TRANSLATE (buf_ch) != pat_ch)
@@ -4937,7 +5009,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	    DEBUG_PRINT ("EXECUTING anychar.\n");
 
 	    PREFETCH ();
-	    buf_ch = rx_virtual_char (d, string1, size1, string2, size2,
+	    buf_ch = rx_virtual_char (&src, d,
 					target_multibyte, &buf_charlen);
 	    buf_ch = TRANSLATE (buf_ch);
 	    if (buf_ch == '\n')
@@ -4961,7 +5033,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 
 	    PREFETCH ();
 	    int len;
-	    int corig = rx_virtual_char (d, string1, size1, string2, size2,
+	    int corig = rx_virtual_char (&src, d,
 					  target_multibyte, &len);
 	    int c = corig;
 	    if (target_multibyte)
@@ -5100,10 +5172,8 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 		    ptrdiff_t eb = pb < size1 ? size1 : end2;
 		    ptrdiff_t chunk = min (min (ea - pa, eb - pb), dcnt - done);
 
-		    if (!NILP (translate)
-			? bcmp_translate (RX_ADDR (pa), RX_ADDR (pb),
-					  chunk, translate, target_multibyte)
-			: memcmp (RX_ADDR (pa), RX_ADDR (pb), chunk))
+		    if (rx_src_mismatch (&src, pa, pb, chunk, translate,
+				 target_multibyte))
 		      {
 			mismatch = true;
 			break;
@@ -5132,8 +5202,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	  else
 	    {
 	      unsigned c;
-	      c = rx_virtual_char_before (d, string1, size1, string2,
-					 size2, target_multibyte);
+	      c = rx_virtual_char_before (&src, d, target_multibyte);
 	      if (c == '\n')
 		break;
 	    }
@@ -5402,16 +5471,14 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      ptrdiff_t offset = d;
                 ptrdiff_t charpos = RE_SYNTAX_TABLE_BYTE_TO_CHAR (offset) - 1;
 		UPDATE_SYNTAX_TABLE (charpos);
-		  c1 = rx_virtual_char_before (d, string1, size1,
-					   string2, size2, target_multibyte);
+		  c1 = rx_virtual_char_before (&src, d, target_multibyte);
 		nchars++;
 		s1 = SYNTAX (c1);
 		UPDATE_SYNTAX_TABLE_FORWARD (charpos + 1);
 		if (rx_in_window && d == end_match_2)
 		  rx_hit_end = true;
 		PREFETCH_NOLIMIT ();
-		  c2 = rx_virtual_char_after (d, string1, size1, string2,
-				       size2, target_multibyte, &dummy);
+		  c2 = rx_virtual_char_after (&src, d, target_multibyte, &dummy);
 		nchars++;
 		s2 = SYNTAX (c2);
 
@@ -5447,8 +5514,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      ptrdiff_t charpos = RE_SYNTAX_TABLE_BYTE_TO_CHAR (offset);
 	      UPDATE_SYNTAX_TABLE (charpos);
 	      PREFETCH ();
-		  c2 = rx_virtual_char_after (d, string1, size1, string2,
-				       size2, target_multibyte, &dummy);
+		  c2 = rx_virtual_char_after (&src, d, target_multibyte, &dummy);
 	      nchars++;
 	      s2 = SYNTAX (c2);
 
@@ -5459,8 +5525,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      /* Case 3: D is not at the beginning of string ... */
 	      if (!AT_STRINGS_BEG (d))
 		{
-		  c1 = rx_virtual_char_before (d, string1, size1,
-					   string2, size2, target_multibyte);
+		  c1 = rx_virtual_char_before (&src, d, target_multibyte);
 		  nchars++;
 		  UPDATE_SYNTAX_TABLE_BACKWARD (charpos - 1);
 		  s1 = SYNTAX (c1);
@@ -5491,8 +5556,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      ptrdiff_t offset = d;
               ptrdiff_t charpos = RE_SYNTAX_TABLE_BYTE_TO_CHAR (offset) - 1;
 	      UPDATE_SYNTAX_TABLE (charpos);
-		  c1 = rx_virtual_char_before (d, string1, size1,
-					   string2, size2, target_multibyte);
+		  c1 = rx_virtual_char_before (&src, d, target_multibyte);
 	      nchars++;
 	      s1 = SYNTAX (c1);
 
@@ -5504,8 +5568,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      if (!AT_STRINGS_END (d))
 		{
 		  PREFETCH_NOLIMIT ();
-		  c2 = rx_virtual_char_after (d, string1, size1, string2,
-				       size2, target_multibyte, &dummy);
+		  c2 = rx_virtual_char_after (&src, d, target_multibyte, &dummy);
 		  nchars++;
                   UPDATE_SYNTAX_TABLE_FORWARD (charpos + 1);
 		  s2 = SYNTAX (c2);
@@ -5536,8 +5599,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      ptrdiff_t charpos = RE_SYNTAX_TABLE_BYTE_TO_CHAR (offset);
 	      UPDATE_SYNTAX_TABLE (charpos);
 	      PREFETCH ();
-		  c2 = rx_virtual_char (d, string1, size1, string2,
-				       size2, target_multibyte, NULL);
+		  c2 = rx_virtual_char (&src, d, target_multibyte, NULL);
 	      nchars++;
 	      s2 = SYNTAX (c2);
 
@@ -5548,8 +5610,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      /* Case 3: D is not at the beginning of string ... */
 	      if (!AT_STRINGS_BEG (d))
 		{
-		  c1 = rx_virtual_char_before (d, string1, size1,
-					   string2, size2, target_multibyte);
+		  c1 = rx_virtual_char_before (&src, d, target_multibyte);
 		  nchars++;
 		  UPDATE_SYNTAX_TABLE_BACKWARD (charpos - 1);
 		  s1 = SYNTAX (c1);
@@ -5578,8 +5639,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      ptrdiff_t offset = d;
               ptrdiff_t charpos = RE_SYNTAX_TABLE_BYTE_TO_CHAR (offset) - 1;
 	      UPDATE_SYNTAX_TABLE (charpos);
-		  c1 = rx_virtual_char_before (d, string1, size1,
-					   string2, size2, target_multibyte);
+		  c1 = rx_virtual_char_before (&src, d, target_multibyte);
 	      nchars++;
 	      s1 = SYNTAX (c1);
 
@@ -5591,8 +5651,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      if (!AT_STRINGS_END (d))
 		{
 		  PREFETCH_NOLIMIT ();
-		  c2 = rx_virtual_char (d, string1, size1, string2,
-				       size2, target_multibyte, NULL);
+		  c2 = rx_virtual_char (&src, d, target_multibyte, NULL);
 		  nchars++;
 		  UPDATE_SYNTAX_TABLE_FORWARD (charpos + 1);
 		  s2 = SYNTAX (c2);
@@ -5621,8 +5680,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	      int len;
 	      int c;
 
-	      c = rx_virtual_char_after (d, string1, size1, string2,
-				  size2, target_multibyte, &len);
+	      c = rx_virtual_char_after (&src, d, target_multibyte, &len);
 	      if ((SYNTAX (c) != (enum syntaxcode) mcnt) ^ not)
 		goto fail;
 	      d += len;
@@ -5649,8 +5707,7 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 	    {
 	      int len;
 	      int c;
-	      c = rx_virtual_char_after (d, string1, size1, string2,
-				  size2, target_multibyte, &len);
+	      c = rx_virtual_char_after (&src, d, target_multibyte, &len);
 	      if ((!CHAR_HAS_CATEGORY (c, mcnt)) ^ not)
 		goto fail;
 	      d += len;

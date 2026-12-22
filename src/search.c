@@ -455,6 +455,11 @@ looking_at_1 (Lisp_Object string, bool posix, bool modify_data)
     else if (looking_at_window (&cache_entry->buf, modify_match_data,
 			   &window_result))
       i = window_result;
+    else if (buffer_rope_is_current (current_buffer))
+      /* Section 468: no gap staging -- the engine reads the mirror.  */
+      i = re_match_2_rope (&cache_entry->buf, PT_BYTE - BEGV_BYTE,
+			   modify_match_data ? &search_regs : NULL,
+			   ZV_BYTE - BEGV_BYTE);
     else
       {
 	/* Get pointers and sizes of the two strings

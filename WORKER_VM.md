@@ -18450,3 +18450,55 @@ regressions from the offset conversion.
 
 Files: none (verification pass; `WORKER_VM.md` records
 the result).
+
+### 468. Engine input from the rope (2026-12-22)
+
+A3.2, and the end of the M2.3 read migration: the regex engine now
+reads its input through a shared view (`struct rx_source`) instead
+of the gap segments.  In segment mode the view holds STRING1/SIZE1
+and STRING2/SIZE2 as before; in rope mode it holds the buffer's
+mirror and a cached leaf (`crdt_rope_biter`), so byte access is one
+cache check per byte.  New entry points: `re_match_2_rope' and the
+rope mode of `re_search_2' (section 457's flag).  search_buffer_re
+and looking_at_1 pass no gap segments at all when the mirror is
+current; the fallback match, the fastmap pre-scan, the anchored-start
+test and the char-before/char-after decoding all read through the
+view.
+
+Exactness: in rope mode SIZE1/SIZE2 still describe the gap split
+(the same virtual layout the segment path would have had, including
+the caller's negative-size fixups and the engine's size2==0 move), so
+AT_STRINGS_BEG/END, the segment limits of GET_CHAR_BEFORE_2 and the
+at_dot test keep their exact semantics; only the byte source
+changes.  `duplicate' compares register span and text in contiguous
+chunk pairs in segment mode and through scratch copies in rope mode
+(the chunks are character-aligned).
+
+Result: the Checking gap census over the buffer, thread and coding
+suites is ZERO -- down from about 41,500 when the census was
+introduced (41110 of them the syntax scanner), 407 after the
+class-C writer migration began, and 198 before this slice.  No
+BYTE_POS_ADDR call remains on an active path with the mirror
+current.
+
+Verified: regex-emacs 34/0, buffer 444/0/1, thread 58/0, coding
+9/0, editfns 33/0, search-tests 1/0, the four regex benches, the
+2000-case differential fuzz, the 153-case mirror battery and the
+476-line looking-at battery are all identical to the pre-change
+engine; the census suites themselves pass on the Checking build.
+
+Files: `src/regex-emacs.c` (source view, rope accessors, rope mode),
+`src/regex-emacs.h` (re_match_2_rope), `src/search.c`
+(search_buffer_re, looking_at_1).
+
+### 469. Full sweep after the rope-served engine input (2026-12-22)
+
+Capstone pass after section 468: all 162 egwalk_*_run.sh runners at
+defaults, the full gc_cost bench, and fresh buffer/thread suites.
+Result: 161 runners bad=0, gc_cost GCC|done, buffer 444/0/1 skipped,
+thread 58/0; egwalk_hybrid bad=3 by design (section 65 negative
+probe) and the only NONZERO-BAD line (sweep count 163 includes
+gc_cost).  No regressions from serving the engine's input from the
+rope.
+
+Files: none (verification pass; `WORKER_VM.md` records the result).
