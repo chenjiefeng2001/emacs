@@ -976,6 +976,17 @@ insert_1_both (const char *string,
   if (GAP_SIZE < nbytes)
     make_gap (nbytes - GAP_SIZE);
 
+  /* Section 473: rope-primary insertion -- the durable rope is updated
+     first from the bytes about to be written; the gap follows below.  */
+  bool rope_spliced = false;
+  Lisp_Object rope_middle = Qnil, rope_inserted = Qnil;
+
+  if (buffer_rope_is_current (current_buffer))
+    rope_spliced
+      = buffer_rope_splice_bytes (current_buffer, PT, 0, string,
+				  nchars, nbytes,
+				  &rope_middle, &rope_inserted);
+
 #ifdef BYTE_COMBINING_DEBUG
   if (count_combining_before (string, nbytes, PT, PT_BYTE)
       || count_combining_after (string, nbytes, PT, PT_BYTE))
@@ -1001,6 +1012,10 @@ insert_1_both (const char *string,
   if (GAP_SIZE > 0) *(GPT_ADDR) = 0; /* Put an anchor.  */
 
   eassert (GPT <= GPT_BYTE);
+
+  if (rope_spliced)
+    buffer_rope_splice_commit (current_buffer, rope_middle, rope_inserted,
+			       PT);
 
   /* The insert may have been in the unchanged region, so check again.  */
   if (Z - GPT < END_UNCHANGED)

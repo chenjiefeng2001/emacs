@@ -18594,3 +18594,30 @@ Files: `src/buffer.c` (splice/commit, factored helpers),
 `src/buffer.h` (declarations), `src/insdel.c` (replace_range_2),
 `bench/worker_vm/egwalk_substpin.el`,
 `bench/worker_vm/egwalk_trcasepin.el` (replay checks).
+
+### 473. Rope-primary insertion (2026-12-23)
+
+B2 continued: insert_1_both, the insertion workhorse behind
+`insert' and most callers, now follows the same order as
+replace_range_2 (section 472).  After the gap is prepared
+(before-change hooks done, gap moved and grown -- no Lisp runs
+after that), buffer_rope_splice_bytes updates the durable rope
+from the bytes about to be written; the gap write, marker and
+interval adjustments follow; and once the text is in the gap,
+buffer_rope_splice_commit marks the mirror current, cross-checks
+it and records the replay entry from the native roots.  The
+caller's later signal_after_change then dedupes.
+
+Same honest consequence as section 472 for the replay ring (the
+entry is now produced per splice and depends on the mirror being
+current at the write), already documented there; the writer pins
+check well-formedness, not counts.
+
+Verified: 30 s soak with the C mirror gate on (32635 operations,
+bad=0); buffer 444/0/1, thread 58/0, coding 9/0, editfns 33/0,
+search 1/0 and the four regex benches on the MPS build;
+egwalk_rxfuzz 300/300 differential cases; the gap census is still
+zero on the MPS Checking build; the classic-GC Checking build and
+its suites plus the writer pins pass too.
+
+Files: `src/insdel.c` (insert_1_both).
