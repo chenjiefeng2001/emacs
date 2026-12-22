@@ -2106,6 +2106,17 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   if (to < GPT)
     gap_left (to, to_byte, 0);
 
+  /* Section 474: rope-primary deletion -- the durable rope drops the
+     range first; the gap follows below.  */
+  bool rope_spliced = false;
+  Lisp_Object rope_middle = Qnil, rope_inserted = Qnil;
+
+  if (buffer_rope_is_current (current_buffer))
+    rope_spliced
+      = buffer_rope_splice_bytes (current_buffer, from, nchars_del,
+				  "", 0, 0,
+				  &rope_middle, &rope_inserted);
+
 #ifdef BYTE_COMBINING_DEBUG
   if (count_combining_before (BUF_BYTE_ADDRESS (current_buffer, to_byte),
 			      Z_BYTE - to_byte, from, from_byte))
@@ -2148,6 +2159,10 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
     *(GPT_ADDR) = 0;
 
   eassert (GPT <= GPT_BYTE);
+
+  if (rope_spliced)
+    buffer_rope_splice_commit (current_buffer, rope_middle, rope_inserted,
+			       from);
 
   if (GPT - BEG < BEG_UNCHANGED)
     BEG_UNCHANGED = GPT - BEG;

@@ -18621,3 +18621,26 @@ zero on the MPS Checking build; the classic-GC Checking build and
 its suites plus the writer pins pass too.
 
 Files: `src/insdel.c` (insert_1_both).
+
+### 474. Rope-primary deletion (2026-12-23)
+
+B2 continued: del_range_2, the deletion primitive behind
+`delete-region' and the coding loops, follows the same order.
+With the gap positioned next to the range, buffer_rope_splice_bytes
+drops [from, to) from the durable rope (empty insertion); the undo
+record, marker relocation, modiff bump, point and interval
+adjustment and the gap bookkeeping follow; and once the gap is
+consistent, buffer_rope_splice_commit marks the mirror current,
+cross-checks it and records the replay entry from the native roots.
+
+With sections 472 and 473 this covers the three primitives every
+text mutation funnels through (replace, insert, delete); the replay
+ring consequence documented in section 472 applies unchanged.
+
+Verified: 30 s soak with the C mirror gate on (32826 operations,
+bad=0); buffer 444/0/1, thread 58/0, coding 9/0, editfns 33/0,
+search 1/0 and four regex benches; the gap census is still zero on
+the MPS Checking build; the classic-GC Checking build and its
+suites plus the writer pins pass.
+
+Files: `src/insdel.c` (del_range_2).
