@@ -18170,3 +18170,15 @@ untouched (rope_input false keeps the original code path).
 Files: `src/regex-emacs.c` (core split, rope helpers, lazy staging),
 `src/regex-emacs.h` (re_search_2_rope), `src/search.c`
 (search_buffer_re rope entry).
+
+### 458. Full sweep after the rope-served search input (2026-12-22)
+
+Capstone pass on HEAD d0b8f57 (after section 457): all 162
+egwalk_*_run.sh runners at defaults, the full gc_cost bench, and
+fresh buffer/thread suites.  Result: 161 runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only NONZERO-BAD line
+(sweep count 163 includes gc_cost).  No regressions from routing
+buffer regex searches through the rope-served entry.
+
+Files: none (verification pass; `WORKER_VM.md` records the result).
