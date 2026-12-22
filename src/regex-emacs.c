@@ -3412,23 +3412,27 @@ bool rx_hit_end;
 
 /* Section 444: byte at virtual position POS in the current buffer,
    rope-served when the mirror is current (the search advance step
-   reads it once per candidate position).  */
+   reads it once per candidate position).  Section 463: only when the
+   search target actually is the buffer -- a search of only STRING2
+   (string1 == NULL, as re_search passes for strings) must never read
+   the buffer's rope just because its mirror happens to be current.  */
 static int
 rx_byte_at (ptrdiff_t pos, re_char *string1, ptrdiff_t size1, re_char *string2)
 {
-  if (buffer_rope_is_current (current_buffer))
+  if (string1 != NULL && buffer_rope_is_current (current_buffer))
     return rope_byte_at (buffer_rope_sync (current_buffer),
 			 BEGV_BYTE - BEG_BYTE + pos);
   return *((pos >= size1 ? string2 - size1 : string1) + pos);
 }
 
 /* Section 444: length of the multibyte character ending just after
-   virtual position STARTPOS + 1 (the backward advance step).  */
+   virtual position STARTPOS + 1 (the backward advance step).
+   Section 463: rope arm only for a buffer search (see rx_byte_at).  */
 static int
 rx_prev_char_len (ptrdiff_t startpos, re_char *string1, ptrdiff_t size1,
 		  re_char *string2)
 {
-  if (!buffer_rope_is_current (current_buffer))
+  if (string1 == NULL || !buffer_rope_is_current (current_buffer))
     return raw_prev_char_len (((startpos >= size1 ? string2 - size1 : string1)
 			       + startpos) + 1);
   struct crdt_rope_biter it;

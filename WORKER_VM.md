@@ -18289,3 +18289,43 @@ because of the sampler.
 
 Files: `bench/worker_vm/egwalk_soak.el` (soak--fds,
 soak--mps-committed, sample tuple and summary).
+
+### 463. String search read the buffer rope when mirror current (2026-12-22)
+
+A real bug found while auditing the window code for A3,
+not a census artifact.  rx_byte_at / rx_prev_char_len
+(section 444) chose the rope arm on
+buffer_rope_is_current alone.  But re_search passes
+string1 == NULL, size1 == 0 for a search of a Lisp string
+(string2), so whenever the current buffer's mirror
+happened to be current, the advance step read the
+buffer's bytes instead of the string's, got a wrong
+character length and advanced to a non-boundary.
+
+Reproduction: with a current mirror, (string-match "éa"
+"ébéa") returned nil (correct: 2), "éa" vs "ééa" nil
+(1), "λx" vs "λyλx" nil (2).  In a buffer with no mirror
+all three were correct.  On the Checking build the
+pre-change binary does not merely return wrong
+results: this battery aborts it at character.h:380
+("0xC0 <= c"), an invalid multibyte read -- the advance
+stepped into the middle of a multibyte sequence.
+Production builds silently mis-advance instead.
+
+Fixed: the rope arm now requires string1 != NULL (the
+buffer-search staging form); the rope-input mode uses
+the dedicated rx_rope_* helpers, and string searches
+always use their own segments.
+
+Verified: a 153-case battery (17 patterns x 9 texts,
+multibyte and ASCII, incl. groups, classes, anchors,
+word boundaries, alternation) gives byte-identical
+results with and without a current mirror on the new
+binary, and the no-mirror arm is identical to the
+pre-change binary; the pre-change binary's mirror arm
+aborts.  buffer 444/0/1, thread 58/0, coding 9/0,
+editfns 33/0, search 1/0, regex-emacs 34/0, and the
+regexrope/bmrope/dispreadrope/replmatchrope benches
+pass.
+
+Files: `src/regex-emacs.c` (rx_byte_at, rx_prev_char_len).
