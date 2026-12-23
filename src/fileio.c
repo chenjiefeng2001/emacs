@@ -4913,8 +4913,8 @@ by calling `format-decode', which see.  */)
   /* Total bytes inserted.  */
   inserted = 0;
 
-  /* Here, we don't do code conversion in the loop.  It is done by
-     decode_coding_gap after all data are read into the buffer.  */
+  /* Here, we don't do code conversion in the loop.  It is done below,
+     after all data are read into the buffer.  */
   {
     ptrdiff_t gap_size = GAP_SIZE;
 
@@ -5107,12 +5107,17 @@ by calling `format-decode', which see.  */)
   if (CODING_MAY_REQUIRE_DECODING (&coding)
       && (inserted > 0 || CODING_REQUIRE_FLUSHING (&coding)))
     {
-      /* Now we have all the new bytes at the beginning of the gap,
-         but `decode_coding_gap` can't have them at the beginning of the gap,
-         so we need to move them.  */
-      memmove (GAP_END_ADDR - inserted, GPT_ADDR, inserted);
-      decode_coding_gap (&coding, inserted);
-      inserted = coding.produced_char;
+      /* Section 501: decode the staged bytes as a string source into
+         the buffer, instead of moving them to the gap tail and decoding
+         in place.  The staged text costs one temporary copy.  */
+      Lisp_Object staged
+        = make_unibyte_string ((char *) BUF_BYTE_ADDRESS (current_buffer,
+                                                          PT_BYTE),
+                               inserted);
+      ptrdiff_t opoint = PT;
+      decode_coding_object (&coding, staged, 0, 0, inserted, inserted,
+                            Fcurrent_buffer ());
+      inserted = PT - opoint;
       coding_system = CODING_ID_NAME (coding.id);
     }
   else if (inserted > 0)

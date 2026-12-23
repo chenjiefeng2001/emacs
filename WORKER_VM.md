@@ -19220,3 +19220,28 @@ and the fileio/filelock BUF_BYTE_ADDRESS census now zero on the MPS
 Checking build.
 
 Files: `src/fileio.c`.
+
+### 501. S2.3: file decode without the in-place gap trick (2026-12-23)
+
+insert-file-contents no longer moves the staged file bytes to the gap
+tail and decodes them in place through decode_coding_gap.  The staged
+bytes are handed to decode_coding_object as a unibyte string source
+with the buffer as destination -- the same structure as the encode
+path and section 498 -- so the decoder reads a string and writes
+through the normal (rope-first) insert primitives.
+
+Honest scope: the read staging into the gap remains (the streaming
+redesign of section 495 is the next step), and the decode now holds
+one temporary file-sized copy in a Lisp string.  Both are recorded
+intermediates.  decode_coding_gap now has no callers; it is left in
+place this round because removing it needs its own verified edit (a
+first attempt broke the file and was reverted).
+
+Verified: the build's own dump (which loads files through this path),
+fileio 19 tests with only the documented relative-HOME external case,
+coding 9/0, filelock 6/0, process with only the fd-setsize case,
+egwalk_sendrope bad=0, a 30 s soak with the mirror gate on (34602
+operations, bad=0), and the census still zero on the MPS Checking
+build.
+
+Files: `src/fileio.c` (Finsert_file_contents decode step).
