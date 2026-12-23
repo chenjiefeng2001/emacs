@@ -19095,3 +19095,34 @@ machinery exists for this); in-place coding; pdumper relocation
 of markers into buffer text.
 
 Files: none (design; `WORKER_VM.md` records it).
+
+### 496. S2.1: coding source materialized for non-in-place conversions (2026-12-23)
+
+The first implementation stage of the section 495 design.  When a
+conversion's source is a buffer but not its destination (src_object
+!= dst_object), coding_set_source no longer borrows the gap address
+(BUF_BYTE_ADDRESS, violating I2): if the buffer's mirror is current,
+the needed span -- src_bytes plus eight bytes of lookahead, clamped
+to the text -- is copied from the rope into a unibyte Lisp string
+owned by the coding system (source_string), and coding->source points
+at its data.  GC reclaims the copy with the coding struct, so there
+is no manual lifetime: an unwind-protect was rejected because this
+tree's record_unwind_protect_ptr only accepts xfree/igc_xfree
+(lisp.h assertion).  In-place conversions (src == dst) and buffers
+whose mirror is not current keep the gap pointer; they are the S2.2
+redesign (scratch decode plus range replacement).
+
+Source text is read-only -- every decoder's `src' is const and no
+write through coding->source exists -- so materializing cannot lose
+writes.  coding_change_source then returns 0 for a materialized
+source, which is correct because the copy does not move when the gap
+does.
+
+Verified: the coding_set_source census row is gone (filelock 0 hits;
+coding 0).  coding 9/0, filelock 6/0, fileio 19 tests with only the
+documented relative-HOME external case, process 41 with only the
+documented fd-setsize external case; egwalk_sendrope bad=0; 30 s soak
+with the mirror gate on (32826 operations, bad=0).
+
+Files: `src/coding.h` (source_string), `src/coding.c`
+(coding_materialize_source, coding_set_source).

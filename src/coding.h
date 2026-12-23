@@ -425,6 +425,11 @@ struct coding_system
      buffer rather than in `dst_object'.  */
   bool_bf raw_destination : 1;
 
+  /* Section 496 (S2.1): materialized source span (a unibyte string
+     holding raw buffer bytes), owned by this coding system and
+     reclaimed by GC.  See coding_set_source.  */
+  Lisp_Object source_string;
+
   /* Set to true if charbuf contains an annotation.  */
   bool_bf annotated : 1;
 

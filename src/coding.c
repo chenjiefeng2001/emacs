@@ -911,6 +911,34 @@ record_conversion_result (struct coding_system *coding,
 
 #define STRING_CHAR_ADVANCE_NO_UNIFY(p) string_char_advance (&(p))
 
+/* Section 496 (S2.1): materialize the source span of BUF from its rope
+   so a decoder never borrows gap addresses when the source is not the
+   destination.  The copy lives in a unibyte Lisp string owned by
+   CODING, so GC reclaims it with the coding system.  Eight bytes of
+   lookahead are included (still within the text).  Return false when
+   the range cannot be materialized.  */
+static bool
+coding_materialize_source (struct coding_system *coding, struct buffer *buf)
+{
+  ptrdiff_t beg = coding->src_pos_byte;
+  ptrdiff_t z = BUF_Z_BYTE (buf);
+  ptrdiff_t n, ncopy;
+
+  if (beg < BUF_BEG_BYTE (buf) || beg > z || coding->src_bytes < 0)
+    return false;
+  n = min (coding->src_bytes, z - beg);
+  ncopy = min (n + 8, z - beg);
+  if (NILP (coding->source_string)
+      || SBYTES (coding->source_string) < ncopy)
+    coding->source_string = make_uninit_string (ncopy);
+  buffer_rope_copy_bytes (buf, beg - BUF_BEG_BYTE (buf),
+			  beg + ncopy - BUF_BEG_BYTE (buf),
+			  SDATA (coding->source_string));
+  coding->source = SDATA (coding->source_string);
+  return true;
+}
+
+
 /* Set coding->source from coding->src_object.  */
 
 static void
@@ -922,7 +950,9 @@ coding_set_source (struct coding_system *coding)
 
       if (coding->src_pos < 0)
 	coding->source = BUF_GAP_END_ADDR (buf) + coding->src_pos_byte;
-      else
+      else if (EQ (coding->src_object, coding->dst_object)
+	       || !buffer_rope_is_current (buf)
+	       || !coding_materialize_source (coding, buf))
 	coding->source = BUF_BYTE_ADDRESS (buf, coding->src_pos_byte);
     }
   else if (STRINGP (coding->src_object))
@@ -5731,6 +5761,7 @@ setup_coding_system (Lisp_Object coding_system, struct coding_system *coding)
   coding->default_char = XFIXNUM (CODING_ATTR_DEFAULT_CHAR (attrs));
   coding->carryover_bytes = 0;
   coding->raw_destination = 0;
+  coding->source_string = Qnil;
   coding->insert_before_markers = 0;
 
   coding_type = CODING_ATTR_TYPE (attrs);
