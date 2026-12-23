@@ -1700,6 +1700,12 @@ CHAR_AT_BYTEPOS (ptrdiff_t n)
 INLINE unsigned char *
 BUF_BYTE_ADDRESS (struct buffer *buf, ptrdiff_t pos)
 {
+#ifdef ENABLE_CHECKING
+  /* Section 485: census the buffer-parameterized gap accessor too (the
+     same table as BYTE_POS_ADDR; only the current buffer counts).  */
+  if (crdt_gap_trap_buf && buf == current_buffer)
+    crdt_gap_note (pos);
+#endif
   return (buf->text->beg + pos - BEG_BYTE
 	  + (pos < buf->text->gpt_byte ? 0 : buf->text->gap_size));
 }

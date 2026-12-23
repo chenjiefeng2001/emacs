@@ -11553,6 +11553,11 @@ Debugging aid for the M2 migration; off by default.  */);
 	       doc: /* If non-nil, census direct gap reads (BYTE_POS_ADDR)
 while the rope mirror is current; see `crdt--gap-census'.  Debugging aid
 for the M2 migration; off by default.  */);
+  DEFVAR_BOOL ("crdt-gap-trap-buf", crdt_gap_trap_buf,
+	       doc: /* If non-nil, census BUF_BYTE_ADDRESS reads of the
+current buffer (the buffer-parameterized gap accessor) into the same
+table as `crdt-gap-trap'.  Debugging aid for the M2 migration; off by
+default.  */);
 #endif
   DEFVAR_BOOL ("crdt-mirror-repair", mirror_repair,
 	       doc: /* If non-nil with `crdt-mirror-check', repair a mismatched

@@ -18836,3 +18836,30 @@ storage, the charpos-to-bytepos cache, and struct buffer_text itself.
 Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 485. Runtime census of the buffer-parameterized accessor (2026-12-23)
+
+Added `crdt-gap-trap-buf' (ENABLE_CHECKING only) so BUF_BYTE_ADDRESS
+reads of the current buffer land in the same census table as
+BYTE_POS_ADDR.  Since the BYTE_POS_ADDR census is zero across the
+thirteen suites, the two cannot be confused.  Over the same ten
+suites (plus the core three where relevant), active callers:
+
+  editfns/casefiddle/regex-emacs: buf_bytepos_to_charpos 16 each
+  marker:   buf_charpos_to_bytepos 634,
+            buf_bytepos_to_charpos 340 + 307
+  syntax:   forw_comment 1828 + 93 + 81 + 18,
+            scan_sexps_forward 1043 + 611 + 51 + 45 + 16,
+            scan_lists 415 + 17 + 12,
+            Fforward_comment 32 + 25 + 18 + 7 + 3
+  regex-emacs/undo: Freplace_match 55 / 12
+  undo:     coding_set_source 2
+
+Reading: after the BYTE_POS_ADDR migration the remaining gap users are
+concentrated in the position converters (CHAR_TO_BYTE / BYTE_TO_CHAR)
+and the syntax scanner, plus another Freplace_match read.  Each needs
+the isolate-then-migrate treatment demonstrated in section 483
+(rebuild the object with -g, resolve the inline chain with addr2line
+-i, then migrate the shared helper).  No migrations in this section.
+
+Files: `src/buffer.h`, `src/buffer.c` (census switch).
