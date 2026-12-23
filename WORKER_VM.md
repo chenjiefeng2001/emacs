@@ -18863,3 +18863,20 @@ the isolate-then-migrate treatment demonstrated in section 483
 -i, then migrate the shared helper).  No migrations in this section.
 
 Files: `src/buffer.h`, `src/buffer.c` (census switch).
+
+### 486. next-char length from the rope (2026-12-23)
+
+M2.4 prerequisite migration, isolated with the section 483 method
+(-g object + addr2line -i): the syntax scanner's census rows were
+BUF_BYTE_ADDRESS <- buf_next_char_len <- next_char_len <- inc_both
+<- scan_sexps_forward.  buf_next_char_len now reads the head byte
+from the mirror when BUF is the current buffer and its mirror is
+current (at or past the end the rope yields the terminating NUL,
+exactly like Z_ADDR), and keeps the gap read otherwise.
+
+Verified: syntax 100/100 and buffer 444/0/1 on the main build; the
+syntax suite's BUF_BYTE_ADDRESS census is zero (all 17 rows,
+including the UPDATE_SYNTAX_TABLE_FORWARD ones that ran through the
+same chain).
+
+Files: `src/buffer.h` (buf_next_char_len).

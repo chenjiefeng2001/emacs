@@ -2089,8 +2089,14 @@ fetch_char_advance_no_check (ptrdiff_t *charidx, ptrdiff_t *byteidx)
 INLINE int
 buf_next_char_len (struct buffer *buf, ptrdiff_t pos_byte)
 {
-  unsigned char *chp = BUF_BYTE_ADDRESS (buf, pos_byte);
-  return BYTES_BY_CHAR_HEAD (*chp);
+  /* Section 486: serve the head byte from the rope mirror when BUF is
+     the current buffer and its mirror is current (at or past the end
+     the rope yields the terminating NUL, like Z_ADDR).  */
+  int head = (buf == current_buffer
+	      && buffer_rope_is_current (current_buffer))
+    ? rope_byte_at (buffer_rope_sync (current_buffer), pos_byte - BEG_BYTE)
+    : *BUF_BYTE_ADDRESS (buf, pos_byte);
+  return BYTES_BY_CHAR_HEAD (head);
 }
 
 INLINE int
