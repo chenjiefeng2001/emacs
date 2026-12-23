@@ -19154,3 +19154,24 @@ What the attempt established, for the next round:
 Verified after the rollback: coding 9/9 again on the §496 state.
 
 Files: none (negative result; `WORKER_VM.md` records it).
+
+### 498. S2.2: in-place coding source without gap borrowing (2026-12-23)
+
+Following the section 497 finding, decode_coding_object's in-place
+branch now mirrors the encode path: del_range_2 (..., true) returns
+the deleted text as a Lisp string, which becomes coding->src_object
+with src_pos and src_pos_byte 0.  The decoder therefore reads the
+deleted text from a string -- exactly what encode already does --
+instead of BUF_GAP_END_ADDR plus negative positions.  The epilogue's
+buffer bookkeeping still uses the local src_object/dst_object, and
+coding_set_destination takes the same branch the encode path proves.
+No new allocation is introduced: the string is the deletion record
+del_range_2 already builds for undo.
+
+Verified: coding 9/0, filelock 6/0, fileio and process with only
+their documented external cases (relative-HOME, fd-setsize),
+egwalk_sendrope bad=0, and a 30 s soak with the mirror gate on
+(35068 operations, bad=0).  Both Checking configurations (MPS and
+classic GC) build and pass the suites and pin benches.
+
+Files: `src/coding.c` (decode_coding_object).

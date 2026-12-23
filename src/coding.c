@@ -8212,9 +8212,12 @@ decode_coding_object (struct coding_system *coding,
 	  TEMP_SET_PT_BOTH (from, from_byte);
 	  current_buffer->text->inhibit_shrinking = true;
 	  prepare_to_modify_buffer (from, to, NULL);
-	  del_range_2 (from, from_byte, to, to_byte, false);
-	  coding->src_pos = -chars;
-	  coding->src_pos_byte = -bytes;
+	  /* Section 498: mirror the encode path -- the deleted text is the
+	     source object, so the decoder never borrows gap addresses for
+	     an in-place conversion.  */
+	  coding->src_object = del_range_2 (from, from_byte, to, to_byte, true);
+	  coding->src_pos = 0;
+	  coding->src_pos_byte = 0;
 	}
       else
 	{
