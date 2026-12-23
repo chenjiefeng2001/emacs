@@ -3068,7 +3068,19 @@ since only regular expressions have distinguished subexpressions.  */)
 	{
 	  if (NILP (string))
 	    {
-	      c = FETCH_CHAR_AS_MULTIBYTE (pos_byte);
+	      if (buffer_rope_is_current (current_buffer))
+		{
+		  /* Section 479: read the matched text from the mirror,
+		     mirroring FETCH_CHAR_AS_MULTIBYTE (unibyte bytes are
+		     mapped like UNIBYTE_TO_CHAR).  */
+		  Lisp_Object root = buffer_rope_sync (current_buffer);
+
+		  c = rope_char_at_byte (root, pos_byte - BEG_BYTE);
+		  if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
+		    c = UNIBYTE_TO_CHAR (c);
+		}
+	      else
+		c = FETCH_CHAR_AS_MULTIBYTE (pos_byte);
 	      inc_both (&pos, &pos_byte);
 	    }
 	  else

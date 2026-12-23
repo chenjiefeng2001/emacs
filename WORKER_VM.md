@@ -18723,3 +18723,20 @@ rows are composition_compute_stop_pos (1208) and scan_for_column
 (960), the next two targets.
 
 Files: `src/editfns.c` (Fprevious_char).
+
+### 479. replace-match case analysis from the rope (2026-12-23)
+
+M2.3 extension: Freplace_match's case analysis of the matched text
+(FETCH_CHAR_AS_MULTIBYTE per character in the buffer case) now reads
+the mirror when it is current and keeps the original fetch otherwise.
+The unibyte arm is preserved exactly: rope_char_at_byte on a unibyte
+leaf returns the raw byte, which is then mapped through
+UNIBYTE_TO_CHAR, just as FETCH_CHAR_AS_MULTIBYTE does.
+
+Verified: regex-emacs 34/0, undo 19/0, marker 4/0 on the main build,
+and the extended census now reports zero hits for the regex-emacs and
+undo suites (Freplace_match was 55 and 12).  The marker suite's
+remaining rows are composition_compute_stop_pos (1208) and
+scan_for_column (960).
+
+Files: `src/search.c` (Freplace_match).
