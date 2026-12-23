@@ -2013,17 +2013,37 @@ fetch_char_advance (ptrdiff_t *charidx, ptrdiff_t *byteidx)
   int output;
   ptrdiff_t c = *charidx, b = *byteidx;
   c++;
-  unsigned char *chp = BYTE_POS_ADDR (b);
-  if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
+  if (buffer_rope_is_current (current_buffer))
     {
-      int chlen;
-      output = string_char_and_length (chp, &chlen);
-      b += chlen;
+      /* Section 483: serve the character from the rope mirror.  */
+      Lisp_Object root = buffer_rope_sync (current_buffer);
+
+      if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
+	{
+	  int chlen;
+	  output = rope_char_at_byte_and_len (root, b - BEG_BYTE, &chlen);
+	  b += chlen;
+	}
+      else
+	{
+	  output = rope_byte_at (root, b - BEG_BYTE);
+	  b++;
+	}
     }
   else
     {
-      output = *chp;
-      b++;
+      unsigned char *chp = BYTE_POS_ADDR (b);
+      if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
+	{
+	  int chlen;
+	  output = string_char_and_length (chp, &chlen);
+	  b += chlen;
+	}
+      else
+	{
+	  output = *chp;
+	  b++;
+	}
     }
   *charidx = c;
   *byteidx = b;
@@ -2039,9 +2059,16 @@ fetch_char_advance_no_check (ptrdiff_t *charidx, ptrdiff_t *byteidx)
   int output;
   ptrdiff_t c = *charidx, b = *byteidx;
   c++;
-  unsigned char *chp = BYTE_POS_ADDR (b);
   int chlen;
-  output = string_char_and_length (chp, &chlen);
+  if (buffer_rope_is_current (current_buffer))
+    /* Section 483: same, for the multibyte-only variant.  */
+    output = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+				       b - BEG_BYTE, &chlen);
+  else
+    {
+      unsigned char *chp = BYTE_POS_ADDR (b);
+      output = string_char_and_length (chp, &chlen);
+    }
   b += chlen;
   *charidx = c;
   *byteidx = b;

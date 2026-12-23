@@ -18783,3 +18783,24 @@ Verified: syntax 100/100 on the main build and the extended census
 reports no hits for the syntax suite.
 
 Files: `src/syntax.c` (prev_char_comend_first).
+
+### 483. fetch_char_advance from the rope (2026-12-23)
+
+Isolating the last extended-census row: a composite.o rebuilt with -g
+let addr2line -i show that the 1208 hits attributed to
+composition_compute_stop_pos came from fetch_char_advance (a buffer.h
+inline) inlined at composite.c:1121 -- not from composition's own
+position_record, which was already rope-backed.  Both
+fetch_char_advance and fetch_char_advance_no_check now read the mirror
+when it is current (character and length via
+rope_char_at_byte_and_len, raw byte for unibyte) and keep the gap path
+otherwise; they are shared by composite, font and xdisp callers.
+
+Verified: marker 4/0 and buffer 444/0/1 on the main build; the marker
+suite census is zero.  With this, every suite in the extended census
+(the three core ones plus search, editfns, casefiddle, syntax,
+regex-emacs, marker, textprop, undo, indent, cmds) reports zero
+BYTE_POS_ADDR hits with the mirror current.
+
+Files: `src/buffer.h` (fetch_char_advance,
+fetch_char_advance_no_check).
