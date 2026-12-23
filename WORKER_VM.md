@@ -19096,7 +19096,7 @@ of markers into buffer text.
 
 Files: none (design; `WORKER_VM.md` records it).
 
-### 496. S2.1: coding source materialized for non-in-place conversions (2026-12-23)
+### 496. S2.1: coding source materialized off the gap (2026-12-23)
 
 The first implementation stage of the section 495 design.  When a
 conversion's source is a buffer but not its destination (src_object
