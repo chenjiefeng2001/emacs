@@ -19126,3 +19126,31 @@ with the mirror gate on (32826 operations, bad=0).
 
 Files: `src/coding.h` (source_string), `src/coding.c`
 (coding_materialize_source, coding_set_source).
+
+### 497. S2.2 attempt: in-place coding source (negative) (2026-12-23)
+
+Attempted the section 495 S2.2 stage for the in-place decode path:
+copy [from,to) from the rope into a Lisp string before del_range_2
+and let coding_set_source prefer it.  Rolled back (no code kept):
+the string is GC-managed and can move while the decoder holds
+SDATA, and write-region's encode path crashed in consume_chars
+under gdb.
+
+What the attempt established, for the next round:
+- the encode in-place path already materializes: encode_coding_object
+  deletes the range with del_range_2 (..., true), stores the returned
+  deleted-text string in coding->src_object and sets src_pos to 0, so
+  its source is a string from the start;
+- the decode path is the mirror image but keeps src_object as the
+  buffer and src_pos negative, so its epilogue (destination setup,
+  marker adjustment, in-place bookkeeping) branches on that;
+  restructuring it the same way -- deleted text as the source
+  object -- is the concrete S2.2 plan, not a raw byte copy;
+- a raw copy's lifetime is best tied to the conversion's SAFE_ALLOCA
+  scope (SAFE_FREE), not to a C field (record_unwind_protect_ptr
+  accepts only xfree/igc_xfree in this tree) nor to a Lisp string
+  (movable).
+
+Verified after the rollback: coding 9/9 again on the §496 state.
+
+Files: none (negative result; `WORKER_VM.md` records it).
