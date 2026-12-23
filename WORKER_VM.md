@@ -18880,3 +18880,20 @@ including the UPDATE_SYNTAX_TABLE_FORWARD ones that ran through the
 same chain).
 
 Files: `src/buffer.h` (buf_next_char_len).
+
+### 487. Marker byte-to-char boundary check from the rope (2026-12-23)
+
+M2.4 prerequisite migration: buf_bytepos_to_charpos (marker.c) is the
+caller behind the remaining converter census rows.  Its eassert that
+BYTEPOS is not in the middle of a character read the byte with
+BUF_FETCH_BYTE; with B the current buffer and its mirror current, the
+byte now comes from the rope (rope_byte_at at BYTEPOS - BEG_BYTE),
+otherwise from the gap as before.  The eassert is only compiled when
+checking is enabled, which is where the census runs.
+
+Verified: marker 4/0 on the main build.  The BUF_BYTE_ADDRESS census
+is now zero for marker, regex-emacs and editfns; its only remaining
+row is coding_set_source (2, undo suite) -- the coding source address,
+which needs contiguous text and belongs to the storage flip itself.
+
+Files: `src/marker.c` (buf_bytepos_to_charpos).

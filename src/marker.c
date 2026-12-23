@@ -339,9 +339,14 @@ buf_bytepos_to_charpos (struct buffer *b, ptrdiff_t bytepos)
   if (best_above == best_above_byte)
     return bytepos;
 
-  /* Check bytepos is not in the middle of a character. */
+  /* Check bytepos is not in the middle of a character.  Section 487:
+     read the byte from the mirror when B is the current buffer.  */
   eassert (bytepos >= BUF_Z_BYTE (b)
-           || CHAR_HEAD_P (BUF_FETCH_BYTE (b, bytepos)));
+	   || CHAR_HEAD_P (b == current_buffer
+			   && buffer_rope_is_current (current_buffer)
+			   ? rope_byte_at (buffer_rope_sync (current_buffer),
+					   bytepos - BEG_BYTE)
+			   : BUF_FETCH_BYTE (b, bytepos)));
 
   best_below = BEG;
   best_below_byte = BEG_BYTE;
