@@ -18685,3 +18685,23 @@ by design (section 65 negative probe) and the only NONZERO-BAD line
 rope-primary write primitives.
 
 Files: none (verification pass; `WORKER_VM.md` records the result).
+
+### 477. 24-hour soak, verified (2026-12-23)
+
+The 24 h rung was rerun with the durable verdict log (section 456)
+on the build of Dec 22 09:06 (before the rope-primary write
+sections 472-474).  It completed the full 86400 s: 662000
+operations, 1324 samples, bad=0; the free-heap slope assertion
+passed (final-free 16243216, warmup minimum 8844156, tolerance
+524288) and the leaf count stayed bounded (max 59).  This is the
+first 24 h run with a captured verdict; the lost one (section 454)
+is superseded.
+
+Caveats unchanged: the slope check reads `memory-info' (host-level
+free memory), not the process heap.  Sections 461/462 added
+per-process RSS, fd-count and MPS-committed sampling to future runs;
+the RSS growth seen in section 454 still needs a run with those
+samples before it can be analyzed.  Soak ladder: 30 s, 10 min, 1 h,
+4 h and 24 h verified; 168 h still needs a dedicated host.
+
+Files: none (observation; `WORKER_VM.md` records it).
