@@ -19020,3 +19020,23 @@ by design (section 65 negative probe) and the only NONZERO-BAD line
 send-region fix or following-char.
 
 Files: none (verification pass; `WORKER_VM.md` records the result).
+
+### 494. Broad ERT health across all C suites (2026-12-23)
+
+The broad census run (section 492) also executed every remaining C
+test suite under ERT on the MPS Checking build.  Of the 36 suites
+that produced summaries, three had unexpected results, and all
+three match the external cases already documented in section 382:
+
+  comp-tests: 101 unexpected -- this build has no native compiler;
+  fileio-tests: fileio-tests--relative-HOME;
+  fns-tests: fns-tests-weak-key-removal (MPS conservative scanning).
+
+No new failures: every other suite -- including buffer, thread,
+coding, editfns, search, regex-emacs, marker, process, lread, pdumper
+users, treesit, xdisp, json, sqlite and xml -- ran with zero
+unexpected results against the rope-served, rope-primary engine.
+
+Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
