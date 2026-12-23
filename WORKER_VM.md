@@ -18926,3 +18926,15 @@ parser input and rope_from_buffer_range (the gap-to-rope bridge).
 
 Files: `src/buffer.h` (helpers), `src/editfns.c`, `src/lread.c`,
 `src/xdisp.c`.
+
+### 489. Full sweep after the accessor migrations (2026-12-23)
+
+Capstone pass on HEAD 35a6775 (after sections 485-488): all 163
+egwalk_*_run.sh runners at defaults, the full gc_cost bench, and
+fresh buffer/thread suites.  Result: 162 runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only NONZERO-BAD line
+(sweep count 164 includes gc_cost).  No regressions from the buffer
+accessor migrations.
+
+Files: none (verification pass; `WORKER_VM.md` records the result).
