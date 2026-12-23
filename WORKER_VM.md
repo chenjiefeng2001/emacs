@@ -18958,3 +18958,28 @@ is still zero on the MPS Checking build (which also builds clean).
 
 Files: `src/marker.c` (both converters), `src/buffer.c`,
 `src/buffer.h` (exported rope conversions).
+
+### 491. process-send-region: a copied span is not buffer text (2026-12-23)
+
+Found because the section 490 sweep flagged egwalk_sendrope (bad=2),
+and bisecting marker.c back to HEAD~1 made it pass again -- but the
+real root cause is older.  Fprocess_send_region copies the region out
+of the rope into malloc storage (section 332, to keep the pointer
+stable across Lisp/GC in send_process) and passed that pointer
+together with the buffer object.  send_process's encoding path then
+derives positions with PTR_BYTE_POS (buf), which is only meaningful
+for text inside the buffer: the value was garbage.  The main build
+tolerated it by accident (the gap scan clamped), while the rope
+converter of section 490 took the garbage literally, and a Checking
+build aborts at marker.c's bytepos range assertion.
+
+Fixed: the copied span is now handed over as a Lisp string
+(multibyte or unibyte according to the buffer), so send_process takes
+its string arm with valid positions and never calls PTR_BYTE_POS on
+foreign memory.  The copy is unchanged; only its tagging is.
+
+Verified: process 41 tests (37 expected, 4 skipped, 0 unexpected);
+egwalk_sendrope bad=0 on both the main and the Checking build (the
+latter previously aborted at the assertion).
+
+Files: `src/process.c` (Fprocess_send_region).

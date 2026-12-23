@@ -7008,14 +7008,23 @@ set up yet, this function will block until socket setup has completed.  */)
   /* Section 332 (M1 wiring): copy the span out of the rope
      mirror into malloc storage first -- send_process may run
      Lisp (and GC) while consuming the pointer, so neither the
-     gap address nor a fresh string's data is stable enough.  */
+     gap address nor a fresh string's data is stable enough.
+     Section 491: hand send_process a Lisp string, not a malloc'd
+     pointer tagged with the buffer -- the encoding path derives
+     positions from the pointer with PTR_BYTE_POS, which is only
+     meaningful for text inside the buffer.  */
   {
     ptrdiff_t len = end_byte - start_byte;
     unsigned char *copy = xmalloc (len > 0 ? len : 1);
     buffer_rope_copy_bytes (current_buffer, start_byte - BEG_BYTE,
 			    end_byte - BEG_BYTE, copy);
-    send_process (proc, (char *) copy, len, Fcurrent_buffer ());
+    Lisp_Object text
+      = (!NILP (BVAR (current_buffer, enable_multibyte_characters))
+	 ? make_multibyte_string ((char *) copy,
+				  XFIXNUM (end) - XFIXNUM (start), len)
+	 : make_unibyte_string ((char *) copy, len));
     xfree (copy);
+    send_process (proc, SSDATA (text), len, text);
   }
 
   return Qnil;
