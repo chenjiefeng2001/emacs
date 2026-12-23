@@ -743,7 +743,9 @@ scan_for_column (ptrdiff_t *endpos, EMACS_INT *goalcol,
 	  continue;
 	}
 
-      c = FETCH_BYTE (scan_byte);
+      /* Section 480: byte from the mirror when current (same raw-byte
+	 semantics as FETCH_BYTE).  */
+      c = BYTE_AT_BYTEPOS (scan_byte);
 
       /* See if there is a display table and it relates
 	 to this character.  */

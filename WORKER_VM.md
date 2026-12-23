@@ -18740,3 +18740,16 @@ remaining rows are composition_compute_stop_pos (1208) and
 scan_for_column (960).
 
 Files: `src/search.c` (Freplace_match).
+
+### 480. Column scanning reads bytes from the rope (2026-12-23)
+
+M2.3 extension: scan_for_column's per-character FETCH_BYTE now uses
+BYTE_AT_BYTEPOS (section 439), which keeps the exact raw-byte
+semantics and reads the mirror when it is current, the gap
+otherwise.  One line, no logic change.
+
+Verified: indent 3/0 and marker 4/0 on the main build, and the
+extended census for the marker suite drops scan_for_column (was 960),
+leaving composition_compute_stop_pos (1208) as the last row there.
+
+Files: `src/indent.c` (scan_for_column).
