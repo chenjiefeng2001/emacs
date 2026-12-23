@@ -19198,3 +19198,25 @@ documented external cases, egwalk_sendrope bad=0, and the census
 (buffer/thread/coding) still zero on the MPS Checking build.
 
 Files: `src/insdel.c` (insert_from_gap).
+
+### 500. insert-file-contents matching loop from the rope (2026-12-23)
+
+Isolated with a -g fileio.o and addr2line -i: the last fileio census
+row was BYTE_POS_ADDR at fileio.c:4767 -- FETCH_BYTE in the REPLACE
+matching loop (and the related head/tail scans).  All ten FETCH_BYTE
+uses in fileio.c (the matching loops at 4515, 4601, 4611, 4630, 4637,
+4767, 4793, 4806 and 4813, plus one in another function at 6097) now
+use BYTE_AT_BYTEPOS (section 439): identical raw-byte semantics, with
+the rope arm when the mirror is current.
+
+The remaining gap dependence of insert-file-contents is the read
+staging itself (file bytes written into the gap before decoding), which
+is a write-side staging step, not a census-visible read; converting it
+is the streaming redesign recorded in section 495 (S2.3).
+
+Verified: the build's own dump (which loads files through this path),
+fileio 19 tests with only the documented relative-HOME external case,
+and the fileio/filelock BUF_BYTE_ADDRESS census now zero on the MPS
+Checking build.
+
+Files: `src/fileio.c`.

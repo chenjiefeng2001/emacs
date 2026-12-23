@@ -4512,7 +4512,7 @@ by calling `format-decode', which see.  */)
 	  ptrdiff_t bufpos = 0;
 	  ptrdiff_t bufposlim = min (nread, same_at_end - same_at_start);
 	  while (bufpos < bufposlim
-		 && FETCH_BYTE (same_at_start) == read_buf[bufpos])
+		 && BYTE_AT_BYTEPOS (same_at_start) == read_buf[bufpos])
 	    same_at_start++, bufpos++;
 	  /* If we found a discrepancy, stop the scan.  */
 	  if (bufpos != nread)
@@ -4598,7 +4598,7 @@ by calling `format-decode', which see.  */)
 	  bufpos = nread;
 
 	  while (bufpos > 0
-		 && FETCH_BYTE (same_at_end - 1) == read_buf[bufpos - 1])
+		 && BYTE_AT_BYTEPOS (same_at_end - 1) == read_buf[bufpos - 1])
 	    same_at_end--, bufpos--;
 
 	  /* If we found a discrepancy, stop the scan.
@@ -4608,7 +4608,7 @@ by calling `format-decode', which see.  */)
 	      /* If this discrepancy is because of code conversion,
 		 we cannot use this method; giveup and try the other.  */
 	      if (same_at_end > same_at_start
-		  && FETCH_BYTE (same_at_end - 1) >= 0200
+		  && BYTE_AT_BYTEPOS (same_at_end - 1) >= 0200
 		  && ! NILP (BVAR (current_buffer, enable_multibyte_characters))
 		  && (CODING_MAY_REQUIRE_DECODING (&coding)))
 		giveup_match_end = true;
@@ -4627,14 +4627,14 @@ by calling `format-decode', which see.  */)
              character boundary.  */
 	  if (! NILP (BVAR (current_buffer, enable_multibyte_characters)))
 	    while (same_at_start > BEGV_BYTE
-		   && ! CHAR_HEAD_P (FETCH_BYTE (same_at_start)))
+		   && ! CHAR_HEAD_P (BYTE_AT_BYTEPOS (same_at_start)))
 	      same_at_start--;
 
 	  /* Extend the end of non-matching text area to multibyte
              character boundary.  */
 	  if (! NILP (BVAR (current_buffer, enable_multibyte_characters)))
 	    while (same_at_end < ZV_BYTE
-		   && ! CHAR_HEAD_P (FETCH_BYTE (same_at_end)))
+		   && ! CHAR_HEAD_P (BYTE_AT_BYTEPOS (same_at_end)))
 	      same_at_end++;
 
 	  same_at_end_charpos = BYTE_TO_CHAR (same_at_end);
@@ -4764,7 +4764,7 @@ by calling `format-decode', which see.  */)
       bufpos = 0;
       ptrdiff_t bufposlim = min (inserted, same_at_end - same_at_start);
       while (bufpos < bufposlim
-	     && FETCH_BYTE (same_at_start) == decoded[bufpos])
+	     && BYTE_AT_BYTEPOS (same_at_start) == decoded[bufpos])
 	same_at_start++, bufpos++;
 
       /* If the file matches the head of buffer completely,
@@ -4790,7 +4790,7 @@ by calling `format-decode', which see.  */)
 	 multibyte character boundary.  */
       if (! NILP (BVAR (current_buffer, enable_multibyte_characters)))
 	while (same_at_start > BEGV_BYTE
-	       && ! CHAR_HEAD_P (FETCH_BYTE (same_at_start)))
+	       && ! CHAR_HEAD_P (BYTE_AT_BYTEPOS (same_at_start)))
 	  same_at_start--;
 
       /* Scan this bufferful from the end, comparing with the Emacs
@@ -4803,14 +4803,14 @@ by calling `format-decode', which see.  */)
 		       inserted - (same_at_end - same_at_start));
       bufpos = inserted;
       while (bufposlim < bufpos
-	     && FETCH_BYTE (same_at_end - 1) == decoded[bufpos - 1])
+	     && BYTE_AT_BYTEPOS (same_at_end - 1) == decoded[bufpos - 1])
 	same_at_end--, bufpos--;
 
       /* Extend the end of non-matching text area to the next
 	 multibyte character boundary.  */
       if (! NILP (BVAR (current_buffer, enable_multibyte_characters)))
 	while (same_at_end < ZV_BYTE
-	       && ! CHAR_HEAD_P (FETCH_BYTE (same_at_end)))
+	       && ! CHAR_HEAD_P (BYTE_AT_BYTEPOS (same_at_end)))
 	  same_at_end++;
 
       same_at_end_charpos = BYTE_TO_CHAR (same_at_end);
@@ -6094,7 +6094,7 @@ e_write (int desc, Lisp_Object string, ptrdiff_t start, ptrdiff_t end,
 		  && !NILP (BVAR (current_buffer,
 				  enable_multibyte_characters)))
 		while (chunk_end_byte > start_byte
-		       && !CHAR_HEAD_P (FETCH_BYTE (chunk_end_byte)))
+		       && !CHAR_HEAD_P (BYTE_AT_BYTEPOS (chunk_end_byte)))
 		  chunk_end_byte--;
 	      coding->dst_object = Qnil;
 	      coding->dst_pos_byte = start_byte;
