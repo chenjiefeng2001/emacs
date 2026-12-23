@@ -1865,28 +1865,29 @@ determines whether case is significant or ignored.  */)
       /* When we find a mismatch, we must compare the
 	 characters, not just the bytes.  */
       int c1, c2;
+      int len;
 
       if (! NILP (BVAR (bp1, enable_multibyte_characters)))
 	{
-	  c1 = BUF_FETCH_MULTIBYTE_CHAR (bp1, i1_byte);
-	  i1_byte += buf_next_char_len (bp1, i1_byte);
+	  c1 = BUF_ROPE_CHAR (bp1, i1_byte, &len);
+	  i1_byte += len;
 	  i1++;
 	}
       else
 	{
-	  c1 = make_char_multibyte (BUF_FETCH_BYTE (bp1, i1));
+	  c1 = make_char_multibyte (BUF_ROPE_BYTE (bp1, i1));
 	  i1++;
 	}
 
       if (! NILP (BVAR (bp2, enable_multibyte_characters)))
 	{
-	  c2 = BUF_FETCH_MULTIBYTE_CHAR (bp2, i2_byte);
-	  i2_byte += buf_next_char_len (bp2, i2_byte);
+	  c2 = BUF_ROPE_CHAR (bp2, i2_byte, &len);
+	  i2_byte += len;
 	  i2++;
 	}
       else
 	{
-	  c2 = make_char_multibyte (BUF_FETCH_BYTE (bp2, i2));
+	  c2 = make_char_multibyte (BUF_ROPE_BYTE (bp2, i2));
 	  i2++;
 	}
 

@@ -2099,6 +2099,30 @@ buf_next_char_len (struct buffer *buf, ptrdiff_t pos_byte)
   return BYTES_BY_CHAR_HEAD (head);
 }
 
+/* Section 488: rope-served byte / character (with length) for any
+   buffer BUF -- the mirror when it is current for that buffer, the gap
+   otherwise.  */
+
+INLINE int
+BUF_ROPE_BYTE (struct buffer *buf, ptrdiff_t n)
+{
+  return (buffer_rope_is_current (buf)
+	  ? rope_byte_at (buffer_rope_sync (buf), n - BUF_BEG_BYTE (buf))
+	  : BUF_FETCH_BYTE (buf, n));
+}
+
+INLINE int
+BUF_ROPE_CHAR (struct buffer *buf, ptrdiff_t pos, int *lenp)
+{
+  if (buffer_rope_is_current (buf))
+    return rope_char_at_byte_and_len (buffer_rope_sync (buf),
+				      pos - BUF_BEG_BYTE (buf), lenp);
+  int c = BUF_FETCH_MULTIBYTE_CHAR (buf, pos);
+  if (lenp)
+    *lenp = buf_next_char_len (buf, pos);
+  return c;
+}
+
 INLINE int
 next_char_len (ptrdiff_t pos_byte)
 {

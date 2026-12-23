@@ -352,7 +352,8 @@ source_buffer_get (source_t *src)
     }
   else
     {
-      c = BUF_FETCH_BYTE (b, pt_byte);
+      /* Section 488: rope-served when this buffer's mirror is current.  */
+      c = BUF_ROPE_BYTE (b, pt_byte);
       if (!ASCII_CHAR_P (c))
 	c = BYTE8_TO_CHAR (c);
       pt_byte++;
@@ -391,7 +392,7 @@ source_marker_get (source_t *src)
     }
   else
     {
-      c = BUF_FETCH_BYTE (b, bytepos);
+      c = BUF_ROPE_BYTE (b, bytepos);
       if (!ASCII_CHAR_P (c))
 	c = BYTE8_TO_CHAR (c);
       bytepos++;

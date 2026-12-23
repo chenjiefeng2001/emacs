@@ -18897,3 +18897,32 @@ row is coding_set_source (2, undo suite) -- the coding source address,
 which needs contiguous text and belongs to the storage flip itself.
 
 Files: `src/marker.c` (buf_bytepos_to_charpos).
+
+### 488. Remaining non-core buffer reads from the rope (2026-12-23)
+
+M2.4 prerequisite migration of the buffer-parameterized accessor's
+remaining users outside the storage-flip core.  Two shared helpers
+were added to buffer.h: BUF_ROPE_BYTE and BUF_ROPE_CHAR (byte, and
+character with length, for any buffer BUF -- the mirror when it is
+current *for that buffer*, the gap otherwise).
+
+Migrated:
+- compare-buffer-substrings (editfns.c): both operands may be
+  non-current buffers; the multibyte arms (character + next-char
+  length) and the unibyte byte reads now go through the helpers.
+- lread.c source-buffer reads (two unibyte sites; the multibyte ones
+  were already rope-served since section 323).
+- message_log_check_duplicate (xdisp.c): it used to depend on the gap
+  not lying between the two message lines; it now copies both tails
+  through BUF_ROPE_BYTE into scratch and runs the unchanged comparison
+  and "[N times]" parse on the copies.
+
+Verified: editfns 33/0, marker 4/0 and buffer 444/0/1 on the main
+build; the BUF census stays zero for the editfns and marker suites.
+
+Remaining users of the accessor are the storage-flip core itself:
+insdel's write machinery, the coding source address, the treesit
+parser input and rope_from_buffer_range (the gap-to-rope bridge).
+
+Files: `src/buffer.h` (helpers), `src/editfns.c`, `src/lread.c`,
+`src/xdisp.c`.

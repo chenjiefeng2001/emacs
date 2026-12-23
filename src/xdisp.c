@@ -12597,27 +12597,48 @@ message_log_check_duplicate (ptrdiff_t prev_bol_byte, ptrdiff_t this_bol_byte)
   ptrdiff_t i;
   ptrdiff_t len = Z_BYTE - 1 - this_bol_byte;
   bool seen_dots = false;
-  unsigned char *p1 = BUF_BYTE_ADDRESS (current_buffer, prev_bol_byte);
-  unsigned char *p2 = BUF_BYTE_ADDRESS (current_buffer, this_bol_byte);
+  ptrdiff_t n1 = Z_BYTE - prev_bol_byte;
+  ptrdiff_t n2 = Z_BYTE - this_bol_byte;
+  USE_SAFE_ALLOCA;
+  unsigned char *p1 = SAFE_ALLOCA (n1 + 1);
+  unsigned char *p2 = SAFE_ALLOCA (n2 + 1);
+  intmax_t result = 0;
+
+  /* Section 488: copy both tails through the rope (or gap) instead of
+     depending on the gap not lying between the two lines.  */
+  for (i = 0; i < n1; i++)
+    p1[i] = BUF_ROPE_BYTE (current_buffer, prev_bol_byte + i);
+  p1[n1] = 0;
+  for (i = 0; i < n2; i++)
+    p2[i] = BUF_ROPE_BYTE (current_buffer, this_bol_byte + i);
+  p2[n2] = 0;
 
   for (i = 0; i < len; i++)
     {
       if (i >= 3 && p1[i - 3] == '.' && p1[i - 2] == '.' && p1[i - 1] == '.')
 	seen_dots = true;
       if (p1[i] != p2[i])
-	return seen_dots;
+	{
+	  result = seen_dots;
+	  goto done;
+	}
     }
   p1 += len;
   if (*p1 == '\n')
-    return 2;
+    {
+      result = 2;
+      goto done;
+    }
   if (*p1++ == ' ' && *p1++ == '[')
     {
       char *pend;
       intmax_t n = strtoimax ((char *) p1, &pend, 10);
       if (0 < n && n < INTMAX_MAX && strncmp (pend, " times]\n", 8) == 0)
-	return n + 1;
+	result = n + 1;
     }
-  return 0;
+ done:
+  SAFE_FREE ();
+  return result;
 }
 
 
