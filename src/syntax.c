@@ -782,7 +782,8 @@ prev_char_comend_first (ptrdiff_t pos, ptrdiff_t pos_byte)
 
   dec_both (&pos, &pos_byte);
   UPDATE_SYNTAX_TABLE_BACKWARD (pos);
-  c = FETCH_CHAR (pos_byte);
+  /* Section 482: same FETCH_CHAR semantics, rope when current.  */
+  c = CHAR_AT_BYTEPOS (pos_byte);
   val = SYNTAX_COMEND_FIRST (c);
   UPDATE_SYNTAX_TABLE_FORWARD (pos + 1);
   return val;

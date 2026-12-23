@@ -18753,3 +18753,33 @@ extended census for the marker suite drops scan_for_column (was 960),
 leaving composition_compute_stop_pos (1208) as the last row there.
 
 Files: `src/indent.c` (scan_for_column).
+
+### 481. self-insert reads from the rope (2026-12-23)
+
+M2.3 extension: internal_self_insert's three gap reads -- the tab
+test on the character before point, the character after point used
+for column comparison, and the newline test after auto-fill -- now
+use BYTE_AT_BYTEPOS / CHAR_AT_BYTEPOS (section 439), which keep
+their exact raw-byte / FETCH_CHAR semantics and read the mirror when
+it is current.
+
+Honest detail: the first attempt converted only the tab test and the
+census row stayed at 9, because the row is aggregated per caller,
+not per source line; converting the other two sites cleared it.
+
+Verified: cmds 4/0 on the main build and the extended census reports
+no hits for the cmds suite.
+
+Files: `src/cmds.c` (internal_self_insert).
+
+### 482. prev_char_comend_first from the rope (2026-12-23)
+
+M2.3 extension: prev_char_comend_first's FETCH_CHAR of the character
+before point is now CHAR_AT_BYTEPOS (section 439) -- same FETCH_CHAR
+semantics, rope-served when the mirror is current.  This was the last
+row of the syntax suite (32 hits).
+
+Verified: syntax 100/100 on the main build and the extended census
+reports no hits for the syntax suite.
+
+Files: `src/syntax.c` (prev_char_comend_first).

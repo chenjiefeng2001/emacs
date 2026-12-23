@@ -354,7 +354,7 @@ internal_self_insert (int c, EMACS_INT n)
 	 C2 and several characters following C2.  */
 
       /* This is the character after point.  */
-      int c2 = FETCH_CHAR (PT_BYTE);
+      int c2 = CHAR_AT_BYTEPOS (PT_BYTE);
 
       int cwidth;
 
@@ -394,7 +394,9 @@ internal_self_insert (int c, EMACS_INT n)
 		     by spaces so that the remaining text won't move.  */
 		  ptrdiff_t actual = PT_BYTE;
 		  actual -= prev_char_len (actual);
-		  if (FETCH_BYTE (actual) == '\t')
+		  /* Section 481: same raw-byte semantics, rope when
+		     current.  */
+		  if (BYTE_AT_BYTEPOS (actual) == '\t')
 		    /* Rather than add spaces, let's just keep the tab. */
 		    chars_to_delete--;
 		  else
@@ -489,7 +491,7 @@ internal_self_insert (int c, EMACS_INT n)
 	SET_PT_BOTH (PT - 1, PT_BYTE - 1);
       auto_fill_result = call0 (Qinternal_auto_fill);
       /* Test PT < ZV in case the auto-fill-function is strange.  */
-      if (c == '\n' && PT < ZV && FETCH_BYTE (PT_BYTE) == '\n')
+      if (c == '\n' && PT < ZV && BYTE_AT_BYTEPOS (PT_BYTE) == '\n')
 	SET_PT_BOTH (PT + 1, PT_BYTE + 1);
       if (!NILP (auto_fill_result))
 	hairy = 2;
