@@ -19040,3 +19040,58 @@ unexpected results against the rope-served, rope-primary engine.
 Audit only; no code changes.
 
 Files: none (audit; `WORKER_VM.md` records the result).
+
+### 495. M2.4 design: retiring the gap (2026-12-23)
+
+State: reads are rope-served across the whole C test corpus
+(section 494), replace/insert/delete are rope-first (472-474),
+and the only remaining gap users are the flip core (coding
+source, insert-file-contents staging, pdump, treesit input,
+buffer_text itself).
+
+Model.  The rope is the sole text authority.  `struct
+buffer_text' keeps its text allocation as a bounded scratch
+window around the edit point, materialized from the rope on
+demand; Z/Z_BYTE become the text length (rope-derived), not the
+allocation end.
+
+Invariants.
+  I1  rope_chars (rope) == BUF_Z - BUF_BEG and the byte count
+      likewise, at every safe point.
+  I2  No code assumes [beg,gpt)+[gap_end,z) is the whole text;
+      contiguous-text users materialize explicitly.
+  I3  Markers store positions only; bytepos is derived.
+  I4  pdump serializes the rope; restore rebuilds the window
+      before Lisp-object relocations.
+
+Subsystem policy.
+  insdel   splice the rope first (done); materialize only the
+           span the primitive's own pointer code needs.
+  coding   decode/encode against an explicit materialized span
+           owned by the coding system and released at its end;
+           in-place (src == dst) keeps the gap path to the last
+           stage.  Source text is read-only (verified: every
+           `src' is const and no coding->source write exists),
+           so a copy is semantically safe.
+  file I/O read into scratch, decode into the rope, drop the gap
+           staging.
+  pdump    dump the rope root plus geometry; rebuild the window
+           at restore.
+  display/treesit/lread  bounded materialization (already
+           line/range-wise).
+  conversions  rope-based (490).
+
+Stages, each ending green (suites of section 494, both Checking
+configurations, gap census with both traps, soak with the mirror
+gate, differential fuzz):
+  S1 rope-primary writes (done).
+  S2 explicit materialization; convert coding, file I/O, pdump.
+  S3 bound the window: cap gap_size, refill on demand for legacy
+     addresses.
+  S4 delete the gap fields; rope-only.
+
+Open risks: pointer lifetime across Lisp/GC (the frozen-relocation
+machinery exists for this); in-place coding; pdumper relocation
+of markers into buffer text.
+
+Files: none (design; `WORKER_VM.md` records it).
