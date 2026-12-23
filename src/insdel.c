@@ -1257,7 +1257,25 @@ insert_from_gap (ptrdiff_t nchars, ptrdiff_t nbytes, bool text_at_gap_tail,
   modiff_incr (&MODIFF, nchars);
   CHARS_MODIFF = MODIFF;
 
+  /* Section 499: the staged bytes' address is stable across the commit
+     (the gap only moves its counters), so it can be captured first.  */
+  unsigned char *staged = text_at_gap_tail ? GAP_END_ADDR - nbytes : GPT_ADDR;
+
   insert_from_gap_1 (nchars, nbytes, text_at_gap_tail);
+
+  /* Section 499: rope-primary commit -- the durable rope takes the
+     bytes just staged into the gap, then the mirror is marked
+     current.  */
+  if (buffer_rope_is_current (current_buffer))
+    {
+      Lisp_Object rope_middle = Qnil, rope_inserted = Qnil;
+
+      if (buffer_rope_splice_bytes (current_buffer, ins_charpos, 0,
+				    (const char *) staged, nchars, nbytes,
+				    &rope_middle, &rope_inserted))
+	buffer_rope_splice_commit (current_buffer, rope_middle, rope_inserted,
+				   ins_charpos);
+    }
 
   adjust_markers_for_insert (ins_charpos, ins_bytepos,
 			     ins_charpos + nchars, ins_bytepos + nbytes,

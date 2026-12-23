@@ -19175,3 +19175,26 @@ egwalk_sendrope bad=0, and a 30 s soak with the mirror gate on
 classic GC) build and pass the suites and pin benches.
 
 Files: `src/coding.c` (decode_coding_object).
+
+### 499. Rope-primary commit in insert_from_gap (2026-12-23)
+
+B2 continued on the decode-into-buffer path: insert_from_gap, the
+primitive that turns bytes staged in the gap into buffer text
+(produce_chars and the file-read commit), now updates the rope
+itself.  After the staged bytes become text (insert_from_gap_1), the
+rope is spliced at the insertion point from those bytes and committed
+(mirror marked current, cross-checked, replay entry from the native
+roots); a later signal_after_change for the same text dedupes.
+
+The staged address is captured before the commit because it is stable
+across it (the gap only moves its counters: for the gap-tail case the
+text ends up exactly at the new GAP_END_ADDR, otherwise GPT_ADDR stays
+the text's address).  So no new gap read is introduced, and the gap
+census stays zero.
+
+Verified: 30 s soak with the mirror gate on (21619 operations,
+bad=0), coding 9/0, filelock 6/0, fileio and process with only their
+documented external cases, egwalk_sendrope bad=0, and the census
+(buffer/thread/coding) still zero on the MPS Checking build.
+
+Files: `src/insdel.c` (insert_from_gap).
