@@ -18804,3 +18804,35 @@ BYTE_POS_ADDR hits with the mirror current.
 
 Files: `src/buffer.h` (fetch_char_advance,
 fetch_char_advance_no_check).
+
+### 484. M2.4 scope: remaining gap users after the read migration (2026-12-23)
+
+With the census at zero across thirteen suites for BYTE_POS_ADDR, the
+remaining gap dependencies are the buffer-parameterized accessors
+(BUF_BYTE_ADDRESS, BUF_FETCH_BYTE, BUF_FETCH_MULTIBYTE_CHAR) and the
+write machinery itself.  Static classification of the 28 call sites
+(grep over src/*.c and *.h; no runtime census was built for these):
+
+  insdel.c 7   the write machinery (source-buffer copies,
+               combining checks) -- rewritten as part of the
+               storage flip, not migrated around it.
+  buffer.c 3   rope_from_buffer_range, the snapshot builder:
+               reads the gap to make rope leaves.  It is the
+               bridge from gap to rope and disappears when the
+               gap does.
+  editfns.c 4  compare-buffer-substrings: two buffers, either may
+               be non-current.
+  lread.c 2    reading forms out of a buffer.
+  coding.c 1   coding source address into buffer text.
+  marker.c 1   marker bytepos maintenance.
+  treesit.c 1  parser input address.
+  xdisp.c 2    line-start addresses for display.
+
+Each needs either a rope equivalent or a redesign that does not need
+contiguous text.  Beyond these accessors, the storage flip still
+owns: pdump and file I/O staging, process output, marker bytepos
+storage, the charpos-to-bytepos cache, and struct buffer_text itself.
+
+Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
