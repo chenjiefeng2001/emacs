@@ -365,6 +365,8 @@ extern void crdt_gap_note (ptrdiff_t);
 extern int rope_char_at_byte (Lisp_Object, ptrdiff_t);
 extern int rope_char_at_byte_and_len (Lisp_Object, ptrdiff_t, int *);
 extern int rope_byte_at (Lisp_Object, ptrdiff_t);
+extern ptrdiff_t rope_char_to_byte (Lisp_Object, ptrdiff_t);
+extern ptrdiff_t rope_byte_to_char (Lisp_Object, ptrdiff_t);
 extern Lisp_Object buffer_rope_substring_bytes (struct buffer *,
 						ptrdiff_t, ptrdiff_t);
 extern void buffer_rope_copy_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,

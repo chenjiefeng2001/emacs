@@ -18938,3 +18938,23 @@ by design (section 65 negative probe) and the only NONZERO-BAD line
 accessor migrations.
 
 Files: none (verification pass; `WORKER_VM.md` records the result).
+
+### 490. Position conversion from the rope (2026-12-23)
+
+M2.4 step on a core primitive: buf_charpos_to_bytepos and
+buf_bytepos_to_charpos (marker.c) -- the CHAR_TO_BYTE / BYTE_TO_CHAR
+functions behind nearly every position computation -- now answer
+directly from the rope when the buffer's mirror is current
+(rope_char_to_byte / rope_byte_to_char on BUF_BEG-relative offsets),
+instead of scanning the gap between the nearest known points.  The
+existing cache, marker scan and interpolation path is kept for the
+non-rope case.  The bytepos boundary eassert (section 487) still runs
+first, and the unibyte shortcut is unchanged.  rope_char_to_byte and
+rope_byte_to_char are no longer static and are declared in buffer.h.
+
+Verified: marker 4/0, buffer 444/0/1, editfns 33/0, coding 9/0 and
+search 1/0 on the main build; egwalk_rxfuzz 300/300; the gap census
+is still zero on the MPS Checking build (which also builds clean).
+
+Files: `src/marker.c` (both converters), `src/buffer.c`,
+`src/buffer.h` (exported rope conversions).

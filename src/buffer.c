@@ -2542,7 +2542,7 @@ rope_write_bytes (Lisp_Object root, unsigned char **p)
    buffer has been killed.  */
 
 /* Return the byte offset of character position POS in ROOT.  */
-static ptrdiff_t
+ptrdiff_t
 rope_char_to_byte (Lisp_Object root, ptrdiff_t pos)
 {
   if (NILP (root))
@@ -2696,7 +2696,7 @@ rope_char_at_byte (Lisp_Object root, ptrdiff_t bytepos)
    byte-domain entry the section 292 class-C span sites need:
    their (pointer,length) pairs become (bytepos,length) here
    and copy out through rope_substring.  */
-static ptrdiff_t
+ptrdiff_t
 rope_byte_to_char (Lisp_Object root, ptrdiff_t bytepos)
 {
   if (NILP (root))

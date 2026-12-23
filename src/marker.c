@@ -183,6 +183,12 @@ buf_charpos_to_bytepos (struct buffer *b, ptrdiff_t charpos)
   if (best_above == best_above_byte)
     return charpos;
 
+  /* Section 490: with the rope mirror current, convert directly
+     instead of scanning the gap.  */
+  if (buffer_rope_is_current (b))
+    return BUF_BEG_BYTE (b) + rope_char_to_byte (buffer_rope_sync (b),
+						charpos - BUF_BEG (b));
+
   best_below = BEG;
   best_below_byte = BEG_BYTE;
 
@@ -347,6 +353,12 @@ buf_bytepos_to_charpos (struct buffer *b, ptrdiff_t bytepos)
 			   ? rope_byte_at (buffer_rope_sync (current_buffer),
 					   bytepos - BEG_BYTE)
 			   : BUF_FETCH_BYTE (b, bytepos)));
+
+  /* Section 490: with the rope mirror current, convert directly
+     instead of scanning the gap.  */
+  if (buffer_rope_is_current (b))
+    return BUF_BEG (b) + rope_byte_to_char (buffer_rope_sync (b),
+					   bytepos - BUF_BEG_BYTE (b));
 
   best_below = BEG;
   best_below_byte = BEG_BYTE;
