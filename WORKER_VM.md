@@ -18983,3 +18983,28 @@ egwalk_sendrope bad=0 on both the main and the Checking build (the
 latter previously aborted at the assertion).
 
 Files: `src/process.c` (Fprocess_send_region).
+
+### 492. Broad census over all C suites; following-char (2026-12-23)
+
+The census was extended to every remaining C test suite (both trap
+switches on, MPS Checking build): alloc, callint, callproc,
+character, charset, chartab, comp (186 tests), data, decompress,
+doc, emacs, eval, fileio, filelock, floatfns, fns, font, igc, image,
+inotify, json, keyboard, keymap, lcms, lread, minibuf, print,
+process, profiler, sqlite, terminal, timefns, treesit, xdisp,
+xfaces, xml.  All are at zero except:
+
+  fileio:  Finsert_file_contents 1 + 1
+  filelock: coding_set_source 2
+  keymap:  Ffollowing_char 6
+
+The fileio hits are the insert-file-contents gap shuffle (memmove of
+GAP_END_ADDR/GPT_ADDR) -- a write-staging step, not a read; it and
+coding_set_source belong to the storage flip itself.  Ffollowing_char
+was a plain FETCH_CHAR and now uses CHAR_AT_BYTEPOS (section 439),
+keeping its exact semantics.
+
+Verified: keymap 47/47 and the keymap census is zero; editfns 33/0,
+buffer 444/0/1 unchanged.
+
+Files: `src/editfns.c` (Ffollowing_char).

@@ -973,7 +973,8 @@ At the end of the buffer or accessible region, return 0.  */)
   if (PT >= ZV)
     XSETFASTINT (temp, 0);
   else
-    XSETFASTINT (temp, FETCH_CHAR (PT_BYTE));
+    /* Section 492: same FETCH_CHAR semantics, rope when current.  */
+    XSETFASTINT (temp, CHAR_AT_BYTEPOS (PT_BYTE));
   return temp;
 }
 
