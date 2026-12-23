@@ -18644,3 +18644,64 @@ the MPS Checking build; the classic-GC Checking build and its
 suites plus the writer pins pass.
 
 Files: `src/insdel.c` (del_range_2).
+
+### 475. Extended gap census beyond the three core suites (2026-12-23)
+
+The census (section 435) had only ever been run over the buffer,
+thread and coding suites.  With those at zero, it was extended to ten
+more C suites on the MPS Checking build (search, editfns,
+casefiddle, syntax, regex-emacs, marker, textprop, undo, indent,
+cmds), each run with `crdt-gap-trap' on and resolved through
+/proc/self/maps plus addr2line.
+
+Zero hits: search (1 test), editfns (33), casefiddle (12), textprop
+(3), indent (3).  Remaining live gap readers, by caller and count:
+
+  syntax-tests:      prev_char_comend_first 32
+  regex-emacs-tests: Freplace_match 55
+  marker-tests:      composition_compute_stop_pos 1208,
+                     scan_for_column 960, Fprevious_char 8
+  undo-tests:        Freplace_match 12
+  cmds-tests:        internal_self_insert 9
+
+Reading: after the engine migration the residue is no longer search or
+staging but replace-match (undo records and match substitution),
+display-side composition and column scanning, previous-char and
+self-insert.  These are the next M2.3-extension targets, in that
+order by count; the three core suites stay at zero.
+
+Audit only; no code changes.
+
+Files: none (audit; `WORKER_VM.md` records the result).
+
+### 476. Full sweep after rope-primary writes (2026-12-23)
+
+Capstone pass on HEAD fb98480 (after sections 472-475): all 163
+egwalk_*_run.sh runners at defaults, the full gc_cost bench, and
+fresh buffer/thread suites.  Result: 162 runners bad=0, gc_cost
+GCC|done, buffer 444/0/1 skipped, thread 58/0; egwalk_hybrid bad=3
+by design (section 65 negative probe) and the only NONZERO-BAD line
+(sweep count 164 includes gc_cost).  No regressions from the
+rope-primary write primitives.
+
+Files: none (verification pass; `WORKER_VM.md` records the result).
+
+### 477. 24-hour soak, verified (2026-12-23)
+
+The 24 h rung was rerun with the durable verdict log (section 456)
+on the build of Dec 22 09:06 (before the rope-primary write
+sections 472-474).  It completed the full 86400 s: 662000
+operations, 1324 samples, bad=0; the free-heap slope assertion
+passed (final-free 16243216, warmup minimum 8844156, tolerance
+524288) and the leaf count stayed bounded (max 59).  This is the
+first 24 h run with a captured verdict; the lost one (section 454)
+is superseded.
+
+Caveats unchanged: the slope check reads `memory-info' (host-level
+free memory), not the process heap.  Sections 461/462 added
+per-process RSS, fd-count and MPS-committed sampling to future runs;
+the RSS growth seen in section 454 still needs a run with those
+samples before it can be analyzed.  Soak ladder: 30 s, 10 min, 1 h,
+4 h and 24 h verified; 168 h still needs a dedicated host.
+
+Files: none (observation; `WORKER_VM.md` records it).
