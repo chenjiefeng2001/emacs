@@ -987,12 +987,28 @@ At the beginning of the buffer or accessible region, return 0.  */)
     XSETFASTINT (temp, 0);
   else if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
     {
-      ptrdiff_t pos = PT_BYTE;
-      pos -= prev_char_len (pos);
-      XSETFASTINT (temp, FETCH_CHAR (pos));
+      if (buffer_rope_is_current (current_buffer))
+	{
+	  /* Section 478: decode the character ending at point from the
+	     rope mirror (leaves split at character boundaries).  */
+	  Lisp_Object root = buffer_rope_sync (current_buffer);
+	  ptrdiff_t end = PT_BYTE - BEG_BYTE;
+	  ptrdiff_t start = end - 1;
+	  int len;
+
+	  while (start > 0 && !CHAR_HEAD_P (rope_byte_at (root, start)))
+	    start--;
+	  XSETFASTINT (temp, rope_char_at_byte_and_len (root, start, &len));
+	}
+      else
+	{
+	  ptrdiff_t pos = PT_BYTE;
+	  pos -= prev_char_len (pos);
+	  XSETFASTINT (temp, FETCH_CHAR (pos));
+	}
     }
   else
-    XSETFASTINT (temp, FETCH_BYTE (PT_BYTE - 1));
+    XSETFASTINT (temp, BYTE_AT_BYTEPOS (PT_BYTE - 1));
   return temp;
 }
 

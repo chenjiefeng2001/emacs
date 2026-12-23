@@ -18705,3 +18705,21 @@ samples before it can be analyzed.  Soak ladder: 30 s, 10 min, 1 h,
 4 h and 24 h verified; 168 h still needs a dedicated host.
 
 Files: none (observation; `WORKER_VM.md` records it).
+
+### 478. preceding-char served from the rope (2026-12-23)
+
+M2.3 extension, first site from the section 475 list: Fprevious_char
+(`preceding-char') read the gap twice in the multibyte case
+(prev_char_len then FETCH_CHAR) and once in the unibyte case
+(FETCH_BYTE).  When the mirror is current it now decodes the
+character ending at point from the rope (scan back to the head byte,
+then rope_char_at_byte_and_len -- leaves split at character
+boundaries), keeps the original gap path otherwise, and uses the
+section 439 BYTE_AT_BYTEPOS helper for the unibyte read.
+
+Verified: marker-tests 4/0 on the main build, and the extended census
+no longer lists Fprevious_char (was 8); the marker suite's remaining
+rows are composition_compute_stop_pos (1208) and scan_for_column
+(960), the next two targets.
+
+Files: `src/editfns.c` (Fprevious_char).
