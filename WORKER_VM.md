@@ -19245,3 +19245,16 @@ operations, bad=0), and the census still zero on the MPS Checking
 build.
 
 Files: `src/fileio.c` (Finsert_file_contents decode step).
+
+### 502. S2.3a: remove dead decode_coding_gap (2026-12-24)
+
+decode_coding_gap now has no callers (section 501 routes file decoding
+through decode_coding_object with a string source). It is removed from
+coding.c and coding.h, along with its stale buffer.h comment
+reference. The removal is a pure deletion: no behavioural change.
+
+Verified: coding.o, buffer.o, fileio.o and insdel.o compile cleanly on
+the MPS Checking configuration (-O2 -g, all warnings). Full ERT/Census
+re-run deferred due build-tree bootstrap harness issue.
+
+Files: src/coding.c, src/coding.h, src/buffer.h.

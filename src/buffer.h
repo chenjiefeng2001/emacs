@@ -298,8 +298,8 @@ struct buffer_text
     struct Lisp_Marker *markers;
 # endif
 
-    /* Usually false.  Temporarily true in decode_coding_gap to
-       prevent Fgarbage_collect from shrinking the gap and losing
+    /* Usually false.  Temporarily true while decoding in place from the
+       gap to prevent Fgarbage_collect from shrinking the gap and losing
        not-yet-decoded bytes.  */
     bool_bf inhibit_shrinking : 1;
 
