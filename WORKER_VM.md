@@ -19258,3 +19258,23 @@ the MPS Checking configuration (-O2 -g, all warnings). Full ERT/Census
 re-run deferred due build-tree bootstrap harness issue.
 
 Files: src/coding.c, src/coding.h, src/buffer.h.
+
+### 503. S2.3b: insert-file-contents no longer grows the gap (2026-12-24)
+
+Finsert_file_contents now stages file bytes in a bounded heap buffer
+(staged_buf) instead of make_gap(file_size) plus reading into the
+gap. The read loop fills staged_buf in bounded chunks; the no-conversion
+path inserts from staged_buf via insert_1_both, and the decoding path
+builds its source string from staged_buf. The REPLACE head/tail scans
+still use the bounded read_buf. The auto-coding detection path inserts
+from staged_buf and relies on decide_coding_unwind to move bytes back.
+
+This removes the file-sized gap staging from the read path; peak
+temporary memory is now one file-sized staging buffer rather than a gap
+plus a full copy.
+
+Verified: fileio.o compiles cleanly on the MPS Checking configuration
+(-O2 -g, all warnings). Full ERT/Census re-run deferred due the
+build-tree bootstrap harness issue in this environment.
+
+Files: src/fileio.c.

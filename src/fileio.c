@@ -4898,16 +4898,14 @@ by calling `format-decode', which see.  */)
 
   move_gap_both (PT, PT_BYTE);
 
-  /* Ensure the gap is at least one byte larger than needed for the
-     estimated insertion, so that in the usual case we read
-     without reallocating.  */
-  off_t inserted_estimate = likely_end - beg_offset;
-  if (GAP_SIZE <= inserted_estimate)
+  /* Stage the file bytes in a bounded heap buffer instead of growing
+     the buffer gap to the whole file size.  */
+  char *staged_buf = NULL;
+  if (total > 0)
     {
-      ptrdiff_t growth;
-      if (ckd_sub (&growth, inserted_estimate, GAP_SIZE - 1))
+      if (total > PTRDIFF_MAX - 1)
 	buffer_overflow ();
-      make_gap (growth);
+      staged_buf = xmalloc (total + 1);
     }
 
   /* Total bytes inserted.  */
@@ -4916,23 +4914,11 @@ by calling `format-decode', which see.  */)
   /* Here, we don't do code conversion in the loop.  It is done below,
      after all data are read into the buffer.  */
   {
-    ptrdiff_t gap_size = GAP_SIZE;
-
     while (inserted < total)
       {
-	char *buf;
-	ptrdiff_t bufsize, this;
-	if (gap_size < total - inserted && gap_size < sizeof read_buf)
-	  {
-	    buf = read_buf;
-	    bufsize = sizeof read_buf;
-	  }
-	else
-	  {
-	    buf = (char *) BEG_ADDR + PT_BYTE - BEG_BYTE + inserted;
-	    bufsize = min (gap_size, INSERT_READ_SIZE_MAX);
-	  }
-	bufsize = min (bufsize, total - inserted);
+	char *buf = staged_buf + inserted;
+	ptrdiff_t bufsize = min (INSERT_READ_SIZE_MAX, total - inserted);
+	ptrdiff_t this;
 
 	if (!regular)
 	  {
@@ -4944,7 +4930,7 @@ by calling `format-decode', which see.  */)
 	       to be signaled after decoding the text we read.
 	       This way, we do not lose any data read.  */
 	    union read_non_regular data
-	      = {{fd, buf == read_buf ? buf : NULL, inserted, bufsize}};
+	      = {{fd, buf, inserted, bufsize}};
 	    nbytes = internal_condition_case_1
 	      (read_non_regular, make_pointer_integer (&data),
 	       Qerror, read_non_regular_quit);
@@ -4959,10 +4945,7 @@ by calling `format-decode', which see.  */)
 	    this = number;
 	  }
 	else
-	  /* Allow quitting out of the actual I/O.  We don't make text
-	     part of the buffer until all the reading is done, so a
-	     C-g here doesn't do any harm: though the data read are discarded,
-	     the original data is still in the input file.  */
+	  /* Allow quitting out of the actual I/O.  */
 	  {
 	    this = emacs_fd_read (fd, buf, bufsize);
 	    if (this < 0)
@@ -4975,21 +4958,6 @@ by calling `format-decode', which see.  */)
 	    break;
 	  }
 
-	if (buf == read_buf)
-	  {
-	    if (gap_size < this)
-	      {
-		/* Size estimate was low.  Make the gap at least 50% larger,
-		   and big enough so that the next loop iteration will
-		   use the gap directly instead of copying via read_buf.  */
-		make_gap (max (GAP_SIZE >> 1,
-			       this - gap_size + sizeof read_buf));
-		gap_size = GAP_SIZE - inserted;
-	      }
-	    memcpy (BEG_ADDR + PT_BYTE - BEG_BYTE + inserted,
-		    read_buf, this);
-	  }
-	gap_size -= this;
 	inserted += this;
       }
   }
@@ -5012,6 +4980,9 @@ by calling `format-decode', which see.  */)
 
   if (0 < read_quit)
     report_file_errno ("Read error", orig_filename, read_quit);
+
+  if (staged_buf)
+    xfree (staged_buf);
 
  notfound:
 
@@ -5046,7 +5017,7 @@ by calling `format-decode', which see.  */)
 	  record_unwind_protect (decide_coding_unwind, unwind_data);
 
           /* Make the text read part of the buffer.  */
-          insert_from_gap_1 (inserted, inserted, false);
+          insert_1_both (staged_buf, inserted, inserted, 0, 0, 0);
 
 	  if (inserted > 0 && ! NILP (Vset_auto_coding_function))
 	    {
@@ -5111,9 +5082,7 @@ by calling `format-decode', which see.  */)
          the buffer, instead of moving them to the gap tail and decoding
          in place.  The staged text costs one temporary copy.  */
       Lisp_Object staged
-        = make_unibyte_string ((char *) BUF_BYTE_ADDRESS (current_buffer,
-                                                          PT_BYTE),
-                               inserted);
+        = make_unibyte_string (staged_buf, inserted);
       ptrdiff_t opoint = PT;
       decode_coding_object (&coding, staged, 0, 0, inserted, inserted,
                             Fcurrent_buffer ());
@@ -5124,7 +5093,7 @@ by calling `format-decode', which see.  */)
     {
       /* Make the text read part of the buffer.  */
       eassert (NILP (BVAR (current_buffer, enable_multibyte_characters)));
-      insert_from_gap_1 (inserted, inserted, false);
+      insert_1_both (staged_buf, inserted, inserted, 0, 0, 0);
 
       invalidate_buffer_caches (current_buffer, PT, PT + inserted);
       adjust_after_insert (PT, PT_BYTE, PT + inserted, PT_BYTE + inserted,
