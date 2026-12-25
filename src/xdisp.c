@@ -30109,6 +30109,35 @@ display_count_lines (ptrdiff_t start_byte,
 	  start_byte += ceiling_addr - base;
 	}
     }
+  else if (buffer_rope_is_current (current_buffer))
+    {
+      /* Section 506: backward line scan through rope leaves.  */
+      Lisp_Object root = buffer_rope_sync (current_buffer);
+
+      while (start_byte > limit_byte)
+	{
+	  struct crdt_rope_biter it;
+	  crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
+	  while (it.bytepos > limit_byte - BEG_BYTE)
+	    {
+	      int ch = crdt_rope_biter_prev (&it);
+	      if (ch < 0)
+		break;
+	      if (it.bytepos + BEG_BYTE < limit_byte)
+		break;
+	      if (ch == '\n' || (selective_display && ch == 015))
+		{
+		  if (++count == 0)
+		    {
+		      start_byte = it.bytepos + BEG_BYTE + 1;
+		      *byte_pos_ptr = start_byte;
+		      return - orig_count - 1;
+		    }
+		}
+	    }
+	  start_byte = limit_byte;
+	}
+    }
   else
     {
       while (start_byte > limit_byte)

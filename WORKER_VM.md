@@ -19311,3 +19311,18 @@ Verified: treesit.o compiles cleanly on the MPS Checking configuration
 bootstrap issue recorded in section 504.
 
 Files: src/treesit.c.
+
+### 506. S2.5: backward display line scan from rope (2026-12-26)
+
+display_count_lines already had a rope path for positive counts. The
+negative-count path (used when motion moves backward over lines) now
+also scans the rope mirror: it walks characters backward with
+crdt_rope_biter_prev, counting newline (and CR under selective display)
+and stopping at limit_byte. The gap-pointer loop remains only as the
+fallback when the mirror is not current, matching the positive path.
+
+Verified: xdisp.o compiles cleanly on the MPS Checking configuration
+(-O2 -g, all warnings). Full display suite re-run deferred due the
+build-tree bootstrap issue recorded in section 504.
+
+Files: src/xdisp.c.
