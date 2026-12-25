@@ -19421,3 +19421,19 @@ rounded down to the enclosing character boundary with
 rope_byte_to_char/rope_char_to_byte.
 
 Files: src/search.c.
+
+### 513. Clean WSL build and 49-suite sweep (2026-12-26)
+
+A fresh WSL worktree at b59b6bdc93b (MPS Checking,
+--enable-checking=yes,glyphs) now completes a full make, including the
+dump and Lisp compilation. The 49 C test suites were then run; every
+suite reports 0 unexpected except the three documented external cases:
+comp-tests (no native compiler), fileio-tests (relative-HOME), and
+process-tests (fd-setsize). fns-tests retains its known MPS
+weak-key-removal case. The 30 s mirror-gate soak passes with 55188
+operations and bad=0.
+
+The 72h soak still needs to be re-run on this clean build; section 504
+remains the record of the earlier MPS arena assertion.
+
+Files: none (verification record).
