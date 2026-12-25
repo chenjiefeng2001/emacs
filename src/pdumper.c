@@ -3007,6 +3007,11 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
 # error "buffer_text changed. See CHECK_STRUCTS comment in config.h."
 #endif
 
+  /* Section 509: make the rope authoritative before copying the
+     buffer struct, so the dumped rope fields are current.  */
+  if (BUFFER_LIVE_P (in_buffer))
+    buffer_rope_sync ((struct buffer *) in_buffer);
+
   struct buffer munged_buffer = *in_buffer;
   struct buffer *buffer = &munged_buffer;
 
@@ -3048,7 +3053,6 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
         {
           /* Section 509: serialize the rope, not the raw window.
              The text allocation is rebuilt from the rope at restore.  */
-          buffer_rope_sync (buffer);
           dump_push (&ctx->dump_relocs[LATE_RELOCS],
 		     list2 (make_fixnum (RELOC_BUFFER),
 			    dump_off_to_lisp (ctx->obj_offset)));

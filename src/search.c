@@ -309,7 +309,13 @@ looking_at_window (struct re_pattern_buffer *bufp, bool regs_p,
     }
   w_end = min (w_end, stop_abs);
   if (w_end - pos_abs > 8192)
-    w_end = pos_abs + 8192;
+    {
+      w_end = pos_abs + 8192;
+      /* Keep the window end at a character boundary: the rope copy
+         helper works in whole characters.  */
+      ptrdiff_t end_char = rope_byte_to_char (root, w_end - BEG_BYTE);
+      w_end = BEG_BYTE + rope_char_to_byte (root, end_char);
+    }
   if (w_end <= pos_abs)
     return false;
 

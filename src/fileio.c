@@ -4053,6 +4053,13 @@ xlseek (emacs_fd fd, off_t pos, int whence, Lisp_Object filename)
 /* FIXME: insert-file-contents should be split with the top-level moved to
    Elisp and only the core kept in C.  */
 
+/* No-op unwind action used to keep a local Lisp string rooted.  */
+static void
+ignore_unwind (Lisp_Object arg)
+{
+  (void) arg;
+}
+
 DEFUN ("insert-file-contents", Finsert_file_contents, Sinsert_file_contents,
        1, 5, 0,
        doc: /* Insert contents of file FILENAME after point.
@@ -4113,6 +4120,8 @@ by calling `format-decode', which see.  */)
   bool regular;
   int save_errno = 0;
   char read_buf[min (+MAX_ALLOCA, +INSERT_READ_SIZE_MAX)];
+  char *staged_buf = NULL;
+  ptrdiff_t staged_cap = 0;
   struct coding_system coding;
   bool replace_handled = false;
   bool set_coding_system = false;
@@ -4898,15 +4907,8 @@ by calling `format-decode', which see.  */)
 
   move_gap_both (PT, PT_BYTE);
 
-  /* Stage the file bytes in a bounded heap buffer instead of growing
+  /* Stage the file bytes in a growing heap buffer instead of growing
      the buffer gap to the whole file size.  */
-  char *staged_buf = NULL;
-  if (total > 0)
-    {
-      if (total > PTRDIFF_MAX - 1)
-	buffer_overflow ();
-      staged_buf = xmalloc (total + 1);
-    }
 
   /* Total bytes inserted.  */
   inserted = 0;
@@ -4916,9 +4918,27 @@ by calling `format-decode', which see.  */)
   {
     while (inserted < total)
       {
-	char *buf = staged_buf + inserted;
-	ptrdiff_t bufsize = min (INSERT_READ_SIZE_MAX, total - inserted);
+	off_t remaining = total - inserted;
+	ptrdiff_t bufsize = (remaining < INSERT_READ_SIZE_MAX
+			     ? (ptrdiff_t) remaining
+			     : INSERT_READ_SIZE_MAX);
+	ptrdiff_t need = inserted + bufsize;
 	ptrdiff_t this;
+
+	if (need > staged_cap)
+	  {
+	    ptrdiff_t doubled
+	      = staged_cap + min (staged_cap, PTRDIFF_MAX - staged_cap);
+	    ptrdiff_t new_cap = max (need, max (doubled,
+						(ptrdiff_t) INSERT_READ_SIZE_MAX));
+	    if (new_cap > PTRDIFF_MAX - 1)
+	      new_cap = PTRDIFF_MAX - 1;
+	    if (new_cap < need)
+	      buffer_overflow ();
+	    staged_buf = xrealloc (staged_buf, new_cap + 1);
+	    staged_cap = new_cap;
+	  }
+	char *buf = staged_buf + inserted;
 
 	if (!regular)
 	  {
@@ -4981,9 +5001,6 @@ by calling `format-decode', which see.  */)
   if (0 < read_quit)
     report_file_errno ("Read error", orig_filename, read_quit);
 
-  if (staged_buf)
-    xfree (staged_buf);
-
  notfound:
 
   if (NILP (coding_system))
@@ -5017,7 +5034,11 @@ by calling `format-decode', which see.  */)
 	  record_unwind_protect (decide_coding_unwind, unwind_data);
 
           /* Make the text read part of the buffer.  */
-          insert_1_both (staged_buf, inserted, inserted, 0, 0, 0);
+          move_gap_both (PT, PT_BYTE);
+          if (GAP_SIZE < inserted)
+            make_gap (inserted - GAP_SIZE);
+          memcpy (GPT_ADDR, staged_buf, inserted);
+          insert_from_gap_1 (inserted, inserted, false);
 
 	  if (inserted > 0 && ! NILP (Vset_auto_coding_function))
 	    {
@@ -5083,17 +5104,22 @@ by calling `format-decode', which see.  */)
          in place.  The staged text costs one temporary copy.  */
       Lisp_Object staged
         = make_unibyte_string (staged_buf, inserted);
-      ptrdiff_t opoint = PT;
-      decode_coding_object (&coding, staged, 0, 0, inserted, inserted,
-                            Fcurrent_buffer ());
-      inserted = PT - opoint;
+      specpdl_ref staged_count = SPECPDL_INDEX ();
+      record_unwind_protect (ignore_unwind, staged);
+      decode_coding_string_to_buffer (&coding, staged, inserted);
+      unbind_to (staged_count, Qnil);
+      inserted = coding.produced_char;
       coding_system = CODING_ID_NAME (coding.id);
     }
   else if (inserted > 0)
     {
       /* Make the text read part of the buffer.  */
       eassert (NILP (BVAR (current_buffer, enable_multibyte_characters)));
-      insert_1_both (staged_buf, inserted, inserted, 0, 0, 0);
+      move_gap_both (PT, PT_BYTE);
+      if (GAP_SIZE < inserted)
+	make_gap (inserted - GAP_SIZE);
+      memcpy (GPT_ADDR, staged_buf, inserted);
+      insert_from_gap_1 (inserted, inserted, false);
 
       invalidate_buffer_caches (current_buffer, PT, PT + inserted);
       adjust_after_insert (PT, PT_BYTE, PT + inserted, PT_BYTE + inserted,
@@ -5297,6 +5323,9 @@ by calling `format-decode', which see.  */)
     invalidate_region_cache (current_buffer,
                              current_buffer->newline_cache,
                              PT - BEG, Z - PT - inserted);
+
+  if (staged_buf)
+    xfree (staged_buf);
 
   if (read_quit)
     quit ();

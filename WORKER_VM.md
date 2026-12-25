@@ -19373,3 +19373,51 @@ Verified: buffer.o and pdumper.o compile cleanly in both the MPS
 Checking and classic-GC Checking configurations (-O2 -g).
 
 Files: src/buffer.c, src/buffer.h, src/pdumper.c.
+
+### 510. S2.3b corrected: staged_buf lifetime and string decode (2026-12-26)
+
+The first S2.3b implementation was not bootstrappable. Three issues
+were found with a clean WSL build and fixed:
+
+- staged_buf/staged_cap were declared after the early goto notfound,
+  so the goto skipped their initialization and the epilogue called
+  xfree on an uninitialized pointer. They are now initialized at the
+  top of Finsert_file_contents.
+- Reading into a file-sized xmalloc used total, which is
+  TYPE_MAXIMUM(off_t) for regular files with no END argument. The
+  staging buffer now grows on demand in bounded read chunks.
+- The auto-coding and no-conversion paths need the staged bytes in the
+  gap for insert_from_gap_1 and adjust_after_insert; they now copy the
+  staged bytes into the gap and commit there. Decoding uses the new
+  decode_coding_string_to_buffer, which mirrors decode_coding_gap with
+  an explicit unibyte string source; the source string is rooted over
+  the call.
+
+Verified in a clean WSL worktree (/home/chenjiefeng/emacs-fresh,
+MPS Checking, --enable-checking=yes,glyphs): full make completes,
+coding 9/0, filelock 6/0, fileio and process only their documented
+external cases, buffer 443/0 (1 skipped), search 1/0, editfns 33/0,
+and a 30 s mirror-gate soak passes (55188 operations, bad=0).
+
+Files: src/fileio.c, src/coding.c, src/coding.h.
+
+### 511. S2.4 corrected: sync rope before copying the buffer (2026-12-26)
+
+dump_buffer copies the buffer struct into a stack munged_buffer before
+dumping fields. The rope sync was originally done after that copy, so
+the dumped own_text still had the old rope_valid=0 and the restore
+RELOC_BUFFER assertion fired. The sync now runs on in_buffer before
+munged_buffer is copied.
+
+Files: src/pdumper.c.
+
+### 512. looking-at rope window end at char boundary (2026-12-26)
+
+The bounded looking-at window truncates to 8192 bytes. That truncation
+could land inside a multibyte character, so buffer_rope_copy_bytes
+received a non-character-boundary byte range and its p == dst + (to -
+from) assertion fired during a clean build. The window end is now
+rounded down to the enclosing character boundary with
+rope_byte_to_char/rope_char_to_byte.
+
+Files: src/search.c.

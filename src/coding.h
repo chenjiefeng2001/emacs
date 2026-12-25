@@ -715,6 +715,8 @@ extern Lisp_Object make_string_from_utf8 (const char *, ptrdiff_t);
 extern void decode_coding_object (struct coding_system *,
                                   Lisp_Object, ptrdiff_t, ptrdiff_t,
                                   ptrdiff_t, ptrdiff_t, Lisp_Object);
+extern void decode_coding_string_to_buffer (struct coding_system *,
+					   Lisp_Object, ptrdiff_t);
 extern void encode_coding_object (struct coding_system *,
                                   Lisp_Object, ptrdiff_t, ptrdiff_t,
                                   ptrdiff_t, ptrdiff_t, Lisp_Object);

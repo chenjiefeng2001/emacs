@@ -7998,6 +7998,62 @@ coding_restore_undo_list (Lisp_Object arg)
   bset_undo_list (buf, undo_list);
 }
 
+/* Decode BYTES bytes of the unibyte string SRC into the current buffer
+   at point, using CODING.  The source is an explicit string rather than
+   the gap tail.  */
+void
+decode_coding_string_to_buffer (struct coding_system *coding,
+                                Lisp_Object src, ptrdiff_t bytes)
+{
+  specpdl_ref count = SPECPDL_INDEX ();
+  Lisp_Object attrs;
+
+  coding->src_object = src;
+  coding->src_chars = bytes;
+  coding->src_bytes = bytes;
+  coding->src_pos = 0;
+  coding->src_pos_byte = 0;
+  coding->src_multibyte = false;
+  coding->dst_object = Fcurrent_buffer ();
+  coding->dst_pos = PT;
+  coding->dst_pos_byte = PT_BYTE;
+  eassert (coding->dst_multibyte
+           == !NILP (BVAR (current_buffer, enable_multibyte_characters)));
+
+  coding->head_ascii = -1;
+  coding->detected_utf8_bytes = coding->detected_utf8_chars = -1;
+  coding->eol_seen = 0;
+  if (CODING_REQUIRE_DETECTION (coding))
+    detect_coding (coding);
+  attrs = CODING_ID_ATTRS (coding->id);
+
+  code_conversion_save (0, 0);
+  coding->mode |= CODING_MODE_LAST_BLOCK;
+  current_buffer->text->inhibit_shrinking = 1;
+  decode_coding (coding);
+  current_buffer->text->inhibit_shrinking = 0;
+
+  if (! NILP (CODING_ATTR_POST_READ (attrs)))
+    {
+      ptrdiff_t prev_Z = Z, prev_Z_BYTE = Z_BYTE;
+      Lisp_Object val;
+      Lisp_Object undo_list = BVAR (current_buffer, undo_list);
+      specpdl_ref count1 = SPECPDL_INDEX ();
+
+      record_unwind_protect (coding_restore_undo_list,
+                             Fcons (undo_list, Fcurrent_buffer ()));
+      bset_undo_list (current_buffer, Qt);
+      TEMP_SET_PT_BOTH (coding->dst_pos, coding->dst_pos_byte);
+      val = calln (CODING_ATTR_POST_READ (attrs),
+                   make_fixnum (coding->produced_char));
+      CHECK_FIXNAT (val);
+      coding->produced_char += Z - prev_Z;
+      coding->produced += Z_BYTE - prev_Z_BYTE;
+      unbind_to (count1, Qnil);
+    }
+  unbind_to (count, Qnil);
+}
+
 /* Decode the text in the range FROM/FROM_BYTE and TO/TO_BYTE in
    SRC_OBJECT into DST_OBJECT by coding context CODING.
 
