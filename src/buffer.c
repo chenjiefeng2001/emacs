@@ -2761,6 +2761,36 @@ buffer_rope_substring_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to)
 			 rope_byte_to_char (root, to), mb);
 }
 
+/* Section 509: fill B's already-allocated gap text from the rope.
+   Used by pdumper restore to rebuild the window without serializing
+   the raw text.  The gap layout and lengths must already match.  */
+void
+buffer_rope_fill_text (struct buffer *b)
+{
+  if (!buffer_rope_is_current (b))
+    emacs_abort ();
+  Lisp_Object root = b->text->rope;
+  ptrdiff_t total_chars = rope_chars (root);
+  ptrdiff_t total_bytes = rope_bytes (root);
+  ptrdiff_t gap_off = BUF_GPT_BYTE (b) - BUF_BEG_BYTE (b);
+  ptrdiff_t gap_size = BUF_GAP_SIZE (b);
+
+  eassert (total_chars == BUF_Z (b) - BUF_BEG (b));
+  eassert (total_bytes == BUF_Z_BYTE (b) - BUF_BEG_BYTE (b));
+  eassert (0 <= gap_off && gap_off <= total_bytes);
+  ptrdiff_t gap_char = rope_byte_to_char (root, gap_off);
+  unsigned char *p = b->text->beg;
+  rope_write_range (root, 0, gap_char, &p);
+  eassert (p == b->text->beg + gap_off);
+  p = b->text->beg + gap_off + gap_size;
+  rope_write_range (root, gap_char, total_chars, &p);
+  eassert (p == b->text->beg + gap_off + gap_size
+	   + (total_bytes - gap_off));
+  if (gap_size > 0)
+    memset (b->text->beg + gap_off, 0, gap_size);
+  b->text->beg[total_bytes + gap_size] = '\0';
+}
+
 /* Section 332 (M1 wiring): copy bytes [FROM,TO) of B's synced
    rope into caller DST (room for TO-FROM bytes).  For callees
    that consume a raw pointer while Lisp may run (process

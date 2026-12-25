@@ -19353,3 +19353,23 @@ Verified: buffer.o compiles cleanly on the MPS Checking configuration
 (-O2 -g, all warnings).
 
 Files: src/buffer.c.
+
+### 509. S2.4: pdump serializes the rope, rebuilds the window (2026-12-26)
+
+pdump no longer writes the raw buffer text window into the cold
+section. dump_buffer calls buffer_rope_sync for every live buffer so
+the rope root is current, and registers a RELOC_BUFFER late relocation
+for all builds (not only MPS). The COLD_OP_BUFFER path and
+dump_cold_buffer are removed; own_text.beg is dumped as NULL.
+
+At restore, RELOC_BUFFER allocates the text window with
+enlarge_buffer_text and fills it from the serialized rope through the
+new buffer_rope_fill_text helper, which asserts the rope is current,
+writes the two sides of the gap with rope_write_range, zeroes the gap,
+and terminates the text. MPS marker resurrection still runs right after
+the fill.
+
+Verified: buffer.o and pdumper.o compile cleanly in both the MPS
+Checking and classic-GC Checking configurations (-O2 -g).
+
+Files: src/buffer.c, src/buffer.h, src/pdumper.c.

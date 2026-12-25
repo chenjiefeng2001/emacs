@@ -371,6 +371,7 @@ extern Lisp_Object buffer_rope_substring_bytes (struct buffer *,
 						ptrdiff_t, ptrdiff_t);
 extern void buffer_rope_copy_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,
 				    unsigned char *);
+extern void buffer_rope_fill_text (struct buffer *);
 /* Section 327 (M1 wiring): rope byte iterator state,
    exported for walk-style readers (search.c).  Seek
    descends O(depth); next/prev step O(1) within a leaf

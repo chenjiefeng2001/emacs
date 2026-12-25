@@ -189,8 +189,8 @@ enum dump_reloc_type
     RELOC_NATIVE_COMP_UNIT,
     RELOC_NATIVE_SUBR,
     RELOC_BIGNUM,
-#ifdef HAVE_MPS
     RELOC_BUFFER,
+#ifdef HAVE_MPS
     RELOC_CHARSET_CODE_SPACE_MASK,
     RELOC_CHARSET_TABLE,
 #endif
@@ -466,7 +466,6 @@ enum cold_op
     COLD_OP_OBJECT,
     COLD_OP_STRING,
     COLD_OP_CHARSET,
-    COLD_OP_BUFFER,
     COLD_OP_BIGNUM,
     COLD_OP_NATIVE_SUBR,
   };
@@ -3047,15 +3046,12 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
 
       if (BUFFER_LIVE_P (buffer))
         {
-          dump_field_fixup_later (ctx, out, buffer, &buffer->own_text.beg);
-	  dump_remember_cold_op (ctx, COLD_OP_BUFFER,
-				 make_lisp_ptr ((void *) in_buffer,
-						Lisp_Vectorlike));
-#ifdef HAVE_MPS
-	  dump_push (&ctx->dump_relocs[LATE_RELOCS],
+          /* Section 509: serialize the rope, not the raw window.
+             The text allocation is rebuilt from the rope at restore.  */
+          buffer_rope_sync (buffer);
+          dump_push (&ctx->dump_relocs[LATE_RELOCS],
 		     list2 (make_fixnum (RELOC_BUFFER),
 			    dump_off_to_lisp (ctx->obj_offset)));
-#endif
         }
       else
         eassert (buffer->own_text.beg == NULL);
@@ -3793,37 +3789,6 @@ dump_cold_charsets (struct dump_context *ctx, Lisp_Object *cold_queue,
 #endif
 
 static void
-dump_cold_buffer (struct dump_context *ctx, Lisp_Object data)
-{
-  /* Dump buffer text.  */
-  dump_off buffer_offset = dump_recall_object (ctx, data);
-  eassert (buffer_offset > 0);
-  struct buffer *b = XBUFFER (data);
-  eassert (b->text == &b->own_text);
-  /* Zero the gap so we don't dump uninitialized bytes.  */
-  memset (BUF_GPT_ADDR (b), 0, BUF_GAP_SIZE (b));
-  /* See buffer.c for this calculation.  */
-  ptrdiff_t nbytes =
-    BUF_Z_BYTE (b)
-    - BUF_BEG_BYTE (b)
-    + BUF_GAP_SIZE (b)
-    + 1;
-  if (nbytes > DUMP_OFF_MAX)
-    error ("buffer too large");
-# ifdef HAVE_MPS
-  dump_igc_start_obj (ctx, IGC_OBJ_DUMPED_BUFFER_TEXT, b->own_text.beg);
-# endif
-  dump_remember_fixup_ptr_raw
-    (ctx,
-     buffer_offset + dump_offsetof (struct buffer, own_text.beg),
-     ctx->offset);
-  dump_write (ctx, b->own_text.beg, ptrdiff_t_to_dump_off (nbytes));
-# ifdef HAVE_MPS
-  dump_igc_finish_obj (ctx);
-# endif
-}
-
-static void
 dump_cold_bignum (struct dump_context *ctx, Lisp_Object object)
 {
   mpz_t const *n = xbignum_val (object);
@@ -3904,9 +3869,6 @@ dump_drain_cold_data (struct dump_context *ctx)
 #else
           dump_cold_charset (ctx, data);
 #endif
-          break;
-        case COLD_OP_BUFFER:
-          dump_cold_buffer (ctx, data);
           break;
         case COLD_OP_OBJECT:
           /* Objects that we can put in the cold section
@@ -6043,18 +6005,20 @@ dump_do_dump_relocation (const uintptr_t dump_base,
         break;
       }
 #endif
-#ifdef HAVE_MPS
     case RELOC_BUFFER:
       {
-	/* When resurrecting, copy the text out of the dump so that we
-	   can collect the dumped text. */
+        /* Section 509: rebuild the text window from the rope that was
+           serialized in the dump.  */
         struct buffer *b = dump_ptr (dump_base, reloc_offset);
-	eassert (pdumper_object_p (b->text->beg));
-	enlarge_buffer_text (b, 0);
-	eassert (!pdumper_object_p (b->text->beg));
-	igc_resurrect_markers (b);
+        eassert (b->text->beg == NULL);
+        enlarge_buffer_text (b, 0);
+        buffer_rope_fill_text (b);
+#ifdef HAVE_MPS
+        igc_resurrect_markers (b);
+#endif
       }
       break;
+#ifdef HAVE_MPS
     case RELOC_CHARSET_CODE_SPACE_MASK:
       {
 	/* Copy the code space mask out of the dump. */
