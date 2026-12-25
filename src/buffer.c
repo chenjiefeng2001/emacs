@@ -2195,10 +2195,6 @@ buffer_rope_sync (struct buffer *b)
    (the ring itself is the `crdt-replay-log' Lisp variable).  */
 static ptrdiff_t replay_count;
 
-/* Section 409 (M2.2 first slice): forward declaration; defined next to
-   the rope helpers below.  */
-static bool rope_text_equal (Lisp_Object, Lisp_Object, bool);
-
 /* Section 410 (86.1/86.2 cross-thread order): global causal sequence for
    replay records.  Edits hold the global lock, so a relaxed atomic
    increment gives a total order that the offline replayer can sort by.
@@ -2304,20 +2300,62 @@ buffer_rope_invalidate (struct buffer *b)
    successful splice.  This is the double-write consistency gate the
    M2 migration needs, in assertion form.  Section 415: in repair mode
    fix the mirror from the gap text and count it instead of aborting.  */
+/* Section 508: streaming comparison of B's gap text against ROPE. */
+static bool
+rope_leaf_matches_buffer (struct buffer *b, Lisp_Object leaf, ptrdiff_t *bp)
+{
+  const unsigned char *s = SDATA (leaf);
+  ptrdiff_t n = SBYTES (leaf);
+  unsigned char tmp[4096];
+
+  while (n > 0)
+    {
+      ptrdiff_t chunk = min (n, (ptrdiff_t) sizeof tmp);
+      rope_copy_buffer_bytes (b, *bp, *bp + chunk, tmp);
+      if (memcmp (tmp, s, chunk) != 0)
+	return false;
+      s += chunk;
+      *bp += chunk;
+      n -= chunk;
+    }
+  return true;
+}
+
+static bool
+rope_node_matches_buffer (struct buffer *b, Lisp_Object node, ptrdiff_t *bp)
+{
+  if (NILP (node))
+    return true;
+  if (STRINGP (node))
+    return rope_leaf_matches_buffer (b, node, bp);
+  return (rope_node_matches_buffer (b, AREF (node, ROPE_LEFT), bp)
+	  && rope_node_matches_buffer (b, AREF (node, ROPE_RIGHT), bp));
+}
+
+static bool
+rope_matches_buffer (struct buffer *b, Lisp_Object root)
+{
+  ptrdiff_t bp = BUF_BEG_BYTE (b);
+  ptrdiff_t nchars = BUF_Z (b) - BUF_BEG (b);
+  ptrdiff_t nbytes = BUF_Z_BYTE (b) - BUF_BEG_BYTE (b);
+
+  if (rope_chars (root) != nchars || rope_bytes (root) != nbytes)
+    return false;
+  return rope_node_matches_buffer (b, root, &bp);
+}
+
 static void
 rope_check_mirror (struct buffer *b)
 {
   if (!mirror_check)
     return;
-  Lisp_Object full = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
 
-  if (!rope_text_equal (full, b->text->rope,
-			!NILP (BVAR (b, enable_multibyte_characters))))
+  if (!rope_matches_buffer (b, b->text->rope))
     {
       if (!mirror_repair)
 	emacs_abort ();
       mirror_repairs++;
-      b->text->rope = full;
+      b->text->rope = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
       b->text->rope_modiff = b->text->chars_modiff;
       b->text->rope_pre_modiff = 0;
       b->text->rope_edit_count = 0;
@@ -2601,21 +2639,6 @@ rope_substring (Lisp_Object root, ptrdiff_t from, ptrdiff_t to, bool mb)
   rope_write_range (root, from, to, &p);
   eassert (p == SDATA (s) + (b1 - b0));
   return s;
-}
-
-/* Section 409: exact text equality of two rope roots.  */
-static bool
-rope_text_equal (Lisp_Object a, Lisp_Object b, bool mb)
-{
-  ptrdiff_t ca = rope_chars (a);
-
-  if (ca != rope_chars (b) || rope_bytes (a) != rope_bytes (b))
-    return false;
-  Lisp_Object sa = rope_substring (a, 0, ca, mb);
-  Lisp_Object sb = rope_substring (b, 0, ca, mb);
-
-  return SBYTES (sa) == SBYTES (sb)
-    && memcmp (SDATA (sa), SDATA (sb), SBYTES (sa)) == 0;
 }
 
 /* Section 293 (M1a): return the character at byte offset BYTEPOS

@@ -19338,3 +19338,18 @@ Verified: xdisp.o compiles cleanly on the MPS Checking configuration
 (-O2 -g, all warnings).
 
 Files: src/xdisp.c.
+
+### 508. S2.3c: streaming mirror check without a full rope build (2026-12-26)
+
+rope_check_mirror no longer builds a complete rope from the gap and
+then two substrings just to compare it with the maintained mirror.
+It now compares the gap text against the existing rope leaves in
+streaming fashion, copying bounded chunks into a stack buffer. The
+full rope rebuild remains only in the rare mirror_repair path. This
+removes a full-buffer allocation per splice from the mirror gate, which
+is the path the long soak runs with crdt-mirror-check enabled.
+
+Verified: buffer.o compiles cleanly on the MPS Checking configuration
+(-O2 -g, all warnings).
+
+Files: src/buffer.c.
