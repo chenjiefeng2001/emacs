@@ -2044,8 +2044,30 @@ treesit_read_buffer (void *parser, uint32_t byte_index,
        single char at once.  The only cost is funcall I guess.  */
   else
     {
-      beg = (char *) BUF_BYTE_ADDRESS (buffer, byte_pos);
-      len = BYTES_BY_CHAR_HEAD ((int) *beg);
+      /* Section 504: when the rope mirror is current, materialize just
+         this character into a bounded per-thread buffer instead of
+         returning a pointer into the gap.  This keeps the callback
+         valid once the gap becomes a bounded window.  */
+      if (buffer_rope_is_current (buffer))
+	{
+	  static _Thread_local unsigned char read_buf[MAX_MULTIBYTE_LENGTH];
+	  int first = BUF_ROPE_BYTE (buffer, byte_pos);
+	  len = BYTES_BY_CHAR_HEAD (first);
+	  if (len > visible_end - byte_pos)
+	    len = visible_end - byte_pos;
+	  if (len <= 0)
+	    len = 1;
+	  buffer_rope_copy_bytes (buffer,
+				  byte_pos - BUF_BEG_BYTE (buffer),
+				  byte_pos - BUF_BEG_BYTE (buffer) + len,
+				  read_buf);
+	  beg = (char *) read_buf;
+	}
+      else
+	{
+	  beg = (char *) BUF_BYTE_ADDRESS (buffer, byte_pos);
+	  len = BYTES_BY_CHAR_HEAD ((int) *beg);
+	}
     }
   /* We never let tree-sitter to parse buffers that large so this
      assertion should never hit.  */

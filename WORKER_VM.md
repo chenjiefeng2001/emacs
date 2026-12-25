@@ -19278,3 +19278,36 @@ Verified: fileio.o compiles cleanly on the MPS Checking configuration
 build-tree bootstrap harness issue in this environment.
 
 Files: src/fileio.c.
+
+### 504. 72h soak did not complete: MPS arena assertion (2026-12-26)
+
+The background 72h soak launched on 2026-12-23 11:02 did not run to
+completion. Its stdout ends at 14:57 with an MPS fatal assertion:
+
+  ../mps/code/arenavm.c:910: assertion failed: res == ResLIMIT
+
+and no CRDT soak verdict line. The failure is inside MPS spare-land
+management, not a mirror mismatch. A 60 s soak on the Dec 23 20:54
+Checking binary passed (39305 operations, bad=0, mps-committed 112 MB),
+so the crash is not immediately reproducible in a short run. The 72h
+soak is therefore not a clean verification; it must be re-run on a
+clean build after the build-tree bootstrap issue is resolved, with
+per-iteration MPS committed logging.
+
+Files: none (verification record).
+
+### 505. S2.5: treesit callback materializes from the rope (2026-12-26)
+
+treesit_read_buffer no longer always returns a pointer into the gap.
+When the buffer's rope mirror is current, it reads the first byte via
+BUF_ROPE_BYTE, computes the character length, clamps to the visible
+end, copies those bytes into a bounded per-thread scratch buffer with
+buffer_rope_copy_bytes, and returns that buffer. Otherwise it keeps the
+existing gap-pointer path. This is the bounded materialization the
+treesit consumer needs before the gap becomes a bounded window.
+
+Verified: treesit.o compiles cleanly on the MPS Checking configuration
+(-O2 -g, all warnings). Full suite re-run deferred due the build-tree
+bootstrap issue recorded in section 504.
+
+Files: src/treesit.c.
