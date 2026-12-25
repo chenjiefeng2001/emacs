@@ -19326,3 +19326,15 @@ Verified: xdisp.o compiles cleanly on the MPS Checking configuration
 build-tree bootstrap issue recorded in section 504.
 
 Files: src/xdisp.c.
+
+### 507. S2.5: relative-width display reads from rope (2026-12-26)
+
+produce_stretch_glyph's :relative-width branch now materializes the
+current character's bytes from the rope mirror into a bounded stack
+buffer when the mirror is current, instead of taking a gap pointer.
+The string-object and gap-fallback paths are unchanged.
+
+Verified: xdisp.o compiles cleanly on the MPS Checking configuration
+(-O2 -g, all warnings).
+
+Files: src/xdisp.c.

@@ -33190,9 +33190,21 @@ produce_stretch_glyph (struct it *it)
       struct it it2;
       Lisp_Object object =
 	it->sp > 0 ? it->stack[it->sp - 1].string : it->string;
-      unsigned char *p = (STRINGP (object)
-			  ? SDATA (object) + IT_STRING_BYTEPOS (*it)
-			  : BYTE_POS_ADDR (IT_BYTEPOS (*it)));
+      unsigned char rope_byte_buf[MAX_MULTIBYTE_LENGTH];
+      unsigned char *p;
+      if (STRINGP (object))
+	p = SDATA (object) + IT_STRING_BYTEPOS (*it);
+      else if (buffer_rope_is_current (current_buffer))
+	{
+	  ptrdiff_t off = IT_BYTEPOS (*it) - BEG_BYTE;
+	  int first = rope_byte_at (buffer_rope_sync (current_buffer), off);
+	  int n = BYTES_BY_CHAR_HEAD (first);
+	  buffer_rope_copy_bytes (current_buffer, off, off + n,
+				  rope_byte_buf);
+	  p = rope_byte_buf;
+	}
+      else
+	p = BYTE_POS_ADDR (IT_BYTEPOS (*it));
       bool multibyte_p =
 	STRINGP (object) ? STRING_MULTIBYTE (object) : it->multibyte_p;
 
