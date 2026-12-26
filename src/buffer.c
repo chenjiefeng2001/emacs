@@ -2729,6 +2729,64 @@ rope_char_at_byte_and_len (Lisp_Object root, ptrdiff_t bytepos, int *lenp)
   return SDATA (leaf)[off];
 }
 
+/* Section 518: number of newline bytes in ROOT's prefix
+   [0, BYTEPOS).  Descends by ROPE_BYTES summing the per-subtree
+   ROPE_LINES counts; the final partial leaf is scanned once (leaves
+   are ~1 KiB).  '
+' is single-byte and never a continuation byte,
+   so a byte-wise search is exact in multibyte text.  */
+static ptrdiff_t
+rope_newlines_before (Lisp_Object root, ptrdiff_t bytepos)
+{
+  ptrdiff_t start = 0, lines = 0;
+  Lisp_Object node = root;
+
+  while (!NILP (node) && !STRINGP (node))
+    {
+      eassert (rope_node_p (node));
+      Lisp_Object left = AREF (node, ROPE_LEFT);
+      ptrdiff_t lb = rope_bytes (left);
+      if (bytepos < start + lb)
+	node = left;
+      else
+	{
+	  lines += rope_lines (left);
+	  start += lb;
+	  node = AREF (node, ROPE_RIGHT);
+	}
+    }
+  if (STRINGP (node) && bytepos > start)
+    {
+      ptrdiff_t n = min (bytepos - start, SBYTES (node));
+      const unsigned char *base = SDATA (node);
+      const unsigned char *hit;
+      ptrdiff_t i = 0;
+      while (i < n && (hit = memchr (base + i, '\n', n - i)))
+	{
+	  lines++;
+	  i = (hit - base) + 1;
+	}
+    }
+  return lines;
+}
+
+/* Section 518: newlines in the byte range [START_BYTE, END_BYTE) of
+   B's synced rope -- an O(log N) monoid query -- or -1 when the
+   mirror is not current and the caller must scan.  */
+ptrdiff_t
+buffer_rope_count_lines (struct buffer *b,
+			 ptrdiff_t start_byte, ptrdiff_t end_byte)
+{
+  if (!buffer_rope_is_current (b))
+    return -1;
+  Lisp_Object root = buffer_rope_sync (b);
+  eassert (BUF_BEG_BYTE (b) <= start_byte);
+  eassert (start_byte <= end_byte);
+  eassert (end_byte <= BUF_Z_BYTE (b));
+  return (rope_newlines_before (root, end_byte - BUF_BEG_BYTE (b))
+	  - rope_newlines_before (root, start_byte - BUF_BEG_BYTE (b)));
+}
+
 /* Return the raw byte at byte offset BYTEPOS in ROPE ROOT.  */
 int
 rope_byte_at (Lisp_Object root, ptrdiff_t bytepos)

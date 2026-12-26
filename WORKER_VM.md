@@ -19504,3 +19504,51 @@ sweep has only the three documented external cases; a 30 s mirror-gate
 soak passes with bad=0 and BRIDGES=0; classic-GC Checking compiles.
 
 Files: src/buffer.c, src/buffer.h, src/insdel.c.
+
+### 517. Status correction: S3/S4 pending, soak in flight (2026-12-27)
+
+A roadmap pass suggested S1-S4 complete with the 72 h soak closed.
+The actual record state:
+
+- S1 (rope-primary writes) completed only with section 516, whose
+  bridge counter showed the sections 472-475/499 splices had never
+  actually committed; verified fixed with BRIDGES=0.
+- S2 is largely done (coding, file I/O, pdump, treesit, display,
+  textconv), S3 (bounded window) and S4 (deleting the gap fields)
+  are NOT started: struct buffer_text still carries beg/gpt/gap_size.
+- No 72 h soak has passed yet. The first attempt died at 3.9 h with
+  an MPS arena assertion (section 504); a clean-build attempt was
+  contaminated by overwriting the running binary and aborted at 14.5 h
+  (section 515); the current attempt, on the section 516 binary with
+  stderr captured, started 2026-12-27 03:56 and is due 2026-12-30.
+
+S5-style work that does not depend on the storage flip (zero-copy
+leaf cursors, monoid queries on the rope) is legitimately started
+now; the S6/S7 multi-writer and render-thread designs remain gated
+on S3/S4 actually landing and the soak passing.
+
+Files: none (status record).
+
+### 518. S5.2 start: count_lines via the ROPE_LINES monoid (2026-12-27)
+
+The rope nodes have carried a newline monoid (ROPE_LINES) since the
+snapshot work, but count_lines still scanned every line in the range
+(display_count_lines), so line-number-at-pos was O(N) per call.
+buffer_rope_count_lines now answers the range count with a tree
+descent -- rope_newlines_before sums ROPE_LINES over the skipped left
+subtrees and scans only the one leaf containing the cut, O(log N) per
+endpoint -- and count_lines uses it when the mirror is current and
+selective display is off, falling back to the scan otherwise.
+
+Measured on a ~40 MB buffer (400k lines): 2000 line-number-at-pos
+calls took 11.655 s on the section 516 binary and 0.004 s on this
+one, with identical results -- about 2900x.
+
+Verified: 3600 differential cases against an independent character
+walk (random ascii/newline/CRLF/multibyte mixes) with zero
+mismatches; the 49-suite sweep keeps only the three documented
+external cases; a 30 s mirror-gate soak passes (57172 operations,
+bad=0, BRIDGES=0); classic-GC Checking compiles.  Built and tested in
+a separate worktree; the running 72 h soak binary was not touched.
+
+Files: src/buffer.c, src/buffer.h, src/xdisp.c.

@@ -29985,6 +29985,20 @@ ptrdiff_t
 count_lines (ptrdiff_t start_byte, ptrdiff_t end_byte)
 {
   ptrdiff_t ignored;
+  /* Section 518: with selective display off the range count is a pure
+     ROPE_LINES monoid query over the synced rope -- O(log N) instead
+     of scanning every line in the range.  Fall through to the scan
+     when the mirror is not current (the helper returns -1).  */
+  bool selective_display
+    = (!NILP (BVAR (current_buffer, selective_display))
+       && !FIXNUMP (BVAR (current_buffer, selective_display)));
+  if (!selective_display)
+    {
+      ptrdiff_t fast
+	= buffer_rope_count_lines (current_buffer, start_byte, end_byte);
+      if (fast >= 0)
+	return fast;
+    }
   return display_count_lines (start_byte, end_byte, ZV, &ignored);
 }
 

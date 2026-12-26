@@ -374,6 +374,10 @@ extern Lisp_Object buffer_rope_substring_bytes (struct buffer *,
 extern void buffer_rope_copy_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,
 				    unsigned char *);
 extern void buffer_rope_fill_text (struct buffer *);
+/* Section 518: O(log N) newline count over a synced-rope byte range;
+   -1 when the mirror is not current.  */
+extern ptrdiff_t buffer_rope_count_lines (struct buffer *,
+					   ptrdiff_t, ptrdiff_t);
 /* Section 327 (M1 wiring): rope byte iterator state,
    exported for walk-style readers (search.c).  Seek
    descends O(depth); next/prev step O(1) within a leaf
