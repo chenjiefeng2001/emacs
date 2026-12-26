@@ -2155,6 +2155,14 @@ rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
    atomically; it is diagnostic, and a relaxed order is enough.  */
 static unsigned int rope_rebuild_count;
 
+/* Section 516: how many after-change applications built their
+   inserted span from the text instead of a rope-primary commit.
+   Every rope-first write sets rope_modiff at its commit, so the
+   after-change dedupe returns before this can count; a non-zero
+   value therefore names a writer that still bypasses the rope.
+   Atomic like rope_rebuild_count: diagnostic, relaxed order.  */
+static unsigned int rope_bridge_count;
+
 /* Section 366: true when B's mirror is built, in step with
    chars_modiff, and covers exactly the current accessible
    range.  Narrowing/widening does not bump chars_modiff, so
@@ -2470,6 +2478,7 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
       return;
     }
 
+  __atomic_add_fetch (&rope_bridge_count, 1, __ATOMIC_RELAXED);
   Lisp_Object inserted
     = rope_from_buffer_range (b, charpos, charpos + lenins);
   Lisp_Object joined = rope_join (left, rope_join (inserted, right));
@@ -2507,6 +2516,8 @@ bool
 buffer_rope_splice_bytes (struct buffer *b, ptrdiff_t charpos,
 			  ptrdiff_t lendel, const char *ins,
 			  ptrdiff_t inschars, ptrdiff_t insbytes,
+			  ptrdiff_t out_chars, ptrdiff_t out_bytes,
+			  Lisp_Object *joined_ret,
 			  Lisp_Object *middle_ret, Lisp_Object *inserted_ret)
 {
   ptrdiff_t off = charpos - BUF_BEG (b);
@@ -2528,11 +2539,20 @@ buffer_rope_splice_bytes (struct buffer *b, ptrdiff_t charpos,
     return false;
   Lisp_Object joined = rope_join (left, rope_join (inserted, right));
 
-  if (rope_chars (joined) != BUF_Z (b) - BUF_BEG (b)
-      || rope_bytes (joined) != BUF_Z_BYTE (b) - BUF_BEG_BYTE (b))
+  /* Section 516: the rope is spliced before the gap counters move
+     (rope-primary), so the invariant is checked against the caller's
+     post-change totals, not the stale BUF_Z.  */
+  if (rope_chars (joined) != out_chars
+      || rope_bytes (joined) != out_bytes)
     return false;
 
-  b->text->rope = joined;
+  /* Section 516: the rope itself is only assigned by the commit.  A
+     reader between splice and commit (the undo record of a delete,
+     for example) must see the pre-change rope, which still matches
+     the pre-change gap counters; assigning here would make the
+     mirror look non-current and a sync would rebuild from the stale
+     gap, clobbering the splice.  */
+  *joined_ret = joined;
   *middle_ret = middle;
   *inserted_ret = inserted;
   return true;
@@ -2542,9 +2562,11 @@ buffer_rope_splice_bytes (struct buffer *b, ptrdiff_t charpos,
    counters are already updated, so the mirror is current by definition;
    cross-check it and record the replay entry.  */
 void
-buffer_rope_splice_commit (struct buffer *b, Lisp_Object middle,
-			   Lisp_Object inserted, ptrdiff_t charpos)
+buffer_rope_splice_commit (struct buffer *b, Lisp_Object joined,
+			   Lisp_Object middle, Lisp_Object inserted,
+			   ptrdiff_t charpos)
 {
+  b->text->rope = joined;
   b->text->rope_modiff = b->text->chars_modiff;
 
   rope_check_mirror (b);
@@ -2555,6 +2577,18 @@ buffer_rope_splice_commit (struct buffer *b, Lisp_Object middle,
   b->text->rope_pre_modiff = b->text->chars_modiff;
   b->text->rope_before_valid = true;
   b->text->rope_edit_count++;
+
+  /* Section 516: the periodic fragmentation check used to live only
+     in buffer_rope_after_change, which a rope-first commit now
+     dedupes away; run it here so an over-limit rope is still dropped
+     and rebuilt by the next snapshot.  */
+  if (b->text->rope_edit_count >= rope_leaf_check_interval (b))
+    {
+      if (rope_leaf_count (b->text->rope) > rope_leaf_limit (b))
+	buffer_rope_drop (b);
+      else
+	b->text->rope_edit_count = 0;
+    }
 }
 
 /* Append the bytes of ROOT to *P in text order.  */
@@ -6567,6 +6601,17 @@ diagnostics.  */)
   (void)
 {
   return make_fixnum (__atomic_load_n (&rope_rebuild_count, __ATOMIC_RELAXED));
+}
+
+DEFUN ("buffer-snapshot-rope-bridges", Fbuffer_snapshot_rope_bridges,
+       Sbuffer_snapshot_rope_bridges, 0, 0, 0,
+       doc: /* Return how many after-change updates built from the text.
+Rope-primary writes never hit this path; a non-zero value after a
+workload names a writer that changed text without a rope commit,
+i.e. a remaining gap-bridge user (section 495 S2.3c).  */)
+  (void)
+{
+  return make_fixnum (__atomic_load_n (&rope_bridge_count, __ATOMIC_RELAXED));
 }
 
 /* Section 141: C round-robin scheduler for generator fibers.
@@ -11558,6 +11603,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Scrdt__blake3_xof);
   defsubr (&Sbuffer_snapshot_merkle_sync);
   defsubr (&Sbuffer_snapshot_rope_rebuilds);
+  defsubr (&Sbuffer_snapshot_rope_bridges);
   defsubr (&Sbuffer_snapshot_rope_leaves);
   defsubr (&Sbuffer_snapshot_valid_p);
   defsubr (&Sreplay_clear);

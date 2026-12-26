@@ -19449,3 +19449,58 @@ Verified: full WSL make succeeds and the 49-suite sweep keeps the same
 four documented non-zero suites (comp, fileio, fns, process).
 
 Files: src/textconv.c.
+
+### 515. Clean-build 72h soak attempt 2: 14.5 h abort (2026-12-27)
+
+The 72 h soak on the clean WSL build (section 513 binary) aborted
+after about 14.5 hours (started 2026-12-26 12:07, aborted 2026-12-27
+02:40). The runner discards stderr, so the abort message is lost; the
+durable log stayed empty because the soak emits only at the end.
+WSL pipes core dumps to its crash capture helper, so no core file is
+readable either.
+
+A 60 s soak with stderr captured passes (71346 operations, bad=0), so
+the failure is long-run only, like the section 504 MPS arena assertion
+at 3.9 h. The soak is relaunched with stderr captured to
+soak_72h_stderr.log and wrapper markers in soak_72h_wrapper.log, so
+the next abort records its assertion message.
+
+Files: none (verification record).
+
+### 516. S2.3c: rope-primary writes actually splice (2026-12-27)
+
+A new permanent diagnostic, buffer-snapshot-rope-bridges, counts how
+many after-change applications built their inserted span from the text
+instead of a rope-primary commit. A 30 s soak showed 764601 bridges for
+45837 operations: the rope-first primitives of sections 472-475/499 had
+never actually spliced. Two defects, found and fixed:
+
+- buffer_rope_splice_bytes compared the joined rope against BUF_Z, but
+  every splice site runs before the gap counters move, so the check
+  failed for every size-changing write and the after-change bridge
+  silently rebuilt the rope instead. The check now takes explicit
+  post-change out_chars/out_bytes from each caller, and a probe shows
+  insert/delete/erase take zero bridges.
+- insert_from_string_1 and insert_from_buffer_1 (the Elisp insert
+  paths and undo) had no rope splice at all; both now splice from the
+  staged bytes at GPT_ADDR and commit, mirroring insert_1_both.
+
+Undoing a delete exposed a second hazard: make_buffer_string_both,
+called between splice and commit for the undo record, synced the
+half-updated mirror and rebuilt the rope from the stale gap, clobbering
+the splice (a mirror-check abort with rope 20 chars vs gap 15).
+splice_bytes therefore no longer assigns the rope; the commit does, so
+readers between the two always see the consistent pre-change rope and
+a sync never rebuilds mid-write.
+
+The periodic fragmentation check moved with the traffic: it ran only in
+buffer_rope_after_change, which rope-first commits now dedupe away, so
+buffer-snapshot-rope-fragmentation-fallback regressed; the commit runs
+the same check and drops an over-limit rope. With that, buffer-tests
+return to 443/0.
+
+Verified in the clean WSL build (MPS Checking): full make; the 49-suite
+sweep has only the three documented external cases; a 30 s mirror-gate
+soak passes with bad=0 and BRIDGES=0; classic-GC Checking compiles.
+
+Files: src/buffer.c, src/buffer.h, src/insdel.c.

@@ -979,13 +979,15 @@ insert_1_both (const char *string,
   /* Section 473: rope-primary insertion -- the durable rope is updated
      first from the bytes about to be written; the gap follows below.  */
   bool rope_spliced = false;
-  Lisp_Object rope_middle = Qnil, rope_inserted = Qnil;
+  Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
 
   if (buffer_rope_is_current (current_buffer))
     rope_spliced
       = buffer_rope_splice_bytes (current_buffer, PT, 0, string,
 				  nchars, nbytes,
-				  &rope_middle, &rope_inserted);
+				  Z + nchars - BEG,
+				  Z_BYTE + nbytes - BEG_BYTE,
+				  &rope_joined, &rope_middle, &rope_inserted);
 
 #ifdef BYTE_COMBINING_DEBUG
   if (count_combining_before (string, nbytes, PT, PT_BYTE)
@@ -1014,7 +1016,8 @@ insert_1_both (const char *string,
   eassert (GPT <= GPT_BYTE);
 
   if (rope_spliced)
-    buffer_rope_splice_commit (current_buffer, rope_middle, rope_inserted,
+    buffer_rope_splice_commit (current_buffer, rope_joined,
+			     rope_middle, rope_inserted,
 			       PT);
 
   /* The insert may have been in the unchanged region, so check again.  */
@@ -1141,6 +1144,20 @@ insert_from_string_1 (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
     emacs_abort ();
 #endif
 
+  /* Section 516: rope-primary insertion -- splice the durable rope
+     from the bytes staged at GPT_ADDR before the gap counters move.  */
+  bool rope_spliced = false;
+  Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
+
+  if (buffer_rope_is_current (current_buffer))
+    rope_spliced
+      = buffer_rope_splice_bytes (current_buffer, PT, 0,
+				  (const char *) GPT_ADDR, nchars,
+				  outgoing_nbytes,
+				  Z + nchars - BEG,
+				  Z_BYTE + outgoing_nbytes - BEG_BYTE,
+				  &rope_joined, &rope_middle, &rope_inserted);
+
   record_insert (PT, nchars);
   modiff_incr (&MODIFF, nchars);
   CHARS_MODIFF = MODIFF;
@@ -1155,6 +1172,11 @@ insert_from_string_1 (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
   if (GAP_SIZE > 0) *(GPT_ADDR) = 0; /* Put an anchor.  */
 
   eassert (GPT <= GPT_BYTE);
+
+  if (rope_spliced)
+    buffer_rope_splice_commit (current_buffer, rope_joined,
+			     rope_middle, rope_inserted,
+			       PT);
 
   /* The insert may have been in the unchanged region, so check again.  */
   if (Z - GPT < END_UNCHANGED)
@@ -1268,12 +1290,14 @@ insert_from_gap (ptrdiff_t nchars, ptrdiff_t nbytes, bool text_at_gap_tail,
      current.  */
   if (buffer_rope_is_current (current_buffer))
     {
-      Lisp_Object rope_middle = Qnil, rope_inserted = Qnil;
+      Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
 
       if (buffer_rope_splice_bytes (current_buffer, ins_charpos, 0,
 				    (const char *) staged, nchars, nbytes,
-				    &rope_middle, &rope_inserted))
-	buffer_rope_splice_commit (current_buffer, rope_middle, rope_inserted,
+				    Z - BEG, Z_BYTE - BEG_BYTE,
+				    &rope_joined, &rope_middle, &rope_inserted))
+	buffer_rope_splice_commit (current_buffer, rope_joined,
+			     rope_middle, rope_inserted,
 				   ins_charpos);
     }
 
@@ -1419,6 +1443,20 @@ insert_from_buffer_1 (struct buffer *buf,
     emacs_abort ();
 #endif
 
+  /* Section 516: rope-primary insertion -- splice the durable rope
+     from the bytes staged at GPT_ADDR before the gap counters move.  */
+  bool rope_spliced = false;
+  Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
+
+  if (buffer_rope_is_current (current_buffer))
+    rope_spliced
+      = buffer_rope_splice_bytes (current_buffer, PT, 0,
+				  (const char *) GPT_ADDR, nchars,
+				  outgoing_nbytes,
+				  Z + nchars - BEG,
+				  Z_BYTE + outgoing_nbytes - BEG_BYTE,
+				  &rope_joined, &rope_middle, &rope_inserted);
+
   record_insert (PT, nchars);
   modiff_incr (&MODIFF, nchars);
   CHARS_MODIFF = MODIFF;
@@ -1433,6 +1471,11 @@ insert_from_buffer_1 (struct buffer *buf,
   if (GAP_SIZE > 0) *(GPT_ADDR) = 0; /* Put an anchor.  */
 
   eassert (GPT <= GPT_BYTE);
+
+  if (rope_spliced)
+    buffer_rope_splice_commit (current_buffer, rope_joined,
+			     rope_middle, rope_inserted,
+			       PT);
 
   /* The insert may have been in the unchanged region, so check again.  */
   if (Z - GPT < END_UNCHANGED)
@@ -1819,7 +1862,7 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
      current once the modification counters are updated.  */
   bool rope_current = buffer_rope_is_current (current_buffer);
   bool rope_spliced = false;
-  Lisp_Object rope_middle = Qnil, rope_inserted = Qnil;
+  Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
 
   check_markers ();
 
@@ -1833,7 +1876,9 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
     rope_spliced
       = buffer_rope_splice_bytes (current_buffer, from, nchars_del,
 				  ins, inschars, insbytes,
-				  &rope_middle, &rope_inserted);
+				  Z - nchars_del + inschars - BEG,
+				  Z_BYTE - nbytes_del + insbytes - BEG_BYTE,
+				  &rope_joined, &rope_middle, &rope_inserted);
 
   /* Make sure the gap is somewhere in or next to what we are deleting.  */
   if (from > GPT)
@@ -1921,7 +1966,8 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   CHARS_MODIFF = MODIFF;
 
   if (rope_spliced)
-    buffer_rope_splice_commit (current_buffer, rope_middle, rope_inserted,
+    buffer_rope_splice_commit (current_buffer, rope_joined,
+			     rope_middle, rope_inserted,
 			       from);
 }
 
@@ -2127,13 +2173,15 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   /* Section 474: rope-primary deletion -- the durable rope drops the
      range first; the gap follows below.  */
   bool rope_spliced = false;
-  Lisp_Object rope_middle = Qnil, rope_inserted = Qnil;
+  Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
 
   if (buffer_rope_is_current (current_buffer))
     rope_spliced
       = buffer_rope_splice_bytes (current_buffer, from, nchars_del,
 				  "", 0, 0,
-				  &rope_middle, &rope_inserted);
+				  Z - nchars_del - BEG,
+				  Z_BYTE - nbytes_del - BEG_BYTE,
+				  &rope_joined, &rope_middle, &rope_inserted);
 
 #ifdef BYTE_COMBINING_DEBUG
   if (count_combining_before (BUF_BYTE_ADDRESS (current_buffer, to_byte),
@@ -2179,7 +2227,8 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   eassert (GPT <= GPT_BYTE);
 
   if (rope_spliced)
-    buffer_rope_splice_commit (current_buffer, rope_middle, rope_inserted,
+    buffer_rope_splice_commit (current_buffer, rope_joined,
+			     rope_middle, rope_inserted,
 			       from);
 
   if (GPT - BEG < BEG_UNCHANGED)
