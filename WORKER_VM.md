@@ -19437,3 +19437,15 @@ The 72h soak still needs to be re-run on this clean build; section 504
 remains the record of the earlier MPS arena assertion.
 
 Files: none (verification record).
+
+### 514. S2.5: textconv buffer copy from the rope (2026-12-26)
+
+copy_buffer_text in textconv.c now copies the requested range from the
+rope mirror when it is current, using buffer_rope_copy_bytes, instead
+of always reading the gap in one or two segments. The gap path remains
+as fallback.
+
+Verified: full WSL make succeeds and the 49-suite sweep keeps the same
+four documented non-zero suites (comp, fileio, fns, process).
+
+Files: src/textconv.c.
