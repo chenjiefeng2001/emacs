@@ -1738,6 +1738,7 @@ enum
 /* Leaves are strings (or nil for the empty rope); nodes are vectors of
    ROPE_NODE_SIZE elements.  Nodes are never mutated after creation.  */
 static ptrdiff_t rope_leaf_count (Lisp_Object);
+static Lisp_Object rope_compact (Lisp_Object, bool);
 
 static bool
 rope_node_p (Lisp_Object x)
@@ -2446,66 +2447,13 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
       return;
     }
 
-  /* Coalescing on every join keeps the tree compact, so this is a
-     periodic safety check rather than the primary fragmentation
-     defence.  A rope built by a path that skipped the coalescing
-     (an old dump, or hooks that were bypassed) is dropped here and
-     rebuilt from the text by the next snapshot.  */
-  if (b->text->rope_edit_count >= rope_leaf_check_interval (b))
-    {
-      if (rope_leaf_count (b->text->rope) > rope_leaf_limit (b))
-	{
-	  buffer_rope_drop (b);
-	  return;
-	}
-      b->text->rope_edit_count = 0;
-    }
-
-  ptrdiff_t off = charpos - BUF_BEG (b);
-  if (off < 0 || lendel < 0 || lenins < 0
-      || rope_chars (b->text->rope) < off + lendel)
-    {
-      buffer_rope_drop (b);
-      return;
-    }
-
-  Lisp_Object left, rest, middle, right;
-  rope_split (b->text->rope, off, &left, &rest);
-  rope_split (rest, lendel, &middle, &right);
-  if (rope_chars (middle) != lendel)
-    {
-      buffer_rope_drop (b);
-      return;
-    }
-
+  /* Section 521: a change that reaches here did not commit its rope
+     (rope-first writes are deduped above, and the bridge counter
+     read 0 across the suites and soak).  Without the gap there is
+     no span to read, so the mirror is dropped and rebuilt by the
+     next sync; the counter now names writers that bypass the rope.  */
   __atomic_add_fetch (&rope_bridge_count, 1, __ATOMIC_RELAXED);
-  Lisp_Object inserted
-    = rope_from_buffer_range (b, charpos, charpos + lenins);
-  Lisp_Object joined = rope_join (left, rope_join (inserted, right));
-
-  if (rope_chars (joined) != BUF_Z (b) - BUF_BEG (b)
-      || rope_bytes (joined) != BUF_Z_BYTE (b) - BUF_BEG_BYTE (b))
-    {
-      buffer_rope_drop (b);
-      return;
-    }
-
-  b->text->rope = joined;
-  b->text->rope_modiff = b->text->chars_modiff;
-  /* Section 409 (M2.2 first slice): when `crdt-mirror-check' is on,
-     cross-check the maintained mirror against the gap text after
-     every successful splice.  This is the double-write consistency
-     gate the M2 migration needs, in assertion form.  */
-  rope_check_mirror (b);
-  /* Section 400 (M1/86.1 C follow-up): record the splice in the
-     replay ring.  The deleted and inserted rope roots are kept
-     alive by the ring (the immutable version chain), so a later
-     replay can re-apply or invert the edit without text copies.
-     Only successful incremental splices are recorded.  */
-  rope_record_replay (b, charpos, middle, inserted);
-  b->text->rope_pre_modiff = b->text->chars_modiff;
-  b->text->rope_before_valid = true;
-  b->text->rope_edit_count++;
+  buffer_rope_drop (b);
 }
 
 /* Section 472: rope-primary write.  The durable rope is spliced from the
@@ -2585,9 +2533,13 @@ buffer_rope_splice_commit (struct buffer *b, Lisp_Object joined,
   if (b->text->rope_edit_count >= rope_leaf_check_interval (b))
     {
       if (rope_leaf_count (b->text->rope) > rope_leaf_limit (b))
-	buffer_rope_drop (b);
-      else
-	b->text->rope_edit_count = 0;
+	/* Section 521: fragmentation recovery works from the rope alone
+	   -- canonical leaves of rope_leaf_chars() characters -- so the
+	   gap is no longer needed to rebuild an over-limit mirror.  */
+	b->text->rope = rope_compact (b->text->rope,
+				      !NILP (BVAR (b,
+						   enable_multibyte_characters)));
+      b->text->rope_edit_count = 0;
     }
 }
 
@@ -3187,6 +3139,52 @@ rope_collect_leaves (Lisp_Object root, Lisp_Object *out, ptrdiff_t *n)
   eassert (rope_node_p (root));
   rope_collect_leaves (AREF (root, ROPE_LEFT), out, n);
   rope_collect_leaves (AREF (root, ROPE_RIGHT), out, n);
+}
+
+/* Section 521: rebuild ROOT into canonical leaves of
+   rope_leaf_chars() characters, working only from the rope.  Leaves
+   are immutable strings split at char boundaries, so grouping is
+   byte-exact and the result is text-identical; this is the gap-free
+   fragmentation recovery used by buffer_rope_splice_commit.  */
+static Lisp_Object
+rope_compact (Lisp_Object root, bool mb)
+{
+  ptrdiff_t cap = rope_leaf_count (root);
+  if (cap <= 1)
+    return root;
+
+  Lisp_Object *leaves = xnmalloc (cap, sizeof *leaves);
+  ptrdiff_t n = 0;
+  rope_collect_leaves (root, leaves, &n);
+  ptrdiff_t target = rope_leaf_chars ();
+
+  Lisp_Object result = Qnil;
+  for (ptrdiff_t i = 0; i < n; )
+    {
+      ptrdiff_t j = i, chars = 0, bytes = 0;
+      while (j < n)
+	{
+	  ptrdiff_t lc = rope_chars (leaves[j]);
+	  ptrdiff_t lb = rope_bytes (leaves[j]);
+	  if (j > i && chars + lc > target)
+	    break;
+	  chars += lc;
+	  bytes += lb;
+	  j++;
+	}
+      Lisp_Object s = (mb ? make_uninit_multibyte_string (chars, bytes)
+			      : make_uninit_string (bytes));
+      unsigned char *p = SDATA (s);
+      for (ptrdiff_t k = i; k < j; k++)
+	{
+	  memcpy (p, SDATA (leaves[k]), SBYTES (leaves[k]));
+	  p += SBYTES (leaves[k]);
+	}
+      result = j < n ? rope_join_raw (result, s) : rope_join (result, s);
+      i = j;
+    }
+  xfree (leaves);
+  return result;
 }
 
 /* Number of leading characters common to SA[FA,TA) and SB[FB,TB).
@@ -6827,10 +6825,11 @@ diagnostics.  */)
 
 DEFUN ("buffer-snapshot-rope-bridges", Fbuffer_snapshot_rope_bridges,
        Sbuffer_snapshot_rope_bridges, 0, 0, 0,
-       doc: /* Return how many after-change updates built from the text.
-Rope-primary writes never hit this path; a non-zero value after a
-workload names a writer that changed text without a rope commit,
-i.e. a remaining gap-bridge user (section 495 S2.3c).  */)
+       doc: /* Return how many after-change updates bypassed the rope.
+Rope-primary writes never hit this path (they are deduped); a
+non-zero value names a writer that changed text without a rope
+commit, whose mirror was then dropped for the next sync to rebuild
+(sections 516 and 521).  */)
   (void)
 {
   return make_fixnum (__atomic_load_n (&rope_bridge_count, __ATOMIC_RELAXED));

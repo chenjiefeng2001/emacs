@@ -19609,3 +19609,35 @@ BRIDGES=0); classic-GC Checking compiles.  Built and tested in the
 separate worktree; the running 72 h soak binary was not touched.
 
 Files: src/buffer.c, src/buffer.h, src/xdisp.c.
+
+### 521. S3 groundwork: fragmentation recovery from the rope (2026-12-27)
+
+The mirror had two remaining obligations that could only be met from
+the gap buffer: fragmenting ropes were dropped and rebuilt from the
+text, and after-change updates that reached the old incremental path
+built their inserted span from the text.  Both are removed:
+
+- rope_compact rebuilds an over-limit rope into canonical leaves of
+  rope_leaf_chars() characters, working only from the rope's own
+  leaves (immutable strings split at char boundaries, so grouping is
+  byte-exact).  buffer_rope_splice_commit's periodic check compacts
+  in place instead of dropping, so the gap is no longer involved in
+  fragmentation recovery -- a prerequisite for bounding the window.
+- buffer_rope_after_change no longer builds anything from the text:
+  a change that reaches it did not commit its rope, so the mirror is
+  dropped and the next sync rebuilds it.  The buffer-snapshot-rope-
+  bridges counter now counts those bypassing changes; it read 0
+  across the suites and the mirror-gate soak, so nothing relies on
+  the old path.  Its dead fragmentation check is gone with it.
+
+buffer-snapshot-rope-fragmentation-fallback becomes
+buffer-snapshot-rope-fragmentation-compaction: the probe shows 12
+leaves (target ~1 KiB) with the rebuild counter flat and the text
+unchanged, where the old contract expected a gap rebuild.
+
+Verified: buffer-tests 443/0; the 49-suite sweep keeps only the three
+documented external cases; a 30 s mirror-gate soak passes (30292
+operations, bad=0, BRIDGES=0); classic-GC Checking compiles.  The
+running 72 h soak binary was not touched.
+
+Files: src/buffer.c, test/src/buffer-tests.el.

@@ -9094,8 +9094,8 @@ by the replacement length of the earlier ones."
       ;; rebuild is needed.
       (should (= (buffer-snapshot-rope-rebuilds) reb0)))))
 
-(ert-deftest buffer-snapshot-rope-fragmentation-fallback ()
-  "A rope over the leaf limit is dropped and rebuilt."
+(ert-deftest buffer-snapshot-rope-fragmentation-compaction ()
+  "An over-limit rope is compacted from the rope, not rebuilt from text."
   (with-temp-buffer
     (insert (make-string 20000 ?a))
     (let ((buffer-snapshot-rope--leaf-limit 1))
@@ -9111,7 +9111,12 @@ by the replacement length of the earlier ones."
             (should (equal (buffer-snapshot--apply-diff text diff) ctext))
             (setq prev cur
                   text ctext)))
-        (should (> (buffer-snapshot-rope-rebuilds) reb0))))))
+        ;; Section 521: the over-limit rope is compacted in place from
+        ;; its own leaves, so no gap rebuild is required...
+        (should (= (buffer-snapshot-rope-rebuilds) reb0))
+        ;; ... and the leaves are back near the target size.
+        (should (<= (buffer-snapshot-rope-leaves prev)
+                    (* 2 (1+ (/ (buffer-size) 1024)))))))))
 
 (ert-deftest buffer-snapshot-diff-type-check ()
   (with-temp-buffer
