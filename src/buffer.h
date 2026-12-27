@@ -378,6 +378,12 @@ extern void buffer_rope_fill_text (struct buffer *);
    -1 when the mirror is not current.  */
 extern ptrdiff_t buffer_rope_count_lines (struct buffer *,
 					   ptrdiff_t, ptrdiff_t);
+/* Section 519: O(log N) newline select over the synced rope, matching
+   find_newline's semantics; false means the mirror is not current.  */
+extern bool buffer_rope_find_newline (struct buffer *, ptrdiff_t,
+				      ptrdiff_t, ptrdiff_t, ptrdiff_t,
+				      ptrdiff_t *, ptrdiff_t *,
+				      ptrdiff_t *);
 /* Section 327 (M1 wiring): rope byte iterator state,
    exported for walk-style readers (search.c).  Seek
    descends O(depth); next/prev step O(1) within a leaf

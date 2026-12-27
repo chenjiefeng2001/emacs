@@ -19552,3 +19552,33 @@ bad=0, BRIDGES=0); classic-GC Checking compiles.  Built and tested in
 a separate worktree; the running 72 h soak binary was not touched.
 
 Files: src/buffer.c, src/buffer.h, src/xdisp.c.
+
+### 519. S5.2: find_newline via the ROPE_LINES monoid (2026-12-27)
+
+find_newline -- the motion primitive behind forward-line,
+line-beginning-position and much of redisplay -- scanned the distance
+to its target leaf by leaf (section 366's rope-segment memchr, or the
+gap).  buffer_rope_find_newline now answers both directions as a tree
+query: rope_newlines_before counts the newlines before each endpoint
+in O(log N), rope_kth_newline_end selects the target newline by
+descending ROPE_LINES and scanning one leaf, and the counted/bytepos
+failure semantics of find_newline (return END with the number found,
+negated for backward scans) are reproduced exactly.  The fast path
+runs when the mirror is current and count is nonzero, checks quit
+once when allowed, and leaves the newline cache untouched (it is a
+pure optimization for the scan fallbacks).
+
+Measured on a ~40 MB buffer (400k lines): 2000 forward-line jumps of
+up to 20k lines took 18.08 s on the section 516 binary and 0.025 s on
+this one, with identical results -- about 720x.
+
+Verified: 6250 differential cases (25 random buffers with ascii,
+newlines, CRLF and multibyte; forward-line n in -8..8 and
+line-beginning-position N in -2..1) against independent position
+arithmetic, zero mismatches; the 49-suite sweep keeps only the three
+documented external cases; a 30 s mirror-gate soak passes (46626
+operations, bad=0, BRIDGES=0); classic-GC Checking compiles.  Built
+and tested in a separate worktree; the running 72 h soak binary was
+not touched.
+
+Files: src/buffer.c, src/buffer.h, src/search.c.

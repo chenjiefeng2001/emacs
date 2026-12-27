@@ -872,6 +872,28 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
   if (counted)
     *counted = count;
 
+  /* Section 519: monoid fast path.  With the mirror current, the
+     COUNTth newline in either direction is a tree descent over
+     ROPE_LINES, independent of the distance; the scan paths below
+     (and their newline-cache bookkeeping) are the fallback for a
+     non-current mirror.  */
+  if (count != 0 && buffer_rope_is_current (current_buffer))
+    {
+      ptrdiff_t rchar, rbyte;
+      if (start_byte == -1)
+	start_byte = CHAR_TO_BYTE (start);
+      if (allow_quit)
+	maybe_quit ();
+      if (buffer_rope_find_newline (current_buffer, start_byte,
+				    end, end_byte, count,
+				    &rchar, &rbyte, counted))
+	{
+	  if (bytepos)
+	    *bytepos = rbyte;
+	  return rchar;
+	}
+    }
+
   if (count > 0)
     while (start != end)
       {

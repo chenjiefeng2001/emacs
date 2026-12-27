@@ -2787,6 +2787,118 @@ buffer_rope_count_lines (struct buffer *b,
 	  - rope_newlines_before (root, start_byte - BUF_BEG_BYTE (b)));
 }
 
+/* Section 519: byte position just past the 0-based Kth newline of
+   ROOT.  The caller guarantees K < rope_lines (ROOT).  Descends by
+   ROPE_LINES, scanning only the one leaf holding the target.  */
+static ptrdiff_t
+rope_kth_newline_end (Lisp_Object root, ptrdiff_t k)
+{
+  ptrdiff_t start = 0;
+  Lisp_Object node = root;
+
+  while (!NILP (node) && !STRINGP (node))
+    {
+      eassert (rope_node_p (node));
+      Lisp_Object left = AREF (node, ROPE_LEFT);
+      ptrdiff_t ll = rope_lines (left);
+      if (k < ll)
+	node = left;
+      else
+	{
+	  k -= ll;
+	  start += rope_bytes (left);
+	  node = AREF (node, ROPE_RIGHT);
+	}
+    }
+  eassert (STRINGP (node));
+  const unsigned char *base = SDATA (node);
+  ptrdiff_t n = SBYTES (node);
+  ptrdiff_t i = 0;
+  while (i < n)
+    {
+      const unsigned char *hit = memchr (base + i, '\n', n - i);
+      if (!hit)
+	break;
+      if (k == 0)
+	return start + (hit - base) + 1;
+      k--;
+      i = (hit - base) + 1;
+    }
+  /* Unreachable by contract; stay defensive in release builds.  */
+  eassert (false);
+  return start + n;
+}
+
+/* Section 519: find_newline over the ROPE_LINES monoid -- O(log N)
+   per query instead of scanning the distance.  Search for COUNT
+   newlines from START_BYTE toward END (exclusive of END in the
+   search direction, as in find_newline: forward examines
+   [START_BYTE, END_BYTE), backward [END_BYTE, START_BYTE)).
+   On success (COUNT newlines found) store the byte position past the
+   COUNTth newline and the matching character position, leave *COUNTED
+   at COUNT, and return true.  When fewer are available, store the
+   number found (negated for negative COUNT) in *COUNTED, the END
+   positions, and return true.  Return false -- touching nothing --
+   when the mirror is not current and the caller must scan.
+   COUNTED may be NULL (find_newline callers pass NULL when they do
+   not care, and the entry value there is COUNT anyway).  */
+bool
+buffer_rope_find_newline (struct buffer *b,
+			  ptrdiff_t start_byte,
+			  ptrdiff_t end_char, ptrdiff_t end_byte,
+			  ptrdiff_t count,
+			  ptrdiff_t *res_char, ptrdiff_t *res_byte,
+			  ptrdiff_t *counted)
+{
+  if (!buffer_rope_is_current (b))
+    return false;
+  Lisp_Object root = buffer_rope_sync (b);
+  ptrdiff_t base = BUF_BEG_BYTE (b);
+
+  eassert (base <= start_byte && start_byte <= BUF_Z_BYTE (b));
+  eassert (base <= end_byte && end_byte <= BUF_Z_BYTE (b));
+
+  if (count > 0)
+    {
+      ptrdiff_t n_start = rope_newlines_before (root, start_byte - base);
+      ptrdiff_t n_end = rope_newlines_before (root, end_byte - base);
+      ptrdiff_t avail = n_end - n_start;
+      if (avail >= count)
+	{
+	  ptrdiff_t past
+	    = base + rope_kth_newline_end (root, n_start + count - 1);
+	  *res_byte = past;
+	  *res_char = BYTE_TO_CHAR (past);
+	  return true;
+	}
+      if (counted)
+	*counted = avail;
+      *res_byte = end_byte;
+      *res_char = end_char;
+      return true;
+    }
+  else
+    {
+      ptrdiff_t n_start = rope_newlines_before (root, start_byte - base);
+      ptrdiff_t n_end = rope_newlines_before (root, end_byte - base);
+      ptrdiff_t avail = n_start - n_end;
+      ptrdiff_t want = -count;
+      if (avail >= want)
+	{
+	  ptrdiff_t past
+	    = base + rope_kth_newline_end (root, n_start - want);
+	  *res_byte = past;
+	  *res_char = BYTE_TO_CHAR (past);
+	  return true;
+	}
+      if (counted)
+	*counted = -avail;
+      *res_byte = end_byte;
+      *res_char = end_char;
+      return true;
+    }
+}
+
 /* Return the raw byte at byte offset BYTEPOS in ROPE ROOT.  */
 int
 rope_byte_at (Lisp_Object root, ptrdiff_t bytepos)
