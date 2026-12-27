@@ -2787,6 +2787,58 @@ buffer_rope_count_lines (struct buffer *b,
 	  - rope_newlines_before (root, start_byte - BUF_BEG_BYTE (b)));
 }
 
+static ptrdiff_t rope_kth_newline_end (Lisp_Object, ptrdiff_t);
+
+/* Section 520: display_count_lines' select-kth over the ROPE_LINES
+   monoid.  COUNT semantics and return conventions match
+   display_count_lines exactly: forward success returns COUNT, backward
+   success returns -COUNT - 1, failure stores LIMIT_BYTE in *BYTE_POS
+   and returns the number found (always nonnegative).  Returns -1 when
+   the caller must scan: count zero, or the mirror is not current.
+   Selective display is the caller's gate -- \r is not in the monoid.  */
+ptrdiff_t
+buffer_rope_display_count_lines (struct buffer *b,
+				 ptrdiff_t start_byte,
+				 ptrdiff_t limit_byte,
+				 ptrdiff_t count, ptrdiff_t *byte_pos)
+{
+  if (count == 0 || !buffer_rope_is_current (b))
+    return -1;
+  Lisp_Object root = buffer_rope_sync (b);
+  ptrdiff_t base = BUF_BEG_BYTE (b);
+
+  eassert (base <= start_byte && start_byte <= BUF_Z_BYTE (b));
+  eassert (base <= limit_byte && limit_byte <= BUF_Z_BYTE (b));
+
+  if (count > 0)
+    {
+      ptrdiff_t n_start = rope_newlines_before (root, start_byte - base);
+      ptrdiff_t n_limit = rope_newlines_before (root, limit_byte - base);
+      ptrdiff_t avail = max (n_limit - n_start, 0);
+      if (avail >= count)
+	{
+	  *byte_pos = base + rope_kth_newline_end (root, n_start + count - 1);
+	  return count;
+	}
+      *byte_pos = limit_byte;
+      return avail;
+    }
+  else
+    {
+      ptrdiff_t n_start = rope_newlines_before (root, start_byte - base);
+      ptrdiff_t n_limit = rope_newlines_before (root, limit_byte - base);
+      ptrdiff_t avail = max (n_start - n_limit, 0);
+      ptrdiff_t want = -count;
+      if (avail >= want)
+	{
+	  *byte_pos = base + rope_kth_newline_end (root, n_start - want);
+	  return -count - 1;
+	}
+      *byte_pos = limit_byte;
+      return avail;
+    }
+}
+
 /* Section 519: byte position just past the 0-based Kth newline of
    ROOT.  The caller guarantees K < rope_lines (ROOT).  Descends by
    ROPE_LINES, scanning only the one leaf holding the target.  */

@@ -384,6 +384,10 @@ extern bool buffer_rope_find_newline (struct buffer *, ptrdiff_t,
 				      ptrdiff_t, ptrdiff_t, ptrdiff_t,
 				      ptrdiff_t *, ptrdiff_t *,
 				      ptrdiff_t *);
+/* Section 520: O(log N) display_count_lines select-kth; -1 = scan.  */
+extern ptrdiff_t buffer_rope_display_count_lines (struct buffer *,
+						  ptrdiff_t, ptrdiff_t,
+						  ptrdiff_t, ptrdiff_t *);
 /* Section 327 (M1 wiring): rope byte iterator state,
    exported for walk-style readers (search.c).  Seek
    descends O(depth); next/prev step O(1) within a leaf

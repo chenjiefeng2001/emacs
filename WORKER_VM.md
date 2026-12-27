@@ -19582,3 +19582,30 @@ and tested in a separate worktree; the running 72 h soak binary was
 not touched.
 
 Files: src/buffer.c, src/buffer.h, src/search.c.
+
+### 520. S5.2: display_count_lines via the ROPE_LINES monoid (2026-12-27)
+
+The last newline scanner, display_count_lines (display line numbers,
+vertical motion and treesit linecol), now takes the same monoid route:
+buffer_rope_display_count_lines answers the select-kth with a
+ROPE_LINES descent when selective display is off and the mirror is
+current, reproducing display_count_lines' exact conventions -- forward
+success returns COUNT, backward success returns -COUNT - 1, failure
+stores LIMIT_BYTE and returns the count found.  A zero count, a stale
+mirror or selective display fall back to the existing scans.
+
+Behavioral A/B: 450 deterministic vertical-motion cases (15 random
+short-line buffers, n in -10..10) produce byte-identical output on the
+pre-520 and post-520 binaries.  Honest limit: an end-to-end benchmark
+of 1500 vertical-motion jumps over a ~18 MB buffer shows only ~2%
+(28.9 s vs 29.5 s), because move_it's display simulation, not the
+newline scan, dominates that path; the direct beneficiaries are the
+display-line-numbers and treesit linecol consumers, which this batch
+environment cannot time.
+
+Verified: the 49-suite sweep keeps only the three documented external
+cases; a 30 s mirror-gate soak passes (34671 operations, bad=0,
+BRIDGES=0); classic-GC Checking compiles.  Built and tested in the
+separate worktree; the running 72 h soak binary was not touched.
+
+Files: src/buffer.c, src/buffer.h, src/xdisp.c.

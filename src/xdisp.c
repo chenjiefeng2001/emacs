@@ -30030,6 +30030,18 @@ display_count_lines (ptrdiff_t start_byte,
     = (!NILP (BVAR (current_buffer, selective_display))
        && !FIXNUMP (BVAR (current_buffer, selective_display)));
 
+  /* Section 520: with selective display off, the COUNTth line break
+     is a ROPE_LINES monoid descent -- O(log N) instead of scanning the
+     distance.  The helper returns -1 when the mirror is not current.  */
+  if (!selective_display && count != 0 && byte_pos_ptr)
+    {
+      ptrdiff_t fast
+	= buffer_rope_display_count_lines (current_buffer, start_byte,
+					   limit_byte, count, byte_pos_ptr);
+      if (fast >= 0)
+	return fast;
+    }
+
   if (count > 0)
     {
       /* Section 403 (M1 wiring): when the mirror is current, scan
