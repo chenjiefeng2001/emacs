@@ -393,16 +393,18 @@ extern void buffer_rope_copy_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,
 				    unsigned char *);
 extern void buffer_rope_fill_text (struct buffer *);
 /* Section 518: O(log N) newline count over a synced-rope byte range;
-   -1 when the mirror is not current.  */
+   section 527 made it sync a stale mirror instead of returning -1.  */
 extern ptrdiff_t buffer_rope_count_lines (struct buffer *,
 					   ptrdiff_t, ptrdiff_t);
 /* Section 519: O(log N) newline select over the synced rope, matching
-   find_newline's semantics; false means the mirror is not current.  */
+   find_newline's semantics; section 525 made it sync the mirror, so it
+   always returns true.  */
 extern bool buffer_rope_find_newline (struct buffer *, ptrdiff_t,
 				      ptrdiff_t, ptrdiff_t, ptrdiff_t,
 				      ptrdiff_t *, ptrdiff_t *,
 				      ptrdiff_t *);
-/* Section 520: O(log N) display_count_lines select-kth; -1 = scan.  */
+/* Section 520: O(log N) display_count_lines select-kth; -1 only for
+   COUNT zero (section 527 made the stale-mirror case sync).  */
 extern ptrdiff_t buffer_rope_display_count_lines (struct buffer *,
 						  ptrdiff_t, ptrdiff_t,
 						  ptrdiff_t, ptrdiff_t *);

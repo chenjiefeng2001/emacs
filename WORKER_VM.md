@@ -19943,3 +19943,58 @@ benches all report bad=0; xdisp.c and buffer.c compile with HAVE_MPS
 undefined and with -DBYTE_COMBINING_DEBUG.
 
 Files: src/xdisp.c, src/buffer.c.
+
+### 528. insdel.c sources its text from the rope (2026-12-29)
+
+insdel.c still read buffer text at absolute addresses whenever it
+copied text between buffers; that was the largest block of readers
+left for section 495's S3 cap after sections 523-527.  None is left:
+
+- insert_from_buffer_1 (insert-buffer-substring, yank) used to read
+  the source in two pieces split at BUF's own gap, for the outgoing
+  size count and for copy_text.  Both now walk BUF's rope leaf by leaf
+  through two new static helpers, rope_size_as_multibyte and
+  rope_copy_text; the chunk/chunk_expanded locals and the gap split
+  are gone.  A leaf starts at a character boundary (buffer.h), so a
+  segment never splits a character -- the BYTE_COMBINING_DEBUG checks
+  exist because the gap split could.
+- replace_range_2's buffer source (replace-buffer-contents) likewise
+  reads its rope and has stopped moving INS BUF's gap to make the
+  replacement text contiguous there; the eassert that the gap missed
+  the span goes with it.  copy_text keeps only the Lisp-string arm.
+- del_range_2's BYTE_COMBINING_DEBUG check read the text after the
+  deleted range through BUF_BYTE_ADDRESS.  It reads the rope now, and
+  the section 474 splice moved below it so the check still sees the
+  pre-deletion rope; it only examines the first bytes of the string,
+  so a MAX_MULTIBYTE_LENGTH slab is enough.  Without the flag the
+  splice sits where it did.
+
+What remains in insdel.c is the write side: gap_left/gap_right/
+make_gap staging, the memcpy and memset into GPT_ADDR, copy_text's
+destination, and the combining checks over those staged bytes.  Those
+need a writable window and belong to the cap itself, so insdel.c is
+ready for S3 while S4 (deleting the gap) still waits on it.
+
+The stale buffer.h comments for sections 518-520 are corrected too:
+both helpers sync a stale mirror, and buffer_rope_find_newline always
+returns true.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green with no insdel.c
+warnings.  A probe covers the buffer-source paths in both directions
+(multibyte to multibyte and both conversions) and replace-buffer-
+contents with a buffer argument, each with the source gap inside the
+copied range, plus inserting into the same buffer with point inside
+the copied range; it compares against independently computed
+expected text (not against the pre-change binary).  The section 525
+suite batch stays green; the 49-suite sweep keeps only the
+fns-tests-weak-key-removal external case, with process-tests 37/0 and
+thread-tests 58/58 inside it; thread-tests passes three more full
+runs; a 30 s mirror-gate soak passes with 51454 operations, bad=0,
+mps-committed 135 Mb, rss 140 Mb; bufsubrope, ropesplice, transposepin,
+substpin, trcasepin, applysnap, replayring, replayseq, mergelogs,
+channelevents, redraw, dispreadrope, casefiddle, bmrope and mirrorgate
+benches all report bad=0; insdel.c compiles with HAVE_MPS undefined
+and with -DBYTE_COMBINING_DEBUG.
+
+Files: src/insdel.c, src/buffer.h.

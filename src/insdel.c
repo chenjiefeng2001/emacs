@@ -684,6 +684,66 @@ copy_text (const unsigned char *from_addr, unsigned char *to_addr,
     }
 }
 
+/* Section 528: bytes needed to store the byte range [FROM, TO) of
+   BUF's rope as multibyte text; count_size_as_multibyte answers the
+   same question for one contiguous unibyte string.  */
+static ptrdiff_t
+rope_size_as_multibyte (struct buffer *buf, ptrdiff_t from, ptrdiff_t to)
+{
+  Lisp_Object root = buffer_rope_sync (buf);
+  ptrdiff_t pos = from - BUF_BEG_BYTE (buf);
+  ptrdiff_t end = to - BUF_BEG_BYTE (buf);
+  ptrdiff_t total = 0;
+
+  eassert (BUF_BEG_BYTE (buf) <= from && from <= to
+	   && to <= BUF_Z_BYTE (buf));
+  while (pos < end)
+    {
+      crdt_rope_biter it;
+      ptrdiff_t seg_end;
+      const unsigned char *seg;
+
+      crdt_rope_biter_init (&it, root, pos);
+      seg_end = min (end, it.leaf_start + SBYTES (it.leaf));
+      seg = SDATA (it.leaf) + (pos - it.leaf_start);
+      total += count_size_as_multibyte (seg, seg_end - pos);
+      pos = seg_end;
+    }
+  return total;
+}
+
+/* Section 528: copy the byte range [FROM, TO) of BUF's rope to DST,
+   converting between unibyte and multibyte text exactly as copy_text
+   would for one contiguous string.  A leaf begins at a character
+   boundary, so no segment splits a character.  Returns the number of
+   bytes stored.  */
+static ptrdiff_t
+rope_copy_text (struct buffer *buf, ptrdiff_t from, ptrdiff_t to,
+		unsigned char *dst, bool from_multibyte, bool to_multibyte)
+{
+  Lisp_Object root = buffer_rope_sync (buf);
+  ptrdiff_t pos = from - BUF_BEG_BYTE (buf);
+  ptrdiff_t end = to - BUF_BEG_BYTE (buf);
+  unsigned char *start = dst;
+
+  eassert (BUF_BEG_BYTE (buf) <= from && from <= to
+	   && to <= BUF_Z_BYTE (buf));
+  while (pos < end)
+    {
+      crdt_rope_biter it;
+      ptrdiff_t seg_end;
+      const unsigned char *seg;
+
+      crdt_rope_biter_init (&it, root, pos);
+      seg_end = min (end, it.leaf_start + SBYTES (it.leaf));
+      seg = SDATA (it.leaf) + (pos - it.leaf_start);
+      dst += copy_text (seg, dst, seg_end - pos,
+			from_multibyte, to_multibyte);
+      pos = seg_end;
+    }
+  return dst - start;
+}
+
 /* Insert a string of specified length before point.
    This function judges multibyteness based on
    enable_multibyte_characters in the current buffer;
@@ -1327,7 +1387,6 @@ static void
 insert_from_buffer_1 (struct buffer *buf,
 		      ptrdiff_t from, ptrdiff_t nchars, bool inherit)
 {
-  ptrdiff_t chunk, chunk_expanded;
   ptrdiff_t from_byte = buf_charpos_to_bytepos (buf, from);
   ptrdiff_t to_byte = buf_charpos_to_bytepos (buf, from + nchars);
   ptrdiff_t incoming_nbytes = to_byte - from_byte;
@@ -1343,30 +1402,10 @@ insert_from_buffer_1 (struct buffer *buf,
   if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
     outgoing_nbytes = nchars;
   else if (NILP (BVAR (buf, enable_multibyte_characters)))
-    {
-      ptrdiff_t outgoing_before_gap = 0;
-      ptrdiff_t outgoing_after_gap = 0;
-
-      if (from < BUF_GPT (buf))
-	{
-	  chunk =  BUF_GPT_BYTE (buf) - from_byte;
-	  if (chunk > incoming_nbytes)
-	    chunk = incoming_nbytes;
-	  outgoing_before_gap
-	    = count_size_as_multibyte (BUF_BYTE_ADDRESS (buf, from_byte),
-				       chunk);
-	}
-      else
-	chunk = 0;
-
-      if (chunk < incoming_nbytes)
-	outgoing_after_gap
-	  = count_size_as_multibyte (BUF_BYTE_ADDRESS (buf,
-						       from_byte + chunk),
-				     incoming_nbytes - chunk);
-
-      outgoing_nbytes = outgoing_before_gap + outgoing_after_gap;
-    }
+    /* Section 528: the source is BUF's rope, not its gap buffer, so
+       the source no longer splits into a part before and a part after
+       the gap.  */
+    outgoing_nbytes = rope_size_as_multibyte (buf, from_byte, to_byte);
 
   /* Do this before moving and increasing the gap,
      because the before-change hooks might move the gap
@@ -1378,27 +1417,13 @@ insert_from_buffer_1 (struct buffer *buf,
   if (GAP_SIZE < outgoing_nbytes)
     make_gap (outgoing_nbytes - GAP_SIZE);
 
-  if (from < BUF_GPT (buf))
-    {
-      chunk = BUF_GPT_BYTE (buf) - from_byte;
-      if (chunk > incoming_nbytes)
-	chunk = incoming_nbytes;
-      /* Record number of output bytes, so we know where
-	 to put the output from the second copy_text.  */
-      chunk_expanded
-	= copy_text (BUF_BYTE_ADDRESS (buf, from_byte),
-		     GPT_ADDR, chunk,
-		     ! NILP (BVAR (buf, enable_multibyte_characters)),
-		     ! NILP (BVAR (current_buffer, enable_multibyte_characters)));
-    }
-  else
-    chunk_expanded = chunk = 0;
-
-  if (chunk < incoming_nbytes)
-    copy_text (BUF_BYTE_ADDRESS (buf, from_byte + chunk),
-	       GPT_ADDR + chunk_expanded, incoming_nbytes - chunk,
-	       ! NILP (BVAR (buf, enable_multibyte_characters)),
-	       ! NILP (BVAR (current_buffer, enable_multibyte_characters)));
+  /* Copy the text from BUF's rope, one leaf at a time.  Section 528:
+     the source no longer has to be contiguous in BUF's gap, and a leaf
+     starts at a character boundary.  */
+  rope_copy_text (buf, from_byte, to_byte, GPT_ADDR,
+		  ! NILP (BVAR (buf, enable_multibyte_characters)),
+		  ! NILP (BVAR (current_buffer,
+				enable_multibyte_characters)));
 
 #ifdef BYTE_COMBINING_DEBUG
   /* We have copied text into the gap, but we have not altered
@@ -1636,9 +1661,9 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
 #endif
 
 
-  ptrdiff_t insbeg_bytes, insend_bytes;
+  ptrdiff_t insbeg_bytes = 0, insend_bytes = 0;
   ptrdiff_t insbytes;
-  unsigned char *insbeg_ptr;
+  unsigned char *insbeg_ptr = NULL;
   bool new_is_multibyte;
   if (!insbuf)
     {
@@ -1661,22 +1686,6 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
 	  insend_bytes = insend;
 	}
       insbytes = insend_bytes - insbeg_bytes;
-      /* Move gap out of the replacement text, to arrange for
-         replacement text to be contiguous in the source buffer, so that
-         we could copy it in one go.  */
-      if (insbuf->text->gpt_byte > insbeg_bytes
-	  && insbuf->text->gpt_byte < insend_bytes)
-	{
-	  struct buffer *old = current_buffer;
-	  if (insbuf != old)
-	    set_buffer_internal (insbuf);
-	  move_gap_both (insbeg, insbeg_bytes);
-	  if (insbuf != old)
-	    set_buffer_internal (old);
-	}
-      insbeg_ptr = BUF_BYTE_ADDRESS (insbuf, insbeg_bytes);
-      eassert (insbuf->text->gpt_byte <= insbeg_bytes
-	       || insbuf->text->gpt_byte >= insend_bytes);
     }
   ptrdiff_t outgoing_insbytes = insbytes;
 
@@ -1686,8 +1695,13 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
   if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
     outgoing_insbytes = inschars;
   else if (! new_is_multibyte)
+    /* Section 528: a buffer source is read from its rope; the gap of
+       the source buffer is no longer moved to make the text
+       contiguous there.  */
     outgoing_insbytes
-      = count_size_as_multibyte (insbeg_ptr, insbytes);
+      = insbuf
+	? rope_size_as_multibyte (insbuf, insbeg_bytes, insend_bytes)
+	: count_size_as_multibyte (insbeg_ptr, insbytes);
 
   /* Make sure the gap is somewhere in or next to what we are deleting.  */
   if (from > GPT)
@@ -1717,11 +1731,18 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
   if (GAP_SIZE < outgoing_insbytes)
     make_gap (outgoing_insbytes - GAP_SIZE);
 
-  /* Copy the string text into the buffer, perhaps converting
-     between single-byte and multibyte.  */
-  copy_text (insbeg_ptr, GPT_ADDR, insbytes,
-	     new_is_multibyte,
-	     ! NILP (BVAR (current_buffer, enable_multibyte_characters)));
+  /* Copy the new text into the buffer, perhaps converting between
+     single-byte and multibyte.  Section 528: a buffer source comes
+     from its rope, not from the gap buffer.  */
+  if (insbuf)
+    rope_copy_text (insbuf, insbeg_bytes, insend_bytes, GPT_ADDR,
+		    new_is_multibyte,
+		    ! NILP (BVAR (current_buffer,
+				  enable_multibyte_characters)));
+  else
+    copy_text (insbeg_ptr, GPT_ADDR, insbytes,
+	       new_is_multibyte,
+	       ! NILP (BVAR (current_buffer, enable_multibyte_characters)));
 
 #ifdef BYTE_COMBINING_DEBUG
   /* We have copied text into the gap, but we have not marked
@@ -2151,8 +2172,26 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   if (to < GPT)
     gap_left (to, to_byte, 0);
 
+#ifdef BYTE_COMBINING_DEBUG
+  {
+    /* Section 528: the text after the deleted range is read from the
+       rope, which the splice below still sees before the deletion, so
+       a capped text window cannot hide it.  count_combining_before
+       only looks a few bytes into the string.  */
+    ptrdiff_t after = min (Z_BYTE - to_byte, MAX_MULTIBYTE_LENGTH);
+    unsigned char successor[MAX_MULTIBYTE_LENGTH];
+
+    buffer_rope_copy_bytes (current_buffer, to_byte - BEG_BYTE,
+			    to_byte - BEG_BYTE + after, successor);
+    if (count_combining_before (successor, after, from, from_byte))
+      emacs_abort ();
+  }
+#endif
+
   /* Section 474: rope-primary deletion -- the durable rope drops the
-     range first; the gap follows below.  */
+     range first; the gap follows below.  Section 528: the splice runs
+     after the combining check above, which reads the pre-deletion
+     rope.  */
   bool rope_spliced = false;
   Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
 
@@ -2163,12 +2202,6 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
 				  Z - nchars_del - BEG,
 				  Z_BYTE - nbytes_del - BEG_BYTE,
 				  &rope_joined, &rope_middle, &rope_inserted);
-
-#ifdef BYTE_COMBINING_DEBUG
-  if (count_combining_before (BUF_BYTE_ADDRESS (current_buffer, to_byte),
-			      Z_BYTE - to_byte, from, from_byte))
-    emacs_abort ();
-#endif
 
   if (ret_string || ! EQ (BVAR (current_buffer, undo_list), Qt))
     deletion = make_buffer_string_both (from, from_byte, to, to_byte, 1);
