@@ -19893,3 +19893,53 @@ bad=0.  buffer.c compiles with HAVE_MPS undefined and with
 -DBYTE_COMBINING_DEBUG.
 
 Files: src/buffer.c.
+
+### 527. xdisp reads the rope only (2026-12-29)
+
+Section 523's S3 window cannot be capped while any reader is still
+correct only because the gap happens to hold the whole text.  xdisp.c
+held the last of those readers; none is left:
+
+- it_bytepos_byte (the word-wrap byte, section 403) and the
+  per-character read in next_element_from_buffer (section 378) keep
+  the mirror arm alone.  The BYTE_POS_ADDR arms and the local `p'
+  the second one assigned are gone.
+- display_count_lines loses both pointer loops: the forward
+  gap-ceiling loop (BUFFER_CEILING_OF, BYTE_POS_ADDR, memchr inside a
+  ceiling window) and its BUFFER_FLOOR_OF/memrchr backward twin.
+  The leaf-segment scan (section 403) and the rope-biter backward
+  scan (section 506) are the only paths now, and the
+  cursor/base/ceiling/ceiling_addr locals go with them.  Counting
+  semantics are untouched: newline, CR under selective display, and
+  the byte position after the counted newline.
+- buffer_rope_count_lines and buffer_rope_display_count_lines no
+  longer return -1 for a stale mirror; they sync, which is what the
+  callers' scan used to achieve.  count_lines therefore returns the
+  monoid answer directly, and display_count_lines keeps only COUNT
+  zero -- the one case ROPE_LINES cannot answer -- on the scanning
+  path.  Selective display (\r is not in the monoid) stays the
+  caller's gate.
+- the draw-row glyph read in the row build keeps its
+  buffer_rope_copy_bytes arm and drops BYTE_POS_ADDR.
+
+The behavioural cost is the one section 525 named: redisplay pays
+one mirror build per buffer instead of falling back to a gap scan,
+and every read after that is a leaf descent.  egwalk_dispreadrope
+puts its 4000-read window at 0.7 ms and egwalk_redraw runs its 4000
+effects with bad=0.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green with no xdisp.c warnings;
+the section 525 suite batch stays green (search, regex-emacs 34/34,
+buffer 443/444 with 1 skip, marker 4/4, undo 19/19, editfns 33/33,
+indent 3/3, xdisp 10 as expected with 1 skip, fileio 15/19, syntax
+100/100, casefiddle 11/12, textprop 3/3); the 49-suite sweep keeps
+only the documented external cases, with thread-tests 58/58 inside it;
+a 30 s mirror-gate soak passes with 45530 operations, bad=0,
+mps-committed 128 Mb, rss 133 Mb; dispreadrope, redraw, curcolrope,
+posindentrope, skipcharsrope, skipsyntaxrope, findnewlinerope,
+newline1rope, mirrorgate, ropecharat, charsetrope and combiningrope
+benches all report bad=0; xdisp.c and buffer.c compile with HAVE_MPS
+undefined and with -DBYTE_COMBINING_DEBUG.
+
+Files: src/xdisp.c, src/buffer.c.

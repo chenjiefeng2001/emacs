@@ -540,17 +540,13 @@ static void restore_frame_selected_window (Lisp_Object);
    to determine where word wrapping can occur.  */
 
 /* Section 403 (M1 wiring): byte at IT's byte position, read through
-   the rope mirror when it is current (word-wrap decisions consult it
-   per character); gap fallback otherwise.  */
+   the rope mirror (word-wrap decisions consult it per character).
+   Section 527: the mirror is synced, so the gap arm is gone.  */
 static inline int
 it_bytepos_byte (struct it *it)
 {
-  ptrdiff_t bytepos = IT_BYTEPOS (*it);
-
-  if (buffer_rope_is_current (current_buffer))
-    return rope_byte_at (buffer_rope_sync (current_buffer),
-			 bytepos - BEG_BYTE);
-  return *BYTE_POS_ADDR (bytepos);
+  return rope_byte_at (buffer_rope_sync (current_buffer),
+		       IT_BYTEPOS (*it) - BEG_BYTE);
 }
 
 #define IT_DISPLAYING_WHITESPACE(it)					\
@@ -9959,7 +9955,6 @@ next_element_from_buffer (struct it *it)
     {
       /* No face changes, overlays etc. in sight, so just return a
 	 character from current_buffer.  */
-      unsigned char *p;
       ptrdiff_t stop;
 
       /* We moved to the next buffer position, so any info about
@@ -9988,28 +9983,19 @@ next_element_from_buffer (struct it *it)
 	}
 
       /* Get the next character, maybe multibyte.  */
-      /* Section 378 (M1 wiring): read via the rope mirror when it is
-	 current (the hottest display read); gap fallback otherwise,
-	 same conditional discipline as sections 366/370.  */
-      if (buffer_rope_is_current (current_buffer))
-	{
-	  Lisp_Object root = buffer_rope_sync (current_buffer);
-	  ptrdiff_t off = IT_BYTEPOS (*it) - BEG_BYTE;
-	  int first = rope_byte_at (root, off);
+      /* Section 378 (M1 wiring): read via the rope mirror (the hottest
+	 display read).  Section 527: the mirror is synced, so the
+	 BYTE_POS_ADDR arm is gone.  */
+      {
+	Lisp_Object root = buffer_rope_sync (current_buffer);
+	ptrdiff_t off = IT_BYTEPOS (*it) - BEG_BYTE;
+	int first = rope_byte_at (root, off);
 
-	  if (it->multibyte_p && !ASCII_CHAR_P (first))
-	    it->c = rope_char_at_byte_and_len (root, off, &it->len);
-	  else
-	    it->c = first, it->len = 1;
-	}
-      else
-	{
-	  p = BYTE_POS_ADDR (IT_BYTEPOS (*it));
-	  if (it->multibyte_p && !ASCII_CHAR_P (*p))
-	    it->c = string_char_and_length (p, &it->len);
-	  else
-	    it->c = *p, it->len = 1;
-	}
+	if (it->multibyte_p && !ASCII_CHAR_P (first))
+	  it->c = rope_char_at_byte_and_len (root, off, &it->len);
+	else
+	  it->c = first, it->len = 1;
+      }
 
       /* Record what we have and where it came from.  */
       it->what = IT_CHARACTER;
@@ -29987,18 +29973,13 @@ count_lines (ptrdiff_t start_byte, ptrdiff_t end_byte)
   ptrdiff_t ignored;
   /* Section 518: with selective display off the range count is a pure
      ROPE_LINES monoid query over the synced rope -- O(log N) instead
-     of scanning every line in the range.  Fall through to the scan
-     when the mirror is not current (the helper returns -1).  */
+     of scanning every line in the range.  Section 527: the helper
+     syncs, so there is no scan to fall through to.  */
   bool selective_display
     = (!NILP (BVAR (current_buffer, selective_display))
        && !FIXNUMP (BVAR (current_buffer, selective_display)));
   if (!selective_display)
-    {
-      ptrdiff_t fast
-	= buffer_rope_count_lines (current_buffer, start_byte, end_byte);
-      if (fast >= 0)
-	return fast;
-    }
+    return buffer_rope_count_lines (current_buffer, start_byte, end_byte);
   return display_count_lines (start_byte, end_byte, ZV, &ignored);
 }
 
@@ -30017,11 +29998,6 @@ display_count_lines (ptrdiff_t start_byte,
 		     ptrdiff_t limit_byte, ptrdiff_t count,
 		     ptrdiff_t *byte_pos_ptr)
 {
-  register unsigned char *cursor;
-  unsigned char *base;
-
-  register ptrdiff_t ceiling;
-  register unsigned char *ceiling_addr;
   ptrdiff_t orig_count = count;
 
   /* If we are not in selective display mode,
@@ -30032,110 +30008,65 @@ display_count_lines (ptrdiff_t start_byte,
 
   /* Section 520: with selective display off, the COUNTth line break
      is a ROPE_LINES monoid descent -- O(log N) instead of scanning the
-     distance.  The helper returns -1 when the mirror is not current.  */
+     distance.  Section 527: the helper syncs, so COUNT zero (which the
+     monoid cannot answer) is the only case left to the scan.  */
   if (!selective_display && count != 0 && byte_pos_ptr)
-    {
-      ptrdiff_t fast
-	= buffer_rope_display_count_lines (current_buffer, start_byte,
-					   limit_byte, count, byte_pos_ptr);
-      if (fast >= 0)
-	return fast;
-    }
+    return buffer_rope_display_count_lines (current_buffer, start_byte,
+					    limit_byte, count,
+					    byte_pos_ptr);
 
   if (count > 0)
     {
-      /* Section 403 (M1 wiring): when the mirror is current, scan
-	 rope-leaf segments instead of gap-ceiling segments; the
-	 counting semantics (newline, CR under selective display,
-	 byte position after the counted newline) are unchanged.
-	 The gap loop remains as fallback.  */
-      if (buffer_rope_is_current (current_buffer))
-	{
-	  Lisp_Object root = buffer_rope_sync (current_buffer);
+      /* Section 403 (M1 wiring): scan rope-leaf segments; the counting
+	 semantics (newline, CR under selective display, byte position
+	 after the counted newline) are unchanged.  Section 527: the
+	 mirror is synced, so the gap-ceiling loop is gone.  */
+      Lisp_Object root = buffer_rope_sync (current_buffer);
 
-	  while (start_byte < limit_byte)
-	    {
-	      struct crdt_rope_biter it;
-	      ptrdiff_t seg_end, pos;
-
-	      crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
-	      seg_end = min (limit_byte,
-			     BEG_BYTE + it.leaf_start + SBYTES (it.leaf));
-	      pos = start_byte;
-	      while (pos < seg_end)
-		{
-		  if (selective_display)
-		    {
-		      while (pos < seg_end
-			     && rope_byte_at (root, pos - BEG_BYTE) != '\n'
-			     && rope_byte_at (root, pos - BEG_BYTE) != 015)
-			pos++;
-		      if (pos >= seg_end)
-			break;
-		    }
-		  else
-		    {
-		      unsigned char *p = SDATA (it.leaf)
-			+ (pos - BEG_BYTE - it.leaf_start);
-		      unsigned char *nl = memchr (p, '\n', seg_end - pos);
-
-		      if (!nl)
-			{
-			  pos = seg_end;
-			  break;
-			}
-		      pos = (nl - SDATA (it.leaf)) + it.leaf_start + BEG_BYTE;
-		    }
-		  pos++;
-		  if (--count == 0)
-		    {
-		      *byte_pos_ptr = pos;
-		      return orig_count;
-		    }
-		}
-	      start_byte = seg_end;
-	    }
-	}
-      else
       while (start_byte < limit_byte)
 	{
-	  ceiling =  BUFFER_CEILING_OF (start_byte);
-	  ceiling = min (limit_byte - 1, ceiling);
-	  ceiling_addr = BYTE_POS_ADDR (ceiling) + 1;
-	  base = (cursor = BYTE_POS_ADDR (start_byte));
+	  struct crdt_rope_biter it;
+	  ptrdiff_t seg_end, pos;
 
-	  do
+	  crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
+	  seg_end = min (limit_byte,
+			 BEG_BYTE + it.leaf_start + SBYTES (it.leaf));
+	  pos = start_byte;
+	  while (pos < seg_end)
 	    {
 	      if (selective_display)
 		{
-		  while (*cursor != '\n' && *cursor != 015
-			 && ++cursor != ceiling_addr)
-		    continue;
-		  if (cursor == ceiling_addr)
+		  while (pos < seg_end
+			 && rope_byte_at (root, pos - BEG_BYTE) != '\n'
+			 && rope_byte_at (root, pos - BEG_BYTE) != 015)
+		    pos++;
+		  if (pos >= seg_end)
 		    break;
 		}
 	      else
 		{
-		  cursor = memchr (cursor, '\n', ceiling_addr - cursor);
-		  if (! cursor)
-		    break;
+		  unsigned char *p = SDATA (it.leaf)
+		    + (pos - BEG_BYTE - it.leaf_start);
+		  unsigned char *nl = memchr (p, '\n', seg_end - pos);
+
+		  if (!nl)
+		    {
+		      pos = seg_end;
+		      break;
+		    }
+		  pos = (nl - SDATA (it.leaf)) + it.leaf_start + BEG_BYTE;
 		}
-
-	      cursor++;
-
+	      pos++;
 	      if (--count == 0)
 		{
-		  start_byte += cursor - base;
-		  *byte_pos_ptr = start_byte;
+		  *byte_pos_ptr = pos;
 		  return orig_count;
 		}
 	    }
-	  while (cursor < ceiling_addr);
-
-	  start_byte += ceiling_addr - base;
+	  start_byte = seg_end;
 	}
     }
-  else if (buffer_rope_is_current (current_buffer))
+  else
     {
       /* Section 506: backward line scan through rope leaves.  */
       Lisp_Object root = buffer_rope_sync (current_buffer);
@@ -30162,43 +30093,6 @@ display_count_lines (ptrdiff_t start_byte,
 		}
 	    }
 	  start_byte = limit_byte;
-	}
-    }
-  else
-    {
-      while (start_byte > limit_byte)
-	{
-	  ceiling = BUFFER_FLOOR_OF (start_byte - 1);
-	  ceiling = max (limit_byte, ceiling);
-	  ceiling_addr = BYTE_POS_ADDR (ceiling);
-	  base = (cursor = BYTE_POS_ADDR (start_byte - 1) + 1);
-	  while (true)
-	    {
-	      if (selective_display)
-		{
-		  while (--cursor >= ceiling_addr
-			 && *cursor != '\n' && *cursor != 015)
-		    continue;
-		  if (cursor < ceiling_addr)
-		    break;
-		}
-	      else
-		{
-		  cursor = memrchr (ceiling_addr, '\n', cursor - ceiling_addr);
-		  if (! cursor)
-		    break;
-		}
-
-	      if (++count == 0)
-		{
-		  start_byte += cursor - base + 1;
-		  *byte_pos_ptr = start_byte;
-		  /* When scanning backwards, we should
-		     not count the newline posterior to which we stop.  */
-		  return - orig_count - 1;
-		}
-	    }
-	  start_byte += ceiling_addr - base;
 	}
     }
 
@@ -33220,7 +33114,7 @@ produce_stretch_glyph (struct it *it)
       unsigned char *p;
       if (STRINGP (object))
 	p = SDATA (object) + IT_STRING_BYTEPOS (*it);
-      else if (buffer_rope_is_current (current_buffer))
+      else
 	{
 	  ptrdiff_t off = IT_BYTEPOS (*it) - BEG_BYTE;
 	  int first = rope_byte_at (buffer_rope_sync (current_buffer), off);
@@ -33229,8 +33123,6 @@ produce_stretch_glyph (struct it *it)
 				  rope_byte_buf);
 	  p = rope_byte_buf;
 	}
-      else
-	p = BYTE_POS_ADDR (IT_BYTEPOS (*it));
       bool multibyte_p =
 	STRINGP (object) ? STRING_MULTIBYTE (object) : it->multibyte_p;
 

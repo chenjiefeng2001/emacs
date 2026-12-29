@@ -2779,14 +2779,12 @@ rope_newlines_before (Lisp_Object root, ptrdiff_t bytepos)
 }
 
 /* Section 518: newlines in the byte range [START_BYTE, END_BYTE) of
-   B's synced rope -- an O(log N) monoid query -- or -1 when the
-   mirror is not current and the caller must scan.  */
+   B's synced rope -- an O(log N) monoid query.  Section 527: the sync
+   is the only fallback, so the caller never scans.  */
 ptrdiff_t
 buffer_rope_count_lines (struct buffer *b,
 			 ptrdiff_t start_byte, ptrdiff_t end_byte)
 {
-  if (!buffer_rope_is_current (b))
-    return -1;
   Lisp_Object root = buffer_rope_sync (b);
   eassert (BUF_BEG_BYTE (b) <= start_byte);
   eassert (start_byte <= end_byte);
@@ -2801,8 +2799,9 @@ static ptrdiff_t rope_kth_newline_end (Lisp_Object, ptrdiff_t);
    monoid.  COUNT semantics and return conventions match
    display_count_lines exactly: forward success returns COUNT, backward
    success returns -COUNT - 1, failure stores LIMIT_BYTE in *BYTE_POS
-   and returns the number found (always nonnegative).  Returns -1 when
-   the caller must scan: count zero, or the mirror is not current.
+   and returns the number found (always nonnegative).  Returns -1 only
+   for count zero, the one case the monoid cannot answer; section 527
+   dropped the "mirror not current" case, because the helper syncs.
    Selective display is the caller's gate -- \r is not in the monoid.  */
 ptrdiff_t
 buffer_rope_display_count_lines (struct buffer *b,
@@ -2810,7 +2809,7 @@ buffer_rope_display_count_lines (struct buffer *b,
 				 ptrdiff_t limit_byte,
 				 ptrdiff_t count, ptrdiff_t *byte_pos)
 {
-  if (count == 0 || !buffer_rope_is_current (b))
+  if (count == 0)
     return -1;
   Lisp_Object root = buffer_rope_sync (b);
   ptrdiff_t base = BUF_BEG_BYTE (b);
