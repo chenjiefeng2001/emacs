@@ -19670,3 +19670,60 @@ longer exists; the tree it was built from is still in
 /home/chenjiefeng/emacs-fresh (src/buffer.c dated 2026-12-27 03:43).
 
 Files: none (verification record).
+
+### 523. S3 first slice: window accessors, I1 safe-point check (2026-12-29)
+
+Section 495's S3 stage (bound the text window, refill on demand for
+legacy addresses) needs one place that says what BEG currently
+materializes.  BUF_WIN_START_BYTE and BUF_WIN_END_BYTE in buffer.h are
+that place: the window is the byte range of the text stored
+contiguously in BEG around the gap, in the same coordinates as
+GPT_BYTE and Z_BYTE.  Until the cap lands, the right-hand sides are
+the text counters (the window is the whole text), so run-time
+behaviour is unchanged; capping will replace them with stored fields
+and the accessors stay the interface.
+
+buffer_check_window (buffer.c, compiled only with --enable-checking)
+pins what the cap must preserve: the gap lies inside the window, the
+gap size is nonnegative, and I1 -- rope_chars and rope_bytes equal
+Z - BEG and Z_BYTE - BEG_BYTE whenever the mirror is marked valid.
+It runs on every committed write, from rope_check_mirror and before
+the crdt-mirror-check gate, so a checking build no longer needs an
+Elisp flag to notice a rope that disagrees with the text counters; the
+section 516 commit-ordering defect would abort in any suite.
+
+bidi.c is converted in the same pass.  bidi_char_at_pos and
+bidi_fetch_char read buffer text through BYTE_POS_ADDR for unibyte
+buffers, and bidi_fetch_char did so too whenever the mirror was not
+current.  Both now read the rope -- unibyte through rope_byte_at,
+multibyte through rope_char_at_byte or rope_char_at_byte_and_len --
+so bidi.c has no BYTE_POS_ADDR/BUF_BYTE_ADDRESS site left.  The C
+string and Lisp string branches are untouched.
+
+textconv.c's copy_buffer_text still walks the gap in one or two
+segments and is NOT converted here: this configuration (--without-x)
+has no text conversion, so textconv.o is not in ALLOBJS and such an
+edit could be neither compiled nor exercised.  That conversion waits
+for a textconv-enabled build.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs):
+- full make succeeds and the binary runs a unibyte-high-byte probe;
+- a negative probe that forces the check to fail aborts the pdump
+  dump and a buffer-tests run at its first edits, so the check fires
+  on real runtime writes, not only during loadup; after restoring
+  the source the tree rebuilds and buffer-tests passes 443/0 in 444;
+- the 49-suite sweep has one unexpected result, the documented
+  fns-tests-weak-key-removal external case (MPS conservative
+  scanning); buffer-tests 443/0 in 444, xdisp-tests 10/0 in 11, zero
+  aborts; the three xdisp-tests find-directional-overrides tests
+  drive bidi_resolve_weak, hence bidi_fetch_char, on buffer text;
+- a 30 s mirror-gate soak passes: 28027 operations, bad=0,
+  mps-committed 75 Mb, rss 82 Mb;
+- with HAVE_MPS undefined the same sources still compile for
+  buffer.c and bidi.c (classic-GC structure).
+
+The running 72 h soak binary was not touched by this work (it had
+already aborted; section 522).
+
+Files: src/buffer.h, src/buffer.c, src/bidi.c.

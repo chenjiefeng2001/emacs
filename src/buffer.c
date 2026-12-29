@@ -2353,9 +2353,42 @@ rope_matches_buffer (struct buffer *b, Lisp_Object root)
   return rope_node_matches_buffer (b, root, &bp);
 }
 
+/* Section 523 (S3 first slice): the window that BEG materializes is the
+   rope byte range [BUF_WIN_START_BYTE, BUF_WIN_END_BYTE), stored
+   contiguously around the gap.  The S3 stage bounds that window and
+   refills it on demand for legacy addresses; until then it spans the
+   whole text.  Pin the geometry and I1 at every committed write, so a
+   later cap cannot land on a window that disagrees with the text
+   counters or with the rope.  */
+
+#ifdef ENABLE_CHECKING
+void
+buffer_check_window (struct buffer *b)
+{
+  struct buffer_text *t = b->text;
+  ptrdiff_t start = BUF_WIN_START_BYTE (b);
+  ptrdiff_t end = BUF_WIN_END_BYTE (b);
+
+  if (start > t->gpt_byte || t->gpt_byte > end
+      || t->gap_size < 0)
+    emacs_abort ();
+  /* I1: at a safe point the rope and the text counters agree.  */
+  if (t->rope_valid && !NILP (t->rope)
+      && (rope_chars (t->rope) != t->z - BEG
+	  || rope_bytes (t->rope) != t->z_byte - BEG_BYTE))
+    emacs_abort ();
+}
+#endif
+
+/* Cross-check the maintained mirror against the text after every
+   successful splice (section 409), and pin the S3 window invariants
+   (section 523).  */
 static void
 rope_check_mirror (struct buffer *b)
 {
+#ifdef ENABLE_CHECKING
+  buffer_check_window (b);
+#endif
   if (!mirror_check)
     return;
 

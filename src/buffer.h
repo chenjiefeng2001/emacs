@@ -119,6 +119,19 @@ enum { BEG = 1, BEG_BYTE = BEG };
 /* Size of gap.  */
 #define BUF_GAP_SIZE(buf) ((buf)->text->gap_size)
 
+/* Worker-VM S3 (section 523): the window of text that BEG materializes
+   contiguously around the gap, expressed as a byte range of the buffer
+   text in the same coordinates as GPT_BYTE and Z_BYTE.  BEG holds
+   [WIN_START, GPT) before the gap and [GPT, WIN_END) after it; bytes
+   outside the window exist only in the rope.  Until the S3 stage
+   actually caps the window, these are derived from the text counters
+   and the window is the whole text, exactly as before; capping replaces
+   the right-hand sides with stored fields.  They are used by
+   buffer_check_window, which asserts the window geometry and I1 at
+   every committed write in a --enable-checking build.  */
+#define BUF_WIN_START_BYTE(buf) (BEG_BYTE)
+#define BUF_WIN_END_BYTE(buf) (BUF_Z_BYTE (buf))
+
 /* Modification count.  */
 #define BUF_MODIFF(buf) ((buf)->text->modiff)
 
@@ -348,6 +361,11 @@ extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
 extern Lisp_Object buffer_rope_sync (struct buffer *);
 extern bool buffer_rope_is_current (struct buffer *);
 extern void buffer_rope_invalidate (struct buffer *);
+#ifdef ENABLE_CHECKING
+/* Section 523: assert the S3 window geometry and I1 (rope and text
+   counters agree) at every committed write.  */
+extern void buffer_check_window (struct buffer *);
+#endif
 /* Section 472: rope-primary write used by replace_range_2.  */
 extern bool buffer_rope_splice_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,
 				      const char *, ptrdiff_t, ptrdiff_t,

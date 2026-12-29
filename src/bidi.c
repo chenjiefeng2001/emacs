@@ -1262,19 +1262,18 @@ bidi_char_at_pos (ptrdiff_t bytepos, const unsigned char *s, bool unibyte)
 {
   if (s)
     {
-      s += bytepos;
       if (unibyte)
-	return *s;
+	return s[bytepos];
+      return STRING_CHAR (s + bytepos);
     }
-  else if (buffer_rope_is_current (current_buffer)
-	   && !NILP (BVAR (current_buffer, enable_multibyte_characters)))
-    /* Section 378 (M1 wiring): read via the rope mirror (multibyte
-       buffers only, so the decode matches STRING_CHAR exactly).  */
-    return rope_char_at_byte (buffer_rope_sync (current_buffer),
-			      bytepos - BEG_BYTE);
-  else
-    s = BYTE_POS_ADDR (bytepos);
-  return STRING_CHAR (s);
+  /* Section 523: buffer reads come from the rope, never from a
+     pointer into BEG; unibyte buffers take the raw byte.  */
+  {
+    Lisp_Object root = buffer_rope_sync (current_buffer);
+    if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
+      return rope_char_at_byte (root, bytepos - BEG_BYTE);
+    return rope_byte_at (root, bytepos - BEG_BYTE);
+  }
 }
 
 /* Fetch and return the character at CHARPOS/BYTEPOS.  If that
@@ -1405,19 +1404,20 @@ bidi_fetch_char (ptrdiff_t charpos, ptrdiff_t bytepos, ptrdiff_t *disp_pos,
 	      *ch_len = 1;
 	    }
 	}
-      else if (buffer_rope_is_current (current_buffer)
-	       && !NILP (BVAR (current_buffer, enable_multibyte_characters)))
-	{
-	  /* Section 378 (M1 wiring): read via the rope mirror.  */
-	  int len;
-	  ch = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
-					 bytepos - BEG_BYTE, &len);
-	  *ch_len = len;
-	}
       else
 	{
+	  /* Section 523: buffer reads come from the rope, never from a
+	     pointer into BEG; unibyte buffers take the raw byte.  */
+	  Lisp_Object root = buffer_rope_sync (current_buffer);
 	  int len;
-	  ch = string_char_and_length (BYTE_POS_ADDR (bytepos), &len);
+	  if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
+	    ch = rope_char_at_byte_and_len (root, bytepos - BEG_BYTE,
+					    &len);
+	  else
+	    {
+	      ch = rope_byte_at (root, bytepos - BEG_BYTE);
+	      len = 1;
+	    }
 	  *ch_len = len;
 	}
 
