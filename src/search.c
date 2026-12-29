@@ -771,7 +771,10 @@ fast_looking_at (Lisp_Object regexp, ptrdiff_t pos, ptrdiff_t pos_byte,
 /* If the user has requested the long scans caching, make sure it's on.
    Otherwise, make sure it's off.
    This is our cheezy way of associating an action with the change of
-   state of a buffer-local variable.  */
+   state of a buffer-local variable.
+   Section 525: no path fills the cache any more (find_newline is a rope
+   descent), but the object itself still tracks `cache-long-scans', because
+   `newline-cache-check' and the file-read invalidation look for it.  */
 static struct region_cache *
 newline_cache_on_off (struct buffer *buf)
 {
@@ -810,16 +813,15 @@ newline_cache_on_off (struct buffer *buf)
 	{
 	  /* It should be on.  */
 	  if (base_buf->newline_cache == 0)
-            {
-              base_buf->newline_cache = new_region_cache ();
-              __lsan_ignore_object (base_buf->newline_cache);
-            }
+	    {
+	      base_buf->newline_cache = new_region_cache ();
+	      __lsan_ignore_object (base_buf->newline_cache);
+	    }
 	}
       return base_buf->newline_cache;
     }
 }
 
-
 /* Search for COUNT newlines between START/START_BYTE and END/END_BYTE.
 
    If COUNT is positive, search forwards; END must be >= START.
@@ -850,9 +852,6 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 	      ptrdiff_t end_byte, ptrdiff_t count, ptrdiff_t *counted,
 	      ptrdiff_t *bytepos, bool allow_quit)
 {
-  struct region_cache *newline_cache;
-  struct buffer *cache_buffer;
-
   if (!end)
     {
       if (count > 0)
@@ -863,410 +862,54 @@ find_newline (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
   if (end_byte == -1)
     end_byte = CHAR_TO_BYTE (end);
 
-  newline_cache = newline_cache_on_off (current_buffer);
-  if (current_buffer->base_buffer)
-    cache_buffer = current_buffer->base_buffer;
-  else
-    cache_buffer = current_buffer;
-
   if (counted)
     *counted = count;
 
-  /* Section 519: monoid fast path.  With the mirror current, the
-     COUNTth newline in either direction is a tree descent over
-     ROPE_LINES, independent of the distance; the scan paths below
-     (and their newline-cache bookkeeping) are the fallback for a
-     non-current mirror.  */
-  if (count != 0 && buffer_rope_is_current (current_buffer))
+  if (start_byte == -1)
+    start_byte = CHAR_TO_BYTE (start);
+
+  /* Section 525: the newline cache is no longer read or filled here, but
+     its lifetime still follows `cache-long-scans' (see the helper above);
+     one cheap buffer-local test keeps `newline-cache-check' honest.  */
+  newline_cache_on_off (current_buffer);
+
+  /* Section 525: with the rope as the sole text authority, the COUNTth
+     newline in either direction is the tree descent over ROPE_LINES
+     (section 519), independent of distance and of the gap.  The former
+     leaf/gap scan loops are gone.  They had not been reached with a
+     current mirror since section 519; only their newline-cache
+     updates are lost here, and the cache is a hint: a miss makes its
+     users scan, never misplace them.
+
+     COUNT zero used to be answered by the backward loop, which
+     advances its counter before testing it (`++count >= 0'), so it
+     stopped at the first newline like COUNT -1 while leaving COUNTED
+     at zero.  That exact answer is kept here.  */
+  bool zero_backward = false;
+  if (count == 0)
     {
-      ptrdiff_t rchar, rbyte;
-      if (start_byte == -1)
-	start_byte = CHAR_TO_BYTE (start);
-      if (allow_quit)
-	maybe_quit ();
-      if (buffer_rope_find_newline (current_buffer, start_byte,
-				    end, end_byte, count,
-				    &rchar, &rbyte, counted))
+      if (start <= end)
 	{
 	  if (bytepos)
-	    *bytepos = rbyte;
-	  return rchar;
+	    *bytepos = start_byte;
+	  return start;
 	}
+      count = -1;
+      zero_backward = true;
     }
 
-  if (count > 0)
-    while (start != end)
-      {
-        /* Our innermost scanning loop is very simple; it doesn't know
-           about gaps, buffer ends, or the newline cache.  ceiling is
-           the position of the last character before the next such
-           obstacle --- the last character the dumb search loop should
-           examine.  */
-	ptrdiff_t ceiling_byte = end_byte - 1;
+  {
+    ptrdiff_t rchar, rbyte;
 
-        /* If we're using the newline cache, consult it to see whether
-           we can avoid some scanning.  */
-        if (newline_cache)
-          {
-            ptrdiff_t next_change;
-	    int result = 1;
-
-            while (start < end && result)
-	      {
-		ptrdiff_t lim1;
-
-		result = region_cache_forward (cache_buffer, newline_cache,
-					       start, &next_change);
-		if (result)
-		  {
-		    /* When the cache revalidation is deferred,
-		       next-change might point beyond ZV, which will
-		       cause assertion violation in CHAR_TO_BYTE below.
-		       Limit next_change to ZV to avoid that.  */
-		    if (next_change > ZV)
-		      next_change = ZV;
-		    start = next_change;
-		    lim1 = next_change = end;
-		  }
-		else
-		  lim1 = min (next_change, end);
-
-		/* The cache returned zero for this region; see if
-		   this is because the region is known and includes
-		   only newlines.  While at that, count any newlines
-		   we bump into, and exit if we found enough off them.  */
-		start_byte = CHAR_TO_BYTE (start);
-		while (start < lim1
-		       && BYTE_AT_BYTEPOS (start_byte) == '\n')
-		  {
-		    start_byte++;
-		    start++;
-		    if (--count == 0)
-		      {
-			if (bytepos)
-			  *bytepos = start_byte;
-			return start;
-		      }
-		  }
-		/* If we found a non-newline character before hitting
-		   position where the cache will again return non-zero
-		   (i.e. no newlines beyond that position), it means
-		   this region is not yet known to the cache, and we
-		   must resort to the "dumb loop" method.  */
-		if (start < next_change && !result)
-		  break;
-		result = 1;
-	      }
-	    if (start >= end)
-	      {
-		start = end;
-		start_byte = end_byte;
-		break;
-	      }
-
-            /* START should never be after END.  */
-            if (start_byte > ceiling_byte)
-              start_byte = ceiling_byte;
-
-            /* Now the text after start is an unknown region, and
-               next_change is the position of the next known region. */
-            ceiling_byte = min (CHAR_TO_BYTE (next_change) - 1, ceiling_byte);
-          }
-	else if (start_byte == -1)
-	  start_byte = CHAR_TO_BYTE (start);
-
-        /* Section 366 (M1 wiring): the dumb loop scans
-           rope-leaf segments when the mirror is already
-           current; forcing a build here would tax every
-           first newline scan of a buffer, so the gap loop
-           remains as the fallback when it is not.
-           ceiling_byte from the cache consult above bounds
-           both paths.  */
-	if (buffer_rope_is_current (current_buffer))
-	  {
-	{
-	  Lisp_Object root = buffer_rope_sync (current_buffer);
-	  struct crdt_rope_biter it;
-	  ptrdiff_t lim_byte;
-	  unsigned char *p;
-	  ptrdiff_t remaining;
-
-	  crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
-	  lim_byte = min (ceiling_byte + 1,
-			  BEG_BYTE + it.leaf_start + SBYTES (it.leaf));
-	  p = SDATA (it.leaf) + (start_byte - BEG_BYTE - it.leaf_start);
-	  remaining = lim_byte - start_byte;
-
-	  while (remaining > 0)
-	    {
-	      unsigned char *nl = memchr (p, '\n', remaining);
-	      ptrdiff_t nl_byte = nl
-		? (nl - SDATA (it.leaf)) + it.leaf_start + BEG_BYTE
-		: lim_byte;
-
-	      /* If we're using the newline cache, cache the fact that
-		 the region we just traversed is free of newlines. */
-	      if (newline_cache && start_byte != nl_byte)
-		{
-		  know_region_cache (cache_buffer, newline_cache,
-				     BYTE_TO_CHAR (start_byte),
-				     BYTE_TO_CHAR (nl_byte));
-		}
-
-	      if (!nl)
-		break;
-	      /* know_region_cache can relocate buffer text;
-		 recompute p from the leaf.  */
-	      p = SDATA (it.leaf)
-		+ (nl_byte + 1 - BEG_BYTE - it.leaf_start);
-	      start_byte = nl_byte + 1;
-	      remaining = lim_byte - start_byte;
-
-	      if (--count == 0)
-		{
-		  if (bytepos)
-		    *bytepos = start_byte;
-		  return BYTE_TO_CHAR (start_byte);
-		}
-	      if (allow_quit)
-		maybe_quit ();
-	    }
-
-	  start_byte = lim_byte;
-	  start = BYTE_TO_CHAR (start_byte);
-	}
-	  }
-	else
-	  {
-	    ptrdiff_t tem;
-        /* The dumb loop can only scan text stored in contiguous
-           bytes. BUFFER_CEILING_OF returns the last character
-           position that is contiguous, so the ceiling is the
-           position after that.  */
-	tem = BUFFER_CEILING_OF (start_byte);
-	ceiling_byte = min (tem, ceiling_byte);
-
-        {
-          /* The termination address of the dumb loop.  */
-	  unsigned char *lim_addr = BYTE_POS_ADDR (ceiling_byte) + 1;
-	  ptrdiff_t lim_byte = ceiling_byte + 1;
-
-	  /* Nonpositive offsets (relative to LIM_ADDR and LIM_BYTE)
-	     of the base, the cursor, and the next line.  */
-	  ptrdiff_t base = start_byte - lim_byte;
-	  ptrdiff_t cursor, next;
-
-	  for (cursor = base; cursor < 0; cursor = next)
-	    {
-              /* The dumb loop.  */
-	      unsigned char *nl = memchr (lim_addr + cursor, '\n', - cursor);
-	      next = nl ? nl - lim_addr : 0;
-
-              /* If we're using the newline cache, cache the fact that
-                 the region we just traversed is free of newlines. */
-              if (newline_cache && cursor != next)
-		{
-		  know_region_cache (cache_buffer, newline_cache,
-				     BYTE_TO_CHAR (lim_byte + cursor),
-				     BYTE_TO_CHAR (lim_byte + next));
-		  /* know_region_cache can relocate buffer text.  */
-		  lim_addr = BYTE_POS_ADDR (ceiling_byte) + 1;
-		}
-
-              if (! nl)
-		break;
-	      next++;
-
-	      if (--count == 0)
-		{
-		  if (bytepos)
-		    *bytepos = lim_byte + next;
-		  return BYTE_TO_CHAR (lim_byte + next);
-		}
-	      if (allow_quit)
-		maybe_quit ();
-            }
-
-	  start_byte = lim_byte;
-	  start = BYTE_TO_CHAR (start_byte);
-        }
-	  }
-      }
-  else
-    while (start > end)
-      {
-        /* The last character to check before the next obstacle.  */
-	ptrdiff_t ceiling_byte = end_byte;
-
-        /* Consult the newline cache, if appropriate.  */
-        if (newline_cache)
-          {
-            ptrdiff_t next_change;
-	    int result = 1;
-
-            while (start > end && result)
-	      {
-		ptrdiff_t lim1;
-
-		result = region_cache_backward (cache_buffer, newline_cache,
-						start, &next_change);
-		if (result)
-		  {
-		    start = next_change;
-		    lim1 = next_change = end;
-		  }
-		else
-		  lim1 = max (next_change, end);
-		start_byte = CHAR_TO_BYTE (start);
-		while (start > lim1
-		       && BYTE_AT_BYTEPOS (start_byte - 1) == '\n')
-		  {
-		    if (++count == 0)
-		      {
-			if (bytepos)
-			  *bytepos = start_byte;
-			return start;
-		      }
-		    start_byte--;
-		    start--;
-		  }
-		if (start > next_change && !result)
-		  break;
-		result = 1;
-	      }
-	    if (start <= end)
-	      {
-		start = end;
-		start_byte = end_byte;
-		break;
-	      }
-
-            /* Start should never be at or before end.  */
-            if (start_byte <= ceiling_byte)
-              start_byte = ceiling_byte + 1;
-
-            /* Now the text before start is an unknown region, and
-               next_change is the position of the next known region. */
-            ceiling_byte = max (CHAR_TO_BYTE (next_change), ceiling_byte);
-          }
-	else if (start_byte == -1)
-	  start_byte = CHAR_TO_BYTE (start);
-
-        /* Section 366 (M1 wiring): backward half, same
-           conditional leaf scan with gap fallback as
-           the forward dumb loop above.  */
-	if (buffer_rope_is_current (current_buffer))
-	  {
-	{
-	  Lisp_Object root = buffer_rope_sync (current_buffer);
-	  struct crdt_rope_biter it;
-	  ptrdiff_t cursor_byte = start_byte;
-
-	  crdt_rope_biter_init (&it, root, start_byte - BEG_BYTE);
-
-	  while (cursor_byte > ceiling_byte)
-	    {
-	      ptrdiff_t leaf_lo_byte, seg_lo_byte, nl_byte;
-	      unsigned char *leafp, *nl;
-
-	      crdt_rope_biter_seek (&it, cursor_byte - 1 - BEG_BYTE);
-	      leaf_lo_byte = BEG_BYTE + it.leaf_start;
-	      seg_lo_byte = max (ceiling_byte, leaf_lo_byte);
-	      leafp = SDATA (it.leaf);
-	      nl = memrchr (leafp + (seg_lo_byte - leaf_lo_byte), '\n',
-			    cursor_byte - seg_lo_byte);
-	      /* nl_byte + 1 is the cache-region start (seg_lo_byte
-		 when no newline is in this leaf segment).  */
-	      nl_byte = nl ? leaf_lo_byte + (nl - leafp) : seg_lo_byte - 1;
-
-	      /* If we're looking for newlines, cache the fact that
-		 this line's region is free of them. */
-	      if (newline_cache && cursor_byte != nl_byte + 1)
-		know_region_cache (cache_buffer, newline_cache,
-				   BYTE_TO_CHAR (nl_byte + 1),
-				   BYTE_TO_CHAR (cursor_byte));
-
-	      if (!nl)
-		{
-		  cursor_byte = seg_lo_byte;
-		  continue;
-		}
-
-	      if (++count >= 0)
-		{
-		  if (bytepos)
-		    *bytepos = nl_byte + 1;
-		  return BYTE_TO_CHAR (nl_byte + 1);
-		}
-	      if (allow_quit)
-		maybe_quit ();
-	      cursor_byte = nl_byte;
-	    }
-
-	  start_byte = ceiling_byte;
-	  start = BYTE_TO_CHAR (start_byte);
-	}
-	  }
-	else
-	  {
-	    ptrdiff_t tem;
-        /* Stop scanning before the gap.  */
-	tem = BUFFER_FLOOR_OF (start_byte - 1);
-	ceiling_byte = max (tem, ceiling_byte);
-
-        {
-          /* The termination address of the dumb loop.  */
-	  unsigned char *ceiling_addr = BYTE_POS_ADDR (ceiling_byte);
-
-	  /* Offsets (relative to CEILING_ADDR and CEILING_BYTE) of
-	     the base, the cursor, and the previous line.  These
-	     offsets are at least -1.  */
-	  ptrdiff_t base = start_byte - ceiling_byte;
-	  ptrdiff_t cursor, prev;
-
-	  for (cursor = base; 0 < cursor; cursor = prev)
-            {
-	      unsigned char *nl = memrchr (ceiling_addr, '\n', cursor);
-	      prev = nl ? nl - ceiling_addr : -1;
-
-              /* If we're looking for newlines, cache the fact that
-                 this line's region is free of them. */
-              if (newline_cache && cursor != prev + 1)
-		{
-		  know_region_cache (cache_buffer, newline_cache,
-				     BYTE_TO_CHAR (ceiling_byte + prev + 1),
-				     BYTE_TO_CHAR (ceiling_byte + cursor));
-		  /* know_region_cache can relocate buffer text.  */
-		  ceiling_addr = BYTE_POS_ADDR (ceiling_byte);
-		}
-
-              if (! nl)
-		break;
-
-	      if (++count >= 0)
-		{
-		  if (bytepos)
-		    *bytepos = ceiling_byte + prev + 1;
-		  return BYTE_TO_CHAR (ceiling_byte + prev + 1);
-		}
-	      if (allow_quit)
-		maybe_quit ();
-            }
-
-	  start_byte = ceiling_byte;
-	  start = BYTE_TO_CHAR (start_byte);
-        }
-	  }
-      }
-
-  if (counted)
-    *counted -= count;
-  if (bytepos)
-    {
-      *bytepos = start_byte == -1 ? CHAR_TO_BYTE (start) : start_byte;
-      eassert (*bytepos == CHAR_TO_BYTE (start));
-    }
-  return start;
+    if (allow_quit)
+      maybe_quit ();
+    buffer_rope_find_newline (current_buffer, start_byte, end, end_byte,
+			      count, &rchar, &rbyte,
+			      zero_backward ? NULL : counted);
+    if (bytepos)
+      *bytepos = rbyte;
+    return rchar;
+  }
 }
 
 /* Search for COUNT instances of a line boundary.
@@ -1481,8 +1124,6 @@ search_buffer_re (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
                   ptrdiff_t lim, ptrdiff_t lim_byte, EMACS_INT n,
                   Lisp_Object trt, Lisp_Object inverse_trt, bool posix)
 {
-  unsigned char *p1, *p2;
-  ptrdiff_t s1, s2;
 
   /* Snapshot in case Lisp changes the value.  */
   bool preserve_match_data = NILP (Vinhibit_changing_match_data);
@@ -1496,34 +1137,11 @@ search_buffer_re (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
 
   maybe_quit ();		/* Do a pending quit right away,
 				   to avoid paradoxical behavior */
-  /* Section 457: rope-served input when the mirror is current -- the
-     two gap segments are no longer staged here; re_search_2 stages
-     them only when a windowed attempt is inconclusive.  Otherwise the
-     original two-segment staging.  */
-  bool rope_input = buffer_rope_is_current (current_buffer);
-  if (rope_input)
-    p1 = NULL, s1 = 0, p2 = NULL, s2 = 0;
-  else
-    {
-      /* Get pointers and sizes of the two strings
-	 that make up the visible portion of the buffer. */
-
-      p1 = BEGV_ADDR;
-      s1 = GPT_BYTE - BEGV_BYTE;
-      p2 = GAP_END_ADDR;
-      s2 = ZV_BYTE - GPT_BYTE;
-      if (s1 < 0)
-	{
-	  p2 = p1;
-	  s2 = ZV_BYTE - BEGV_BYTE;
-	  s1 = 0;
-	}
-      if (s2 < 0)
-	{
-	  s1 = ZV_BYTE - BEGV_BYTE;
-	  s2 = 0;
-	}
-    }
+  /* Section 525: the engine reads the rope through its own byte
+     accessors (section 468).  The two-gap-segment staging of the
+     pointer path, and the choice between pointer input and rope input,
+     are gone; the bounded window attempt inside the engine (section
+     442) is unchanged.  */
 
   specpdl_ref count = SPECPDL_INDEX ();
   freeze_buffer_relocation ();
@@ -1534,17 +1152,11 @@ search_buffer_re (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
       ptrdiff_t val;
 
       re_match_object = Qnil;
-      val = (rope_input
-             ? re_search_2_rope (bufp, pos_byte - BEGV_BYTE,
-                                 lim_byte - pos_byte,
-                                 preserve_match_data ? &search_regs : &search_regs_1,
-                                 /* Don't allow match past current point */
-                                 pos_byte - BEGV_BYTE)
-             : re_search_2 (bufp, (char *) p1, s1, (char *) p2, s2,
-                            pos_byte - BEGV_BYTE, lim_byte - pos_byte,
-                            preserve_match_data ? &search_regs : &search_regs_1,
-                            /* Don't allow match past current point */
-                            pos_byte - BEGV_BYTE));
+      val = re_search_2_rope (bufp, pos_byte - BEGV_BYTE,
+                              lim_byte - pos_byte,
+                              preserve_match_data ? &search_regs : &search_regs_1,
+                              /* Don't allow match past current point */
+                              pos_byte - BEGV_BYTE);
       if (val == -2)
         {
           unbind_to (count, Qnil);
@@ -1587,15 +1199,10 @@ search_buffer_re (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
       ptrdiff_t val;
 
       re_match_object = Qnil;
-      val = (rope_input
-             ? re_search_2_rope (bufp, pos_byte - BEGV_BYTE,
-                                 lim_byte - pos_byte,
-                                 preserve_match_data ? &search_regs : &search_regs_1,
-                                 lim_byte - BEGV_BYTE)
-             : re_search_2 (bufp, (char *) p1, s1, (char *) p2, s2,
-                            pos_byte - BEGV_BYTE, lim_byte - pos_byte,
-                            preserve_match_data ? &search_regs : &search_regs_1,
-                            lim_byte - BEGV_BYTE));
+      val = re_search_2_rope (bufp, pos_byte - BEGV_BYTE,
+                              lim_byte - pos_byte,
+                              preserve_match_data ? &search_regs : &search_regs_1,
+                              lim_byte - BEGV_BYTE);
       if (val == -2)
         {
           unbind_to (count, Qnil);
@@ -2093,6 +1700,28 @@ simple_search (EMACS_INT n, unsigned char *pat,
     return n;
 }
 
+/* Do Boyer-Moore search N times for the string BASE_PAT,
+   whose length is LEN_BYTE,
+   from buffer position POS_BYTE until LIM_BYTE.
+   DIRECTION says which direction we search in.
+   TRT and INVERSE_TRT are translation tables.
+   Characters in PAT are already translated by TRT.
+
+   This kind of search works if all the characters in BASE_PAT that
+   have nontrivial translation are the same aside from the last byte.
+   This makes it possible to translate just the last byte of a
+   character, and do so after just a simple test of the context.
+   CHAR_BASE is nonzero if there is such a non-ASCII character.
+
+   If that criterion is not satisfied, do not call this function.
+
+   Section 525: the scan reads the rope through BM_ROPE_FETCH.  The
+   mirror has no gap, so the pointer version's surrogate arithmetic
+   (cursor - p2) is absolute bytepos arithmetic (SEG_BASE standing in
+   for the old p2).  Positions before BEG_BYTE read -1 and the byte at
+   the text end reads the terminating NUL, so the head-byte tests that
+   used the pointer's neighbours keep their values.  */
+
 /* Section 370 (M1 wiring): byte fetch for the bytepos
    Boyer-Moore arm.  Leaf-local fast path via the biter;
    positions before BEG_BYTE yield -1 (never equal to a
@@ -2112,19 +1741,14 @@ bm_rope_fetch (struct crdt_rope_biter *it, ptrdiff_t bytepos)
   return SDATA (it->leaf)[off - it->leaf_start];
 }
 
-/* Section 370 (M1 wiring): bytepos Boyer-Moore over the
-   rope mirror (design: section 369).  Single pass over
-   [pos_byte, lim_byte]: the gap segments collapse, and
-   surrogate-pointer arithmetic becomes absolute bytepos
-   arithmetic (seg_base = entry pos_byte, mirroring the
-   original p2).  The BM table build below is verbatim
-   from boyer_moore.  */
+/* Section 370 (M1 wiring): bytepos Boyer-Moore over the rope, one pass
+   over [pos_byte, lim_byte].  See the comment above for the scheme.  */
 static EMACS_INT
-boyer_moore_rope (EMACS_INT n, unsigned char *base_pat,
-		  ptrdiff_t len_byte,
-		  Lisp_Object trt, Lisp_Object inverse_trt,
-		  ptrdiff_t pos_byte, ptrdiff_t lim_byte,
-		  int char_base)
+boyer_moore (EMACS_INT n, unsigned char *base_pat,
+	     ptrdiff_t len_byte,
+	     Lisp_Object trt, Lisp_Object inverse_trt,
+	     ptrdiff_t pos_byte, ptrdiff_t lim_byte,
+	     int char_base)
 {
   int direction = ((n > 0) ? 1 : -1);
   register ptrdiff_t dirlen;
@@ -2378,438 +2002,6 @@ boyer_moore_rope (EMACS_INT n, unsigned char *base_pat,
       seg_base = pos_byte;
     }
   return (n * (0 - direction));
-}
-
-/* Do Boyer-Moore search N times for the string BASE_PAT,
-   whose length is LEN_BYTE,
-   from buffer position POS_BYTE until LIM_BYTE.
-   DIRECTION says which direction we search in.
-   TRT and INVERSE_TRT are translation tables.
-   Characters in PAT are already translated by TRT.
-
-   This kind of search works if all the characters in BASE_PAT that
-   have nontrivial translation are the same aside from the last byte.
-   This makes it possible to translate just the last byte of a
-   character, and do so after just a simple test of the context.
-   CHAR_BASE is nonzero if there is such a non-ASCII character.
-
-   If that criterion is not satisfied, do not call this function.  */
-
-static EMACS_INT
-boyer_moore (EMACS_INT n, unsigned char *base_pat,
-	     ptrdiff_t len_byte,
-	     Lisp_Object trt, Lisp_Object inverse_trt,
-	     ptrdiff_t pos_byte, ptrdiff_t lim_byte,
-             int char_base)
-{
-  int direction = ((n > 0) ? 1 : -1);
-  register ptrdiff_t dirlen;
-  ptrdiff_t limit;
-  int stride_for_teases = 0;
-  int BM_tab[0400];
-  register unsigned char *cursor, *p_limit;
-  register ptrdiff_t i;
-  register int j;
-  unsigned char *pat, *pat_end;
-  bool multibyte = ! NILP (BVAR (current_buffer, enable_multibyte_characters));
-
-  unsigned char simple_translate[0400];
-  /* These are set to the preceding bytes of a byte to be translated
-     if char_base is nonzero.  As the maximum byte length of a
-     multibyte character is 5, we have to check at most four previous
-     bytes.  */
-  int translate_prev_byte1 = 0;
-  int translate_prev_byte2 = 0;
-  int translate_prev_byte3 = 0;
-
-  /* The general approach is that we are going to maintain that we know
-     the first (closest to the present position, in whatever direction
-     we're searching) character that could possibly be the last
-     (furthest from present position) character of a valid match.  We
-     advance the state of our knowledge by looking at that character
-     and seeing whether it indeed matches the last character of the
-     pattern.  If it does, we take a closer look.  If it does not, we
-     move our pointer (to putative last characters) as far as is
-     logically possible.  This amount of movement, which I call a
-     stride, will be the length of the pattern if the actual character
-     appears nowhere in the pattern, otherwise it will be the distance
-     from the last occurrence of that character to the end of the
-     pattern.  If the amount is zero we have a possible match.  */
-
-  /* Here we make a "mickey mouse" BM table.  The stride of the search
-     is determined only by the last character of the putative match.
-     If that character does not match, we will stride the proper
-     distance to propose a match that superimposes it on the last
-     instance of a character that matches it (per trt), or misses
-     it entirely if there is none. */
-
-  /* Section 370 (M1 wiring): conditional bytepos arm.  */
-  if (buffer_rope_is_current (current_buffer))
-    return boyer_moore_rope (n, base_pat, len_byte, trt, inverse_trt,
-			     pos_byte, lim_byte, char_base);
-
-  dirlen = len_byte * direction;
-
-  /* Record position after the end of the pattern.  */
-  pat_end = base_pat + len_byte;
-  /* BASE_PAT points to a character that we start scanning from.
-     It is the first character in a forward search,
-     the last character in a backward search.  */
-  if (direction < 0)
-    base_pat = pat_end - 1;
-
-  /* A character that does not appear in the pattern induces a
-     stride equal to the pattern length.  */
-  for (i = 0; i < 0400; i++)
-    BM_tab[i] = dirlen;
-
-  /* We use this for translation, instead of TRT itself.
-     We fill this in to handle the characters that actually
-     occur in the pattern.  Others don't matter anyway!  */
-  for (i = 0; i < 0400; i++)
-    simple_translate[i] = i;
-
-  if (char_base)
-    {
-      /* Setup translate_prev_byte1/2/3/4 from CHAR_BASE.  Only a
-	 byte following them are the target of translation.  */
-      eassume (0x80 <= char_base && char_base <= MAX_CHAR);
-      unsigned char str[MAX_MULTIBYTE_LENGTH];
-      int cblen = CHAR_STRING (char_base, str);
-
-      translate_prev_byte1 = str[cblen - 2];
-      if (cblen > 2)
-	{
-	  translate_prev_byte2 = str[cblen - 3];
-	  if (cblen > 3)
-	    translate_prev_byte3 = str[cblen - 4];
-	}
-    }
-
-  i = 0;
-  while (i != dirlen)
-    {
-      unsigned char *ptr = base_pat + i;
-      i += direction;
-      if (! NILP (trt))
-	{
-	  /* If the byte currently looking at is the last of a
-	     character to check case-equivalents, set CH to that
-	     character.  An ASCII character and a non-ASCII character
-	     matching with CHAR_BASE are to be checked.  */
-	  int ch = -1;
-
-	  if (ASCII_CHAR_P (*ptr) || ! multibyte)
-	    ch = *ptr;
-	  else if (char_base
-		   && ((pat_end - ptr) == 1 || CHAR_HEAD_P (ptr[1])))
-	    {
-	      unsigned char *charstart = ptr - 1;
-
-	      while (! (CHAR_HEAD_P (*charstart)))
-		charstart--;
-	      ch = STRING_CHAR (charstart);
-	      if (char_base != (ch & ~0x3F))
-		ch = -1;
-	    }
-
-	  if (ch >= 0200 && multibyte)
-	    j = (ch & 0x3F) | 0200;
-	  else
-	    j = *ptr;
-
-	  if (i == dirlen)
-	    stride_for_teases = BM_tab[j];
-
-	  BM_tab[j] = dirlen - i;
-	  /* A translation table is accompanied by its inverse -- see
-	     comment following downcase_table for details.  */
-	  if (ch >= 0)
-	    {
-	      int starting_ch = ch;
-	      int starting_j = j;
-
-	      while (1)
-		{
-		  TRANSLATE (ch, inverse_trt, ch);
-		  if (ch >= 0200 && multibyte)
-		    j = (ch & 0x3F) | 0200;
-		  else
-		    j = ch;
-
-		  /* For all the characters that map into CH,
-		     set up simple_translate to map the last byte
-		     into STARTING_J.  */
-		  simple_translate[j] = starting_j;
-		  if (ch == starting_ch)
-		    break;
-		  BM_tab[j] = dirlen - i;
-		}
-	    }
-	}
-      else
-	{
-	  j = *ptr;
-
-	  if (i == dirlen)
-	    stride_for_teases = BM_tab[j];
-	  BM_tab[j] = dirlen - i;
-	}
-      /* stride_for_teases tells how much to stride if we get a
-	 match on the far character but are subsequently
-	 disappointed, by recording what the stride would have been
-	 for that character if the last character had been
-	 different.  */
-    }
-  pos_byte += dirlen - ((direction > 0) ? direction : 0);
-  /* loop invariant - POS_BYTE points at where last char (first
-     char if reverse) of pattern would align in a possible match.  */
-  while (n != 0)
-    {
-      ptrdiff_t tail_end;
-      unsigned char *tail_end_ptr;
-
-      /* It's been reported that some (broken) compiler thinks that
-	 Boolean expressions in an arithmetic context are unsigned.
-	 Using an explicit ?1:0 prevents this.  */
-      if ((lim_byte - pos_byte - ((direction > 0) ? 1 : 0)) * direction
-	  < 0)
-	return (n * (0 - direction));
-      /* First we do the part we can by pointers (maybe nothing) */
-      maybe_quit ();
-      pat = base_pat;
-      limit = pos_byte - dirlen + direction;
-      if (direction > 0)
-	{
-	  limit = BUFFER_CEILING_OF (limit);
-	  /* LIMIT is now the last (not beyond-last!) value POS_BYTE
-	     can take on without hitting edge of buffer or the gap.  */
-	  limit = min (limit, pos_byte + 20000);
-	  limit = min (limit, lim_byte - 1);
-	}
-      else
-	{
-	  limit = BUFFER_FLOOR_OF (limit);
-	  /* LIMIT is now the last (not beyond-last!) value POS_BYTE
-	     can take on without hitting edge of buffer or the gap.  */
-	  limit = max (limit, pos_byte - 20000);
-	  limit = max (limit, lim_byte);
-	}
-      tail_end = BUFFER_CEILING_OF (pos_byte) + 1;
-      tail_end_ptr = BYTE_POS_ADDR (tail_end);
-
-      if ((limit - pos_byte) * direction > 20)
-	{
-	  unsigned char *p2;
-
-	  p_limit = BYTE_POS_ADDR (limit);
-	  p2 = (cursor = BYTE_POS_ADDR (pos_byte));
-	  /* In this loop, pos + cursor - p2 is the surrogate for pos.  */
-	  while (1)		/* use one cursor setting as long as i can */
-	    {
-	      if (direction > 0) /* worth duplicating */
-		{
-		  while (cursor <= p_limit)
-		    {
-		      if (BM_tab[*cursor] == 0)
-			goto hit;
-		      cursor += BM_tab[*cursor];
-		    }
-		}
-	      else
-		{
-		  while (cursor >= p_limit)
-		    {
-		      if (BM_tab[*cursor] == 0)
-			goto hit;
-		      cursor += BM_tab[*cursor];
-		    }
-		}
-	      /* If you are here, cursor is beyond the end of the
-		 searched region.  You fail to match within the
-		 permitted region and would otherwise try a character
-		 beyond that region.  */
-	      break;
-
-	    hit:
-	      i = dirlen - direction;
-	      if (! NILP (trt))
-		{
-		  while ((i -= direction) + direction != 0)
-		    {
-		      int ch;
-		      cursor -= direction;
-		      /* Translate only the last byte of a character.  */
-		      if (! multibyte
-			  || ((cursor == tail_end_ptr
-			       || CHAR_HEAD_P (cursor[1]))
-			      && (CHAR_HEAD_P (cursor[0])
-				  /* Check if this is the last byte of
-				     a translatable character.  */
-				  || (translate_prev_byte1 == cursor[-1]
-				      && (CHAR_HEAD_P (translate_prev_byte1)
-					  || (translate_prev_byte2 == cursor[-2]
-					      && (CHAR_HEAD_P (translate_prev_byte2)
-						  || (translate_prev_byte3 == cursor[-3]))))))))
-			ch = simple_translate[*cursor];
-		      else
-			ch = *cursor;
-		      if (pat[i] != ch)
-			break;
-		    }
-		}
-	      else
-		{
-		  while ((i -= direction) + direction != 0)
-		    {
-		      cursor -= direction;
-		      if (pat[i] != *cursor)
-			break;
-		    }
-		}
-	      cursor += dirlen - i - direction;	/* fix cursor */
-	      if (i + direction == 0)
-		{
-		  ptrdiff_t position, start, end;
-#ifdef REL_ALLOC
-		  ptrdiff_t cursor_off;
-#endif
-
-		  cursor -= direction;
-
-		  position = pos_byte + cursor - p2 + ((direction > 0)
-						       ? 1 - len_byte : 0);
-#ifdef REL_ALLOC
-		  /* set_search_regs might call malloc, which could
-		     cause ralloc.c relocate buffer text.  We need to
-		     update pointers into buffer text due to that.  */
-		  cursor_off = cursor - p2;
-#endif
-		  set_search_regs (position, len_byte);
-#ifdef REL_ALLOC
-		  p_limit = BYTE_POS_ADDR (limit);
-		  p2 = BYTE_POS_ADDR (pos_byte);
-		  cursor = p2 + cursor_off;
-#endif
-
-		  if (NILP (Vinhibit_changing_match_data))
-		    {
-		      start = search_regs.start[0];
-		      end = search_regs.end[0];
-		    }
-		  else
-		    /* If Vinhibit_changing_match_data is non-nil,
-		       search_regs will not be changed.  So let's
-		       compute start and end here.  */
-		    {
-		      start = BYTE_TO_CHAR (position);
-		      end = BYTE_TO_CHAR (position + len_byte);
-		    }
-
-		  if ((n -= direction) != 0)
-		    cursor += dirlen; /* to resume search */
-		  else
-		    return direction > 0 ? end : start;
-		}
-	      else
-		cursor += stride_for_teases; /* <sigh> we lose -  */
-	    }
-	  pos_byte += cursor - p2;
-	}
-      else
-	/* Now we'll pick up a clump that has to be done the hard
-	   way because it covers a discontinuity.  */
-	{
-	  limit = ((direction > 0)
-		   ? BUFFER_CEILING_OF (pos_byte - dirlen + 1)
-		   : BUFFER_FLOOR_OF (pos_byte - dirlen - 1));
-	  limit = ((direction > 0)
-		   ? min (limit + len_byte, lim_byte - 1)
-		   : max (limit - len_byte, lim_byte));
-	  /* LIMIT is now the last value POS_BYTE can have
-	     and still be valid for a possible match.  */
-	  while (1)
-	    {
-	      /* This loop can be coded for space rather than
-		 speed because it will usually run only once.
-		 (the reach is at most len + 21, and typically
-		 does not exceed len).  */
-	      while ((limit - pos_byte) * direction >= 0)
-		{
-		  int ch = FETCH_BYTE (pos_byte);
-		  if (BM_tab[ch] == 0)
-		    goto hit2;
-		  pos_byte += BM_tab[ch];
-		}
-	      break;	/* ran off the end */
-
-	    hit2:
-	      /* Found what might be a match.  */
-	      i = dirlen - direction;
-	      while ((i -= direction) + direction != 0)
-		{
-		  int ch;
-		  unsigned char *ptr;
-		  pos_byte -= direction;
-		  ptr = BYTE_POS_ADDR (pos_byte);
-		  /* Translate only the last byte of a character.  */
-		  if (! multibyte
-		      || ((ptr == tail_end_ptr
-			   || CHAR_HEAD_P (ptr[1]))
-			  && (CHAR_HEAD_P (ptr[0])
-			      /* Check if this is the last byte of a
-				 translatable character.  */
-			      || (translate_prev_byte1 == ptr[-1]
-				  && (CHAR_HEAD_P (translate_prev_byte1)
-				      || (translate_prev_byte2 == ptr[-2]
-					  && (CHAR_HEAD_P (translate_prev_byte2)
-					      || translate_prev_byte3 == ptr[-3])))))))
-		    ch = simple_translate[*ptr];
-		  else
-		    ch = *ptr;
-		  if (pat[i] != ch)
-		    break;
-		}
-	      /* Above loop has moved POS_BYTE part or all the way
-		 back to the first pos (last pos if reverse).
-		 Set it once again at the last (first if reverse) char.  */
-	      pos_byte += dirlen - i - direction;
-	      if (i + direction == 0)
-		{
-		  ptrdiff_t position, start, end;
-		  pos_byte -= direction;
-
-		  position = pos_byte + ((direction > 0) ? 1 - len_byte : 0);
-		  set_search_regs (position, len_byte);
-
-		  if (NILP (Vinhibit_changing_match_data))
-		    {
-		      start = search_regs.start[0];
-		      end = search_regs.end[0];
-		    }
-		  else
-		    /* If Vinhibit_changing_match_data is non-nil,
-		       search_regs will not be changed.  So let's
-		       compute start and end here.  */
-		    {
-		      start = BYTE_TO_CHAR (position);
-		      end = BYTE_TO_CHAR (position + len_byte);
-		    }
-
-		  if ((n -= direction) != 0)
-		    pos_byte += dirlen; /* to resume search */
-		  else
-		    return direction > 0 ? end : start;
-		}
-	      else
-		pos_byte += stride_for_teases;
-	    }
-	  }
-      /* We have done one clump.  Can we continue? */
-      if ((lim_byte - pos_byte) * direction < 0)
-	return ((0 - n) * direction);
-    }
-  return BYTE_TO_CHAR (pos_byte);
 }
 
 /* Record beginning BEG_BYTE and end BEG_BYTE + NBYTES
@@ -3096,19 +2288,14 @@ since only regular expressions have distinguished subexpressions.  */)
 	{
 	  if (NILP (string))
 	    {
-	      if (buffer_rope_is_current (current_buffer))
-		{
-		  /* Section 479: read the matched text from the mirror,
-		     mirroring FETCH_CHAR_AS_MULTIBYTE (unibyte bytes are
-		     mapped like UNIBYTE_TO_CHAR).  */
-		  Lisp_Object root = buffer_rope_sync (current_buffer);
+	      /* Section 525: read the matched text from the rope, mirroring
+		 FETCH_CHAR_AS_MULTIBYTE (unibyte bytes are mapped like
+		 UNIBYTE_TO_CHAR).  */
+	      Lisp_Object root = buffer_rope_sync (current_buffer);
 
-		  c = rope_char_at_byte (root, pos_byte - BEG_BYTE);
-		  if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
-		    c = UNIBYTE_TO_CHAR (c);
-		}
-	      else
-		c = FETCH_CHAR_AS_MULTIBYTE (pos_byte);
+	      c = rope_char_at_byte (root, pos_byte - BEG_BYTE);
+	      if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
+		c = UNIBYTE_TO_CHAR (c);
 	      inc_both (&pos, &pos_byte);
 	    }
 	  else
@@ -3886,15 +3073,9 @@ find_newline1 (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 
   if (count > 0)
     {
-      /* Section 366: leaf scan only when the mirror is
-	 already current (no forced build on display paths);
-	 the gap loop remains as the fallback.  */
-      if (buffer_rope_is_current (current_buffer))
-	{
-      /* Section 364 (M1 wiring): scan by leaf segments
-	 of the rope mirror (was gap-ceiling memchr).  The
-	 leaf is the contiguity unit now; BYTE_TO_CHAR
-	 conversions and count/bytepos semantics unchanged.  */
+      /* Section 525: leaf segments of the rope are the contiguity unit
+	 (was the gap ceiling); BYTE_TO_CHAR and the count/bytepos
+	 semantics are unchanged.  */
       Lisp_Object root = buffer_rope_sync (current_buffer);
       struct crdt_rope_biter it;
 
@@ -3935,63 +3116,6 @@ find_newline1 (ptrdiff_t start, ptrdiff_t start_byte, ptrdiff_t end,
 	  start_byte = seg_end_byte;
 	  start = BYTE_TO_CHAR (start_byte);
 	  crdt_rope_biter_seek (&it, start_byte - BEG_BYTE);
-	}
-	}
-      else
-	{
-    while (start != end)
-      {
-        /* Our innermost scanning loop is very simple; it doesn't know
-           about gaps, buffer ends, or the newline cache.  ceiling is
-           the position of the last character before the next such
-           obstacle --- the last character the dumb search loop should
-           examine.  */
-	ptrdiff_t tem, ceiling_byte = end_byte - 1;
-
-	if (start_byte == -1)
-	  start_byte = CHAR_TO_BYTE (start);
-
-        /* The dumb loop can only scan text stored in contiguous
-           bytes. BUFFER_CEILING_OF returns the last character
-           position that is contiguous, so the ceiling is the
-           position after that.  */
-	tem = BUFFER_CEILING_OF (start_byte);
-	ceiling_byte = min (tem, ceiling_byte);
-
-        {
-          /* The termination address of the dumb loop.  */
-	  unsigned char *lim_addr = BYTE_POS_ADDR (ceiling_byte) + 1;
-	  ptrdiff_t lim_byte = ceiling_byte + 1;
-
-	  /* Nonpositive offsets (relative to LIM_ADDR and LIM_BYTE)
-	     of the base, the cursor, and the next line.  */
-	  ptrdiff_t base = start_byte - lim_byte;
-	  ptrdiff_t cursor, next;
-
-	  for (cursor = base; cursor < 0; cursor = next)
-	    {
-              /* The dumb loop.  */
-	      unsigned char *nl = memchr (lim_addr + cursor, '\n', - cursor);
-	      next = nl ? nl - lim_addr : 0;
-
-              if (! nl)
-		break;
-	      next++;
-
-	      if (--count == 0)
-		{
-		  if (bytepos)
-		    *bytepos = lim_byte + next;
-		  return BYTE_TO_CHAR (lim_byte + next);
-		}
-	      if (allow_quit)
-		maybe_quit ();
-            }
-
-	  start_byte = lim_byte;
-	  start = BYTE_TO_CHAR (start_byte);
-        }
-      }
 	}
     }
 

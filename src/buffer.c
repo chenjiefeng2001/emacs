@@ -2426,14 +2426,36 @@ rope_record_replay (struct buffer *b, ptrdiff_t charpos,
 							Qnil))))));
 
   Vreplay_log = Fcons (rec, Vreplay_log);
+  /* Section 525: the rings are per-VM (section 426) while this
+     counter is process state, so REPLAY_COUNT can name a longer
+     ring than the one this VM holds -- a worker's ring is a copy
+     taken when the VM was created.  Bound the walk by the ring
+     itself and re-derive the count from what is kept, so the
+     shared counter is only a hint that a ring may need trimming.  */
   if (++replay_count > replay_limit)
     {
+      ptrdiff_t len = 1;
       Lisp_Object tail = Vreplay_log;
 
-      for (ptrdiff_t k = 1; k < replay_limit; k++)
-	tail = XCDR (tail);
-      XSETCDR (tail, Qnil);
-      replay_count = replay_limit;
+      while (CONSP (XCDR (tail)))
+	{
+	  tail = XCDR (tail);
+	  len++;
+	}
+      if (len > replay_limit)
+	{
+	  ptrdiff_t k = 1;
+
+	  tail = Vreplay_log;
+	  while (k < replay_limit)
+	    {
+	      tail = XCDR (tail);
+	      k++;
+	    }
+	  XSETCDR (tail, Qnil);
+	  len = replay_limit;
+	}
+      replay_count = len;
     }
 }
 
@@ -2888,8 +2910,8 @@ buffer_rope_find_newline (struct buffer *b,
 			  ptrdiff_t *res_char, ptrdiff_t *res_byte,
 			  ptrdiff_t *counted)
 {
-  if (!buffer_rope_is_current (b))
-    return false;
+  /* Section 525: the descent is the only path; a stale mirror is
+     rebuilt by the sync instead of sending the caller to a gap scan.  */
   Lisp_Object root = buffer_rope_sync (b);
   ptrdiff_t base = BUF_BEG_BYTE (b);
 

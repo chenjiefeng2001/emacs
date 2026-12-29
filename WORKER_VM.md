@@ -19787,3 +19787,109 @@ only way those blocks are ever compiled) and, like buffer.c and bidi.c,
 with HAVE_MPS undefined (classic-GC structure).
 
 Files: src/editfns.c, src/insdel.c, src/buffer.c.
+
+### 525. search.c reads only the rope (2026-12-29)
+
+The remaining gap-pointer arms in search.c are gone.  Six places now
+read the rope and nothing else, one of them in buffer.c:
+
+- find_newline loses both scan loops, the newline-cache consult, the
+  region-cache bookkeeping and the gap-ceiling scan start: the 408-line
+  body becomes 52 lines.  With a current mirror the count is a
+  ROPE_LINES descent (section 519) for any distance, so those loops had
+  not run since that slice.  COUNT zero keeps its exact old answer --
+  the backward loop advanced its counter before testing it, so a zero
+  COUNT stops at the first newline like COUNT -1 but leaves COUNTED at
+  zero.  That is reproduced explicitly instead of passing -1, because
+  COUNTED is observable.
+- buffer_rope_find_newline no longer returns false for a stale mirror;
+  it syncs, which is what the callers' gap fallback used to achieve by
+  scanning.  The cost is one mirror build the first time a buffer
+  answers a newline query, then O(log N) per query.  Section 366
+  deliberately avoided forcing that build on the display paths; the two
+  xdisp find_newline1 callers now pay it once per buffer.
+- The newline cache object still follows cache-long-scans, through the
+  unchanged newline_cache_on_off called once per query, so
+  newline-cache-check keeps its shape and still returns the true
+  newlines (both halves now come from the descent).  Nothing fills the
+  cache any more, though: its only readers were the deleted loops.
+  cache-long-scans is pure overhead and the newline_cache field has no
+  producer left; the S4 stage deletes both.
+- find_newline1 drops its COUNT > 0 pointer fallback (a
+  backward-progressing loop over BYTE_POS_ADDR) and keeps the
+  leaf-segment memchr walk.  The gap ceiling becomes the leaf end, a
+  finer contiguity unit; BYTE_TO_CHAR and the count/bytepos semantics
+  are unchanged.  COUNT <= 0 was, and remains, a no-op that reports
+  only how much it did not count.
+- The two Boyer-Moore implementations collapse to one.  boyer_moore_rope
+  takes the name boyer_moore and BM_ROPE_FETCH; the pointer version's
+  "cursor - p2" arithmetic becomes absolute byte arithmetic against the
+  segment base; the pointer body, its doc block and the 436-line
+  duplicate are deleted.
+- search_buffer_re stages no pointer input.  The two-gap-segment setup,
+  the rope_input flag and the re_search_2 arm are gone; both loops call
+  re_search_2_rope (section 468), and its bounded window attempt
+  (section 442) is untouched.  replace-match's case-fold scan reads the
+  matched character from the synced rope instead of
+  FETCH_CHAR_AS_MULTIBYTE.
+
+Testing this slice found a latent bug that the slice itself makes
+reachable; it is fixed in section 526.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green with no search.c or
+buffer.c warnings; search-tests, regex-emacs-tests 34/34, buffer-tests
+443/444 with 1 skip, marker-tests 4/4, undo-tests 19/19, editfns-tests
+33/33, indent-tests 3/3, xdisp-tests 10/11, fileio-tests 15/19,
+syntax-tests 100/100, casefiddle-tests 11/12, textprop-tests 3/3 and
+thread-tests 58/58 three times in a row; the 49-suite sweep keeps only
+the documented external cases (fns-tests-weak-key-removal, and the
+environment-dependent fd-setsize timeout, which passed on a rerun); a
+30 s mirror-gate soak passes with 63962 operations, bad=0,
+mps-committed 160 Mb, rss 165 Mb; the newline, search, Boyer-Moore,
+regex and mirror-gate benches all report bad=0, including the
+cache-check case that asserts the arrays rather than nil; search.c and
+buffer.c compile with HAVE_MPS undefined and with
+-DBYTE_COMBINING_DEBUG, in both configurations.
+
+Files: src/search.c, src/buffer.c.
+
+### 526. The replay ring is trimmed by its own list (2026-12-29)
+
+thread-tests aborted on this slice at lisp.h:1593 (CONSP), inside
+rope_record_replay's trim loop, on the worker-VM service thread.  The
+same selectors pass on the section 524 build, and a selector holding one
+test passes even here: the abort is order-dependent and needs a worker
+VM that commits a rope edit.
+
+Cause: the rings are per-VM (section 426), but replay_count and
+replay_limit are process state, one static each.  A worker VM's ring is
+its own list, taken when the VM was created, so it can be shorter than
+the shared replay_count, which the main VM has since driven past the
+limit.  The trim then walked "for (k = 1; k < replay_limit; k++)
+XCDR (tail)" off the end of that ring -- observed with replay_count 64
+and a 61-record worker ring, which is the CONSP failure.
+
+The counter was always only a hint that the ring may need trimming, so
+the walk now bounds itself by the ring: it counts the live records,
+cuts to replay_limit only when there are more, and then sets
+replay_count to what is left.  An inflated shared counter costs one
+short walk and never an overrun, and every VM's ring is still cut to the
+limit.
+
+Why this slice makes it reachable: a worker VM's buffer never had a
+valid rope before, so its edits took buffer_rope_after_change and
+dropped the mirror (section 521's bridge path) instead of splicing.
+find_newline's sync gives the worker's buffer a mirror, its first edit
+splices, and that splice records a replay entry in the worker's copy of
+the ring.  The fix belongs with the slice that exposed it.
+
+Verified in /home/chenjiefeng/emacs-s3: the three crashing selectors
+pass 2/2, 2/2 and 3/3; thread-tests 58/58 three times; the 49-suite
+sweep and the 30 s mirror-gate soak reported for section 525; the
+replayring, replayseq, mergelogs, channelevents, applysnap,
+transposepin, substpin, trcasepin and ropesplice benches all report
+bad=0.  buffer.c compiles with HAVE_MPS undefined and with
+-DBYTE_COMBINING_DEBUG.
+
+Files: src/buffer.c.
