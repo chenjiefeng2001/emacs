@@ -361,6 +361,10 @@ extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
 extern Lisp_Object buffer_rope_sync (struct buffer *);
 extern bool buffer_rope_is_current (struct buffer *);
 extern void buffer_rope_invalidate (struct buffer *);
+/* Section 539: adopt rolled-back modification counters for a mirror
+   that still matches the current text, so temporary coding-decision
+   changes do not force a rebuild.  */
+extern void buffer_rope_restamp (struct buffer *);
 #ifdef ENABLE_CHECKING
 /* Section 523: assert the S3 window geometry and I1 (rope and text
    counters agree) at every committed write.  */

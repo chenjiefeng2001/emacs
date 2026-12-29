@@ -20558,3 +20558,78 @@ compiles with -DHAVE_ZLIB for MPS, with HAVE_MPS undefined, and with
 -DBYTE_COMBINING_DEBUG (3 of 3).
 
 Files: src/decompress.c.
+
+### 539. auto-coding staging uses the rope insert (2026-12-30)
+
+When insert-file-contents cannot decide the coding system before
+reading (empty buffer, no coding-system-for-read), it staged the
+bytes by copying them into the gap and calling insert_from_gap_1,
+which moved the gap geometry without touching the counters, ran
+set-auto-coding-function on that text, then undid the staging by
+moving the gap back to Z and resetting Z/GPT to BEG: the bytes
+remained in the gap and the buffer looked empty.  This slice makes
+the staging a real insert through the rope-primary primitive.
+insert_1_both writes and splices the staged bytes, then the
+pre-staging MODIFF and CHARS_MODIFF are put back at once and the
+mirror restamped, so set-auto-coding sees the same
+buffer-modified-tick and buffer-modified-p the old gap shuffle
+showed it (verified: tick 1, unmodified, before the hook's own edit
+in every case).  The unwind captures the current buffer text as a
+unibyte string before deleting it through del_range_2 (guarded,
+since an empty del_range_2 bumps MODIFF), restores the counters to
+the pre-staging values plus only the function's own changes, and
+restamps the now-empty mirror.  The caller decodes the captured
+string; the raw-text branch inserts SSDATA of it.  The staging
+insert is still outside the user's undo history because the undo
+list is Qt while it runs.
+
+This also fixes an out-of-bounds read that the section 501 string
+decode introduced.  Section 501 built the decode source with
+make_unibyte_string (staged_buf, inserted), where inserted is
+Z_BYTE - BEG_BYTE.  A function that makes the text longer makes that
+count exceed the staged allocation, so the pre-539 binary decoded
+heap garbage past staged_buf; the hook-modify cases below show that
+garbage, and its length even changed between builds.  A same-length
+edit decoded the staged bytes instead of the text the function left,
+and a shorter edit was ignored too.  Original master decoded the
+text in the gap (move_gap_both plus decode_coding_gap), so capturing
+the buffer text restores master semantics rather than only
+converting a write path.  The old binary fails the three new fileio
+tests, one per shape: append, same-length replacement and deletion.
+
+Differential: a same-tree A/B (/home/chenjiefeng/s539-old, the
+section 538 fileio.c from HEAD, against s539-new) over 53 cases,
+each printing the return value, content, point, size, bytes,
+coding, modified flag, ticks, undo depth, marker positions and
+overlays: 8 fixtures (ascii, utf8, latin1, coding cookie, empty, BOM,
+100 KB, binary) in plain, unibyte and replace modes; four explicit
+coding-system-for-read cases; hook-read, hook-modify, hook-error and
+hook-nil over four fixtures; same-length and shorter hook edits over
+four fixtures; and an I/O error.  All lines are identical except 11
+content lines, one return-value line and three tick lines, all from
+functions that changed the text: the new binary decodes the text the
+function left (and the return count counts it); the old binary
+decodes the staged heap bytes, with an out-of-bounds tail in the
+longer cases.  big.txt is all 'a' bytes, so its shorter-edit case is
+textually equivalent.  Marker, overlay, property, undo, coding and
+modified-state lines never differ; marker and overlay positions
+created by the function are identical after the unwind.  The tick
+deltas in the three hook-modify cases come from the old decoder's
+different character count or output chunking on its garbage source.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs) make green, no new warnings (none in
+fileio.c or buffer.c); fileio-tests 19 of 23 expected with four
+skips (the three new tests pin the fixed shapes); the section 525
+suite batch stays green; the 49-suite sweep keeps only the
+documented fns external weak-key case; thread-tests 58/58;
+simple-tests 51 of 54 three skipped, subr-tests 86 of 87,
+emacs-lisp syntax-tests 27/27; coding-tests 9/9; json-tests 28/28;
+a 30 s mirror-gate soak passes with 44108 operations, bad=0; the
+section 528 bench batch (15 scenarios) and the section 529 batch
+(7) all report bad=0; the gap census drops one site, 102 overall to
+101; fileio.c and buffer.c compile for MPS, with HAVE_MPS
+undefined, and with -DBYTE_COMBINING_DEBUG (6 of 6).
+
+Files: src/fileio.c, src/buffer.c, src/buffer.h,
+test/src/fileio-tests.el.

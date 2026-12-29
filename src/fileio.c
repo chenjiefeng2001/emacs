@@ -3849,26 +3849,35 @@ For existing files, this compares their last-modified times.  */)
    Here, we reset all those changes by:
 	o set back the current buffer.
 	o move all markers and overlays to BEG.
-	o remove all text properties.
-	o set back the buffer multibyteness.  */
+	o remove all text properties and the text itself.
+	o set back the buffer multibyteness.
+   The staging insert and the deletion are also rolled out of the
+   modification counters, since the old gap shuffle never counted them
+   as modifications.  */
 
 static void
 decide_coding_unwind (Lisp_Object unwind_data)
 {
-  Lisp_Object multibyte = XCAR (unwind_data);
-  Lisp_Object tmp = XCDR (unwind_data);
-  Lisp_Object undo_list = XCAR (tmp);
-  Lisp_Object buffer = XCDR (tmp);
+  Lisp_Object multibyte = AREF (unwind_data, 1);
+  Lisp_Object undo_list = AREF (unwind_data, 2);
+  Lisp_Object buffer = AREF (unwind_data, 3);
 
   set_buffer_internal (XBUFFER (buffer));
 
-  /* We're about to "delete" the text by moving it back into the gap.
-     So move markers that set-auto-coding might have created to BEG,
-     just in case.  */
-  adjust_markers_for_delete (BEG, BEG_BYTE, Z, Z_BYTE);
+  /* We're about to delete the text that was inserted for
+     set-auto-coding.  Move overlays that the function might have
+     created away from it; del_range_2 moves the markers.  */
   adjust_overlays_for_delete (BEG, Z - BEG);
-  set_buffer_intervals (current_buffer, NULL);
   TEMP_SET_PT_BOTH (BEG, BEG_BYTE);
+
+  /* Section 539: the staging insert was rolled back as soon as it ran,
+     so the counters hold the pre-staging values plus whatever
+     set-auto-coding itself modified.  Record just that hook term: the
+     old gap shuffle kept the same term and did not count the
+     temporary delete below.  */
+  modiff_count hooks_modiff = MODIFF - XFIXNUM (AREF (unwind_data, 5));
+  modiff_count hooks_chars_modiff
+    = CHARS_MODIFF - XFIXNUM (AREF (unwind_data, 6));
 
   /* In case of a non-local exit from set_auto_coding_function, in order not
      to end up with potentially invalid byte sequences in a multibyte buffer,
@@ -3879,19 +3888,45 @@ decide_coding_unwind (Lisp_Object unwind_data)
         where the coding-system is `raw-text-unix`).
      Here we choose 2.  */
 
-  /* Move the bytes back to (the beginning of) the gap.
-     In general this may have to move all the bytes, but here
-     this can't move more bytes than were moved during the execution
-     of Vset_auto_coding_function, which is normally 0 (because it
-     normally doesn't modify the buffer).  */
-  move_gap_both (Z, Z_BYTE);
   ptrdiff_t inserted = Z_BYTE - BEG_BYTE;
-  GAP_SIZE += inserted;
-  ZV = Z = GPT = BEG;
-  ZV_BYTE = Z_BYTE = GPT_BYTE = BEG_BYTE;
+  /* Section 539: the bytes to decode are the ones the buffer holds now,
+     which are the staged bytes unless set-auto-coding changed them.  The
+     old gap shuffle also decoded whatever the function left, so capture
+     the text before the delete.  This also removes the out-of-bounds
+     read of staged_buf[inserted] when the function made the text
+     longer.  set-auto-coding can change the multibyteness, but the
+     decoder wants the byte sequence, so normalize to unibyte.  */
+  {
+    Lisp_Object left
+      = make_buffer_string_both (BEG, BEG_BYTE, Z, Z_BYTE, 0);
+    ASET (unwind_data, 4,
+	  STRING_MULTIBYTE (left)
+	  ? make_unibyte_string (SSDATA (left), SBYTES (left))
+	  : left);
+  }
+
+  /* Section 539: delete the text through the rope-primary delete
+     primitive instead of moving the bytes back into the gap.  The
+     bytes themselves are no longer needed: the caller decodes the
+     captured string.  This removes the whole buffer text and leaves
+     Z, GPT and point at BEG, as the gap shuffle did.  The undo list is
+     temporarily Qt here, so record_delete records nothing.  */
+  if (Z > BEG)
+    del_range_2 (BEG, BEG_BYTE, Z, Z_BYTE, false);
+  set_buffer_intervals (current_buffer, NULL);
+
+  /* Section 539: the temporary insert and delete are part of the
+     coding decision, not of the user's edit history.  Put the
+     pre-staging counters back plus whatever set-auto-coding itself
+     changed, so that a failed decision leaves the buffer unmodified
+     and the modification ticks match the old gap shuffle.  Then adopt
+     the restored stamp for the mirror, which now holds an empty rope.  */
+  MODIFF = XFIXNUM (AREF (unwind_data, 5)) + hooks_modiff;
+  CHARS_MODIFF = XFIXNUM (AREF (unwind_data, 6)) + hooks_chars_modiff;
+  buffer_rope_restamp (current_buffer);
 
   /* Pass the new `inserted` back.  */
-  XSETCAR (unwind_data, make_fixnum (inserted));
+  ASET (unwind_data, 0, make_int (inserted));
 
   /* Now we are safe to change the buffer's multibyteness directly.  */
   bset_enable_multibyte_characters (current_buffer, multibyte);
@@ -4116,6 +4151,7 @@ by calling `format-decode', which see.  */)
   specpdl_ref count = SPECPDL_INDEX ();
   Lisp_Object handler, val, insval, orig_filename, old_undo;
   Lisp_Object p;
+  Lisp_Object replaced_staged = Qnil;
   off_t total = 0;
   bool regular;
   int save_errno = 0;
@@ -5023,22 +5059,42 @@ by calling `format-decode', which see.  */)
 	     program safely before decoding the inserted text.  */
           Lisp_Object multibyte
             = BVAR (current_buffer, enable_multibyte_characters);
-          Lisp_Object unwind_data
-            = Fcons (multibyte,
-                     Fcons (BVAR (current_buffer, undo_list),
-			    Fcurrent_buffer ()));
+	  /* Section 539: the vector carries the decision state back out
+	     of the unwind: 0 inserted bytes, 1 multibyteness, 2 undo
+	     list, 3 buffer, 4 the text the buffer held, 5/6 the
+	     pre-staging modiffs.  */
+	  Lisp_Object unwind_data = make_vector (7, Qnil);
+	  ASET (unwind_data, 1, multibyte);
+	  ASET (unwind_data, 2, BVAR (current_buffer, undo_list));
 	  specpdl_ref count1 = SPECPDL_INDEX ();
+	  record_unwind_protect (decide_coding_unwind, unwind_data);
+	  ASET (unwind_data, 3, Fcurrent_buffer ());
+	  ASET (unwind_data, 5, make_int (MODIFF));
+	  ASET (unwind_data, 6, make_int (CHARS_MODIFF));
 
 	  bset_enable_multibyte_characters (current_buffer, Qnil);
 	  bset_undo_list (current_buffer, Qt);
-	  record_unwind_protect (decide_coding_unwind, unwind_data);
 
-          /* Make the text read part of the buffer.  */
-          move_gap_both (PT, PT_BYTE);
-          if (GAP_SIZE < inserted)
-            make_gap (inserted - GAP_SIZE);
-          memcpy (GPT_ADDR, staged_buf, inserted);
-          insert_from_gap_1 (inserted, inserted, false);
+          /* Section 539: make the text read part of the buffer through
+             the rope-primary insert primitive, then put point back at
+             its start: set-auto-coding expects the SIZE bytes to follow
+             point.  The staging pair used to copy the bytes into the
+             gap and bump the geometry with insert_from_gap_1, which
+             kept point in place and changed no counters.  The staging
+             insert is not part of the user's edit history either: roll
+             the counters back and restamp the mirror right away, so a
+             function reading buffer-modified-tick or buffer-modified-p
+             sees what the old gap shuffle showed it.  */
+          ptrdiff_t start = PT, start_byte = PT_BYTE;
+	  if (inserted > 0)
+	    {
+	      insert_1_both (staged_buf, inserted, inserted, false, false,
+			     false);
+	      MODIFF = XFIXNUM (AREF (unwind_data, 5));
+	      CHARS_MODIFF = XFIXNUM (AREF (unwind_data, 6));
+	      buffer_rope_restamp (current_buffer);
+	    }
+          TEMP_SET_PT_BOTH (start, start_byte);
 
 	  if (inserted > 0 && ! NILP (Vset_auto_coding_function))
 	    {
@@ -5056,9 +5112,13 @@ by calling `format-decode', which see.  */)
 	      if (CONSP (coding_system))
 		coding_system = XCAR (coding_system);
 	    }
-          /* Move the text back to the gap.  */
+          /* Move the text back out of the buffer.  */
 	  unbind_to (count1, Qnil);
-          inserted = XFIXNUM (XCAR (unwind_data));
+          inserted = XFIXNUM (AREF (unwind_data, 0));
+	  /* Section 539: the unwind captured what the buffer held
+	     (staged bytes, or the text set-auto-coding left); decode
+	     that rather than the staged heap copy.  */
+	  replaced_staged = AREF (unwind_data, 4);
         }
 
       if (NILP (coding_system))
@@ -5101,9 +5161,14 @@ by calling `format-decode', which see.  */)
     {
       /* Section 501: decode the staged bytes as a string source into
          the buffer, instead of moving them to the gap tail and decoding
-         in place.  The staged text costs one temporary copy.  */
+         in place.  The staged text costs one temporary copy.  Section
+         539: when set-auto-coding changed the text, decode the string
+         the unwind captured instead, which is what the old gap shuffle
+         decoded.  */
       Lisp_Object staged
-        = make_unibyte_string (staged_buf, inserted);
+        = (NILP (replaced_staged)
+           ? make_unibyte_string (staged_buf, inserted)
+           : replaced_staged);
       specpdl_ref staged_count = SPECPDL_INDEX ();
       record_unwind_protect (ignore_unwind, staged);
       decode_coding_string_to_buffer (&coding, staged, inserted);
@@ -5126,7 +5191,12 @@ by calling `format-decode', which see.  */)
 	 the inserted text is not cleared: the staging pair left it in
 	 place, so this conversion changes no observable behavior.  */
       ptrdiff_t start = PT, start_byte = PT_BYTE;
-      insert_1_both (staged_buf, inserted, inserted, true, false, false);
+      /* Section 539: insert whatever text is now current: the staged
+	 bytes, or the string the unwind captured when set-auto-coding
+	 changed the text (a unibyte string here, so chars = bytes).  */
+      const char *bytes = (NILP (replaced_staged)
+			   ? staged_buf : SSDATA (replaced_staged));
+      insert_1_both (bytes, inserted, inserted, true, false, false);
       /* The staging pair left point before the inserted text (it
 	 adjusted point only when FROM < PT, which was false here);
 	 keep that contract.  */

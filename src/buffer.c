@@ -2304,6 +2304,22 @@ buffer_rope_invalidate (struct buffer *b)
   buffer_rope_drop (b);
 }
 
+/* Section 539: a caller temporarily changed the text and then rolled
+   the modification counters back (the coding-decision staging insert
+   and the unwind that discarded it).  When the stored mirror still
+   matches the current text size, adopt the rolled-back stamp instead
+   of forcing a rebuild on the next reader.  Otherwise leave the mirror
+   alone; the next sync rebuilds it from the gap.  */
+void
+buffer_rope_restamp (struct buffer *b)
+{
+  if (b->text->rope_valid
+      && rope_chars (b->text->rope) == BUF_Z (b) - BUF_BEG (b)
+      && rope_bytes (b->text->rope)
+	   == BUF_Z_BYTE (b) - BUF_BEG_BYTE (b))
+    b->text->rope_modiff = b->text->chars_modiff;
+}
+
 /* Section 409 (M2.2 first slice): when `crdt-mirror-check' is on,
    cross-check the maintained mirror against the gap text after every
    successful splice.  This is the double-write consistency gate the

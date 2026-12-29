@@ -123,6 +123,57 @@ Also check that an encoding error can appear in a symlink."
             (should (equal c1 (char-before)))
             (should (equal c1 (char-after)))))))))
 
+(ert-deftest fileio-tests--insert-file-auto-coding-modifies ()
+  "Text left by `set-auto-coding-function' is decoded."
+  (ert-with-temp-file f
+    (write-region "hello\n" nil f nil 'silent)
+    (with-temp-buffer
+      (let ((set-auto-coding-function
+             (lambda (&rest _)
+               (goto-char (point-max))
+               (insert "X")
+               'utf-8)))
+        (insert-file-contents f))
+      ;; The temporary text is decoded after the function returns, so
+      ;; the character it inserted above is still there.
+      (should (equal (buffer-string) "hello\nX")))))
+
+(ert-deftest fileio-tests--insert-file-auto-coding-same-length ()
+  "A same-length edit by `set-auto-coding-function' is decoded too."
+  (ert-with-temp-file f
+    (write-region "hello\n" nil f nil 'silent)
+    (with-temp-buffer
+      (let ((set-auto-coding-function
+             (lambda (&rest _)
+               (goto-char (point-min))
+               (delete-region (point-min) (1+ (point-min)))
+               (insert "J")
+               'utf-8)))
+        (insert-file-contents f))
+      (should (equal (buffer-string) "Jello\n")))))
+
+(ert-deftest fileio-tests--insert-file-auto-coding-shorter ()
+  "A shorter text left by `set-auto-coding-function' is decoded."
+  (ert-with-temp-file f
+    (write-region "hello\n" nil f nil 'silent)
+    (with-temp-buffer
+      (let ((set-auto-coding-function
+             (lambda (&rest _)
+               (goto-char (point-min))
+               (delete-region (point-min) (1+ (point-min)))
+               'utf-8)))
+        (insert-file-contents f))
+      (should (equal (buffer-string) "ello\n")))))
+
+(ert-deftest fileio-tests--insert-file-auto-coding-empty ()
+  "An empty file stays unmodified after the coding decision."
+  (ert-with-temp-file f
+    (write-region "" nil f nil 'silent)
+    (with-temp-buffer
+      (insert-file-contents f)
+      (should (equal (buffer-string) ""))
+      (should-not (buffer-modified-p)))))
+
 (ert-deftest fileio-tests--relative-default-directory ()
   "Test `expand-file-name' when `default-directory' is relative."
   (let ((default-directory "some/relative/name"))
