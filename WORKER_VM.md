@@ -20695,3 +20695,64 @@ rather than observable in that workload; the drift the guard
 reported is what exposed it.
 
 Files: src/igc.c, src/pdumper.c.
+
+### 541. Replace-path head/tail compare reads the rope (2026-12-30)
+
+insert-file-contents with replace and a needed code conversion decodes
+the whole file into conversion_buffer, then compares the file's head
+and tail with the buffer to keep unchanged text (and its markers) in
+place.  The comparison made the converted text a linear C array:
+maybe_move_gap moved its gap to Z (an O(n) memmove) and the loops read
+decoded[bufpos] and decoded[bufpos - 1] through BEG_ADDR.  Both loops
+now read the conversion buffer's rope in bounded chunks: at most 4096
+bytes are copied into a stack buffer, then the head is compared
+forward and the tail backward one byte at a time, advancing the
+matching head or retreating the matching tail as before.
+maybe_move_gap has no callers left and is removed; the gap is neither
+moved nor linearized for this comparison.
+
+The first rope-read attempt exposed two problems, both fixed here.
+Adding BUF_BEG_BYTE (1) to the chunk offsets produced the range
+[108795,112891) of a 112890-byte rope and tripped the bound assertion;
+rope offsets are relative to BEG_BYTE, so the chunks use bufpos alone.
+More fundamentally, buffer_rope_copy_bytes (which called
+buffer_rope_copy_range) required FROM and TO at character boundaries:
+it mapped them through rope_byte_to_char and wrote whole characters,
+so a range cutting a multibyte character copied more bytes than
+requested and tripped p == dst + (to - from).  The file comparison is
+deliberately byte-wise, as the gap version was, so the chunks can
+split a character.  New buffer_rope_copy_byte_range walks the leaves
+by byte span and memcpy's their encoded bytes, with no char-boundary
+requirement; buffer_rope_copy_bytes now uses it.  Every existing
+caller passes offsets at buffer positions, i.e. character boundaries,
+and gets the same bytes as before.  The change also closes a release-
+build hazard: with eassert compiled out, a mid-character range would
+have quietly written extra bytes past the caller's request.
+
+Differential: the section 540 binary (same tree, old fileio.c) against
+this build over 30 cases.  Three fixtures (utf-8 with non-ASCII,
+112890 bytes; latin-1, 98890; ascii, 110890) each in nine shapes:
+exact match, first-byte and last-byte differences, prepended head,
+changed tail, changed middle, a change 4096 bytes from each end, and
+a truncated buffer; plus a narrowed mid-change case.  Each case
+prints the return value, content SHA1, point, point-max, size, bytes,
+modified flag, modification-tick delta, undo delta, four marker
+positions (start, 4097, middle, end) and the overlay start/end.  All
+61 output lines are identical.  An instrumented build recorded 467
+head and 302 tail chunk copies, all of 4096 bytes, so the loops run
+and cross chunk boundaries on these fixtures; the instrumentation was
+removed before this build.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make green, no
+new warnings in fileio.c or buffer.c; fileio.c and buffer.c compile
+for MPS, with HAVE_MPS undefined, and with -DBYTE_COMBINING_DEBUG
+(6 of 6); the section 540 struct checks still pass (3 of 3); fileio
+tests 19 of 23 expected, 0 unexpected, 4 skipped; coding 9/9, json
+28/28, thread 58/58; simple 51 of 54 three skipped, subr 86 of 87,
+emacs-lisp syntax 27/27; the section 525 batch 12 of 12; a 30 s
+mirror-gate soak passes with 37927 operations, bad=0; the section
+528 bench batch (15) and the section 529 batch (7) all report bad=0;
+the gap census drops one site, 101 overall to 100; the section 540
+GC decode stress still passes 200 decodes with bad=0.
+
+Files: src/fileio.c, src/buffer.c, src/buffer.h.

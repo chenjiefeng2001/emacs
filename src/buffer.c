@@ -3079,7 +3079,7 @@ void
 buffer_rope_copy_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to,
 			unsigned char *dst)
 {
-  buffer_rope_copy_range (buffer_rope_sync (b), from, to, dst);
+  buffer_rope_copy_byte_range (buffer_rope_sync (b), from, to, dst);
 }
 
 /* Section 534: the ROOT form of buffer_rope_copy_bytes, for callers
@@ -3093,6 +3093,36 @@ buffer_rope_copy_range (Lisp_Object root, ptrdiff_t from, ptrdiff_t to,
   unsigned char *p = dst;
   rope_write_range (root, rope_byte_to_char (root, from),
 		    rope_byte_to_char (root, to), &p);
+  eassert (p == dst + (to - from));
+}
+
+/* Section 541: copy the raw bytes [FROM,TO) of ROOT into DST.  The
+   offsets need not be character boundaries: leaves are walked by
+   byte span and their encoded bytes memcpy'd, so a caller can compare
+   or hash any byte range, including one that cuts a character.  */
+void
+buffer_rope_copy_byte_range (Lisp_Object root, ptrdiff_t from, ptrdiff_t to,
+			     unsigned char *dst)
+{
+  eassert (0 <= from && from <= to && to <= rope_bytes (root));
+  unsigned char *p = dst;
+  ptrdiff_t pos = from;
+  crdt_rope_biter it;
+
+  if (from < to)
+    crdt_rope_biter_init (&it, root, from);
+  while (pos < to)
+    {
+      ptrdiff_t off = pos - it.leaf_start;
+      ptrdiff_t avail = SBYTES (it.leaf) - off;
+      ptrdiff_t n = min (avail, to - pos);
+
+      memcpy (p, SDATA (it.leaf) + off, n);
+      p += n;
+      pos += n;
+      if (pos < to)
+	crdt_rope_biter_seek (&it, pos);
+    }
   eassert (p == dst + (to - from));
 }
 

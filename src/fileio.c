@@ -4059,21 +4059,6 @@ restore_window_points (Lisp_Object window_markers, ptrdiff_t inserted,
       }
 }
 
-/* Make sure the gap is at Z_BYTE.  This is required to treat buffer
-   text as a linear C char array.  */
-static void
-maybe_move_gap (struct buffer *b)
-{
-  if (BUF_GPT_BYTE (b) != BUF_Z_BYTE (b))
-    {
-      struct buffer *cb = current_buffer;
-
-      set_buffer_internal (b);
-      move_gap_both (Z, Z_BYTE);
-      set_buffer_internal (cb);
-    }
-}
-
 /* In FD, position to POS relative to WHENCE.  Return the resulting
    position if successful, otherwise signal an error with FILENAME.  */
 static off_t
@@ -4733,7 +4718,7 @@ by calling `format-decode', which see.  */)
       ptrdiff_t same_at_start_charpos;
       ptrdiff_t inserted_chars;
       ptrdiff_t bufpos;
-      unsigned char *decoded;
+      unsigned char cmp_buf[4096];
       ptrdiff_t temp;
       ptrdiff_t this;
       specpdl_ref this_count = SPECPDL_INDEX ();
@@ -4798,19 +4783,28 @@ by calling `format-decode', which see.  */)
 
       coding_system = CODING_ID_NAME (coding.id);
       set_coding_system = true;
-      maybe_move_gap (XBUFFER (conversion_buffer));
-      decoded = BUF_BEG_ADDR (XBUFFER (conversion_buffer));
-      inserted = (BUF_Z_BYTE (XBUFFER (conversion_buffer))
-		  - BUF_BEG_BYTE (XBUFFER (conversion_buffer)));
+      struct buffer *cbuf = XBUFFER (conversion_buffer);
+      inserted = (BUF_Z_BYTE (cbuf) - BUF_BEG_BYTE (cbuf));
 
       /* Compare the beginning of the converted string with the buffer
-	 text.  */
+	 text.  The converted text is read from its rope in bounded
+	 chunks, so the gap is never linearized or moved for this
+	 comparison.  */
 
       bufpos = 0;
       ptrdiff_t bufposlim = min (inserted, same_at_end - same_at_start);
-      while (bufpos < bufposlim
-	     && BYTE_AT_BYTEPOS (same_at_start) == decoded[bufpos])
-	same_at_start++, bufpos++;
+      while (bufpos < bufposlim)
+	{
+	  ptrdiff_t n = min (bufposlim - bufpos, sizeof cmp_buf);
+	  ptrdiff_t j;
+
+	  buffer_rope_copy_bytes (cbuf, bufpos, bufpos + n, cmp_buf);
+	  for (j = 0; j < n && BYTE_AT_BYTEPOS (same_at_start) == cmp_buf[j];
+	       j++)
+	    same_at_start++, bufpos++;
+	  if (j < n)
+	    break;
+	}
 
       /* If the file matches the head of buffer completely,
 	 there's no need to replace anything.  */
@@ -4847,9 +4841,18 @@ by calling `format-decode', which see.  */)
       bufposlim = max (same_at_start - BEGV_BYTE,
 		       inserted - (same_at_end - same_at_start));
       bufpos = inserted;
-      while (bufposlim < bufpos
-	     && BYTE_AT_BYTEPOS (same_at_end - 1) == decoded[bufpos - 1])
-	same_at_end--, bufpos--;
+      while (bufposlim < bufpos)
+	{
+	  ptrdiff_t n = min (bufpos - bufposlim, sizeof cmp_buf);
+	  ptrdiff_t j;
+
+	  buffer_rope_copy_bytes (cbuf, bufpos - n, bufpos, cmp_buf);
+	  for (j = n - 1; j >= 0
+		 && BYTE_AT_BYTEPOS (same_at_end - 1) == cmp_buf[j]; j--)
+	    same_at_end--, bufpos--;
+	  if (j >= 0)
+	    break;
+	}
 
       /* Extend the end of non-matching text area to the next
 	 multibyte character boundary.  */
