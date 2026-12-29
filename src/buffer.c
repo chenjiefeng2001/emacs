@@ -3063,7 +3063,16 @@ void
 buffer_rope_copy_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to,
 			unsigned char *dst)
 {
-  Lisp_Object root = buffer_rope_sync (b);
+  buffer_rope_copy_range (buffer_rope_sync (b), from, to, dst);
+}
+
+/* Section 534: the ROOT form of buffer_rope_copy_bytes, for callers
+   that already hold a synced root (and must not sync, allocate or run
+   Lisp while they copy).  */
+void
+buffer_rope_copy_range (Lisp_Object root, ptrdiff_t from, ptrdiff_t to,
+			unsigned char *dst)
+{
   eassert (0 <= from && from <= to && to <= rope_bytes (root));
   unsigned char *p = dst;
   rope_write_range (root, rope_byte_to_char (root, from),

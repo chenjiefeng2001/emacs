@@ -391,6 +391,10 @@ extern Lisp_Object buffer_rope_substring_bytes (struct buffer *,
 						ptrdiff_t, ptrdiff_t);
 extern void buffer_rope_copy_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,
 				    unsigned char *);
+/* Section 534: copy [FROM,TO) bytes of ROOT into DST; no buffer access
+   and no allocation, so a caller may hold leaf pointers across it.  */
+extern void buffer_rope_copy_range (Lisp_Object, ptrdiff_t, ptrdiff_t,
+				    unsigned char *);
 extern void buffer_rope_fill_text (struct buffer *);
 /* Section 518: O(log N) newline count over a synced-rope byte range;
    section 527 made it sync a stale mirror instead of returning -1.  */

@@ -20284,3 +20284,77 @@ destinations, json.c and decompress.c staging, fileio.c read staging.
 fns.c no longer has a gap reader.
 
 Files: src/fns.c, test/src/fns-tests.el.
+
+### 534. json-parse-buffer reads bounded rope segments (2026-12-29)
+
+Handing the JSON parser the two live gap segments made it read buffer
+text in place for as long as the value took.  A bounded scratch window
+(section 495's S3) cannot promise that: the window may be refilled
+while a caller still points into it.  json-parse-buffer now copies
+bytes out of the synced rope into two fixed chunks of
+JSON_PARSE_BUFFER_CHUNK = 8192 bytes and hands the parser the first
+one.  The unused chunk is filled next, so the segment a caller is
+about to abandon is never overwritten while a pointer into it still
+exists.  When a segment runs out, json_input_refill installs another
+as the secondary segment instead of reporting end of file, and the
+existing switch makes it primary.  additional_bytes_count gains
+every abandoned segment, not just the first, so byte offsets and
+error positions stay absolute.
+
+The first segment is min (8192, ZV_BYTE - PT_BYTE) bytes, so a value
+that ends inside it refills nothing and a value or an error at byte
+9002 costs two copies rather than a contiguous region.
+buffer_byte_to_line counts newlines over the rope between PT_BYTE and
+its argument, so the line no longer depends on where the gap sits.
+That is value preserving by construction -- the gap holds no bytes,
+so the old two-segment sum was accidentally right -- but it is one
+fewer gap reader.  The count reuses the mirror the parse synced at
+its start, and the buffer is not modified while parsing, so this
+path never rebuilds the mirror and never allocates.
+
+buffer.c gains buffer_rope_copy_range (root, from, to, dst), the ROOT
+form of buffer_rope_copy_bytes: allocation-free, no buffer access, so
+a caller may hold leaf pointers across it.  buffer_rope_copy_bytes
+now syncs and delegates to it.  No Lisp may run during a JSON parse
+(json.c's workspace invariant), so the cached root cannot be moved out
+from under the parser, and the chunks are malloc storage that the
+parser alone owns; unwind protectors release them, the parser first.
+
+Differential: 26 JSON texts, each parsed at four gap positions (gap
+at end, middle, start, and before the last byte) in multibyte buffers
+and, for two positions, in unibyte buffers, plus narrowed and
+gap-quirk variants.  The texts include arrays ending exactly at 8192
+and at 8193 bytes, an error at byte 9002, 8501 newlines before an
+error, 20000-byte strings and numbers, a truncated string at 9002 and
+at 20001, 25000 spaces, a seven-byte value in a 40007-byte
+buffer, and a unibyte buffer holding raw UTF-8 in a string.  All 165
+output lines (value digests, error type, line and position, final
+point, end marker) are identical between the soak-tree binary and
+this tree.  Regression test json-parse-buffer/long-input pins the
+segment edges, the error line and position past the first segment,
+and the truncation error; it passes on both binaries.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green, no new warnings;
+json-tests 27/27; the section 525 suite batch stays green (search 1/1,
+regex-emacs 34/34, buffer 443/444 one skip, marker 4/4, undo 19/19,
+editfns 33/33, indent 3/3, xdisp 10 of 11, fileio 15/19, syntax
+100/100, casefiddle 11/12, textprop 3/3); thread-tests 58/58;
+simple-tests 51 of 54 with three skips, subr-tests 86 of 87,
+emacs-lisp syntax-tests 27/27; a 30 s mirror-gate soak passes with
+52751 operations, bad=0, mps-committed 110 Mb, rss 153 Mb; the
+section 528 and 529 bench batches all report bad=0; the gap census
+drops json.c from five sites to one (json-insert's GPT_ADDR write
+staging, which belongs to the insdel slice), 110 overall to 106;
+json.c and buffer.c compile for MPS, with HAVE_MPS undefined, and
+with -DBYTE_COMBINING_DEBUG (6 of 6).  The 49-suite sweep keeps only
+the documented fns external weak-key case and the 60 s fd-setsize
+process timeout.
+
+What the cap still needs: insdel.c's write staging and gap shuffle,
+buffer.c's snapshot copy-out and set-buffer-multibyte count, coding
+destinations, decompress.c staging, fileio.c read staging, marker
+counts, and the composite/textconv fallbacks.
+
+Files: src/buffer.c, src/buffer.h, src/json.c,
+test/src/json-tests.el.

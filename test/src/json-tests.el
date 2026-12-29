@@ -106,6 +106,50 @@
             (should (equal (json-parse-buffer) lisp))
             (should (eobp))))))))
 
+(ert-deftest json-parse-buffer/long-input ()
+  "Parsing a buffer must keep going past the first input segment."
+  ;; Section 534: values and errors beyond the first 8192-byte segment.
+  (let* ((pad (make-string 20000 ?a))
+         (json (concat "[\"" pad "\",123]"))
+         (value (json-parse-string json)))
+    (with-temp-buffer
+      (insert json)
+      (goto-char (point-min))
+      (should (equal (json-parse-buffer) value))
+      (should (eobp)))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert (encode-coding-string json 'utf-8))
+      (goto-char (point-min))
+      (should (equal (json-parse-buffer) value))
+      (should (eobp)))
+    ;; A value that ends exactly at, and just past, the segment edge.
+    (dolist (n '(8189 8190))
+      (with-temp-buffer
+        (insert "[" (make-string n ?\s) "0]")
+        (goto-char (point-min))
+        (should (equal (json-parse-buffer) '[0]))
+        (should (eobp))))
+    ;; Errors far beyond the first segment keep their position and line.
+    (with-temp-buffer
+      (insert "[" (make-string 9000 ?\s) "}")
+      (goto-char (point-min))
+      (let ((err (should-error (json-parse-buffer) :type 'json-parse-error)))
+        (should (equal (nth 1 err) 1))
+        (should (equal (nth 3 err) 9002)))
+      (should (equal (point) (point-min)))
+      (erase-buffer)
+      (insert "[" (make-string 8501 ?\n) "}")
+      (goto-char (point-min))
+      (let ((err (should-error (json-parse-buffer) :type 'json-parse-error)))
+        (should (equal (nth 1 err) 8502))
+        (should (equal (nth 3 err) 8503)))
+      (erase-buffer)
+      (insert "[\"" (make-string 9000 ?a))
+      (goto-char (point-min))
+      (let ((err (should-error (json-parse-buffer) :type 'json-end-of-file)))
+        (should (equal (nth 3 err) 9002))))))
+
 (ert-deftest json-serialize/object ()
   (let ((table (make-hash-table :test #'equal)))
     (puthash "abc" [1 2 t] table)

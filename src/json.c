@@ -697,6 +697,21 @@ usage: (json-insert OBJECT &rest ARGS)  */)
 #define JSON_PARSER_INTERNAL_OBJECT_WORKSPACE_SIZE 64
 #define JSON_PARSER_INTERNAL_BYTE_WORKSPACE_SIZE 512
 
+/* Section 534: bytes per refill segment when parsing a buffer.  */
+#define JSON_PARSE_BUFFER_CHUNK 8192
+
+/* Section 534: refill state for a buffer parse.  Segments alternate
+   between two fixed buffers, so the abandoned primary is never
+   overwritten while the parser still points into it.  */
+struct json_refill
+{
+  Lisp_Object root;   /* synced rope of the buffer being parsed */
+  ptrdiff_t next;     /* next byte offset in ROOT */
+  ptrdiff_t total;    /* bytes available in ROOT */
+  ptrdiff_t toggle;   /* buffer to fill next (0 or 1) */
+  unsigned char *bufs[2];
+};
+
 struct json_parser
 {
   /* Because of a possible gap in the input (an emacs buffer can have
@@ -710,6 +725,10 @@ struct json_parser
 
   const unsigned char *secondary_input_begin;
   const unsigned char *secondary_input_end;
+
+  /* Section 534: when set, an exhausted input is refilled from a
+     buffer's rope instead of ending the stream.  */
+  struct json_refill *refill;
 
   /* The parser has a maximum allowed depth.  available_depth
      decreases at each object/array begin.  If reaches zero, then an
@@ -774,6 +793,8 @@ json_parser_init (struct json_parser *parser,
       secondary_input = NULL;
       secondary_input_end = NULL;
     }
+
+  parser->refill = NULL;
 
   if (input < input_end)
     {
@@ -909,22 +930,48 @@ json_byte_workspace_put (struct json_parser *parser,
     }
 }
 
+/* Section 534: provide another segment from the rope before the
+   parser reports end of file.  The segment is installed as the
+   secondary input; the next switch makes it primary.  */
+static bool
+json_input_refill (struct json_parser *parser)
+{
+  struct json_refill *r = parser->refill;
+
+  if (r == NULL || r->next >= r->total)
+    return false;
+  ptrdiff_t n = min (JSON_PARSE_BUFFER_CHUNK, r->total - r->next);
+  unsigned char *dst = r->bufs[r->toggle];
+  r->toggle ^= 1;
+  buffer_rope_copy_range (r->root, r->next, r->next + n, dst);
+  r->next += n;
+  parser->secondary_input_begin = dst;
+  parser->secondary_input_end = dst + n;
+  return true;
+}
+
 static bool
 json_input_at_eof (struct json_parser *parser)
 {
   if (parser->input_current < parser->input_end)
     return false;
-  return parser->secondary_input_end == NULL;
+  if (parser->secondary_input_end != NULL)
+    return false;
+  return !json_input_refill (parser);
 }
 
 /* If there is a secondary buffer, this switches to it */
 static int
 json_input_switch_to_secondary (struct json_parser *parser)
 {
+  if (parser->secondary_input_end == NULL && !json_input_refill (parser))
+    return -1;
+
   if (parser->secondary_input_begin < parser->secondary_input_end)
     {
+      /* Section 534: every abandoned segment counts, not just one.  */
       parser->additional_bytes_count
-	= parser->input_end - parser->input_begin;
+	+= parser->input_end - parser->input_begin;
       parser->input_begin = parser->secondary_input_begin;
       parser->input_end = parser->secondary_input_end;
       parser->input_current = parser->secondary_input_begin;
@@ -1966,12 +2013,14 @@ buffer_byte_to_pos (Lisp_Object obj, ptrdiff_t byte)
 static ptrdiff_t
 buffer_byte_to_line (Lisp_Object obj, ptrdiff_t byte)
 {
-  /* Line from start of the parse (for compatibility). */
-  ptrdiff_t to_gap = GPT_BYTE - PT_BYTE;
-  return (to_gap > 0 && to_gap < byte
-	  ? (count_newlines (PT_ADDR, to_gap)
-	     + count_newlines (GAP_END_ADDR, byte - to_gap))
-	  : count_newlines (PT_ADDR, byte));
+  /* Line from start of the parse (for compatibility).  Section 534:
+     count the newlines over the rope, so the gap no longer splits the
+     count.  */
+  ptrdiff_t to = PT_BYTE + byte;
+
+  if (to > ZV_BYTE)
+    to = ZV_BYTE;
+  return buffer_rope_count_lines (current_buffer, PT_BYTE, to);
 }
 
 DEFUN ("json-parse-buffer", Fjson_parse_buffer, Sjson_parse_buffer,
@@ -2014,21 +2063,37 @@ usage: (json-parse-buffer &rest args) */)
   json_parse_args (nargs, args, &conf, true);
 
   struct json_parser p;
-  unsigned char *begin = PT_ADDR;
-  unsigned char *end = (GPT == ZV) ? GPT_ADDR : ZV_ADDR;
-  unsigned char *secondary_begin = NULL;
-  unsigned char *secondary_end = NULL;
-  if (PT == ZV)
-    begin = end = NULL;
-  else if (GPT > PT && GPT < ZV && GAP_SIZE > 0)
+  ptrdiff_t from = PT_BYTE - BEG_BYTE;
+  ptrdiff_t total = ZV_BYTE - BEG_BYTE;
+  ptrdiff_t size = total > from ? total - from : 0;
+  unsigned char *chunks = NULL;
+  struct json_refill refill;
+  const unsigned char *begin = NULL, *end = NULL;
+
+  /* Section 534: parse from bounded chunks copied out of the rope; the
+     parser refills its secondary segment on demand, so a short value at
+     point in a long buffer no longer needs the whole accessible region
+     in one piece, and no length comes from BEG.  */
+  if (size > 0)
     {
-      end = GPT_ADDR;
-      secondary_begin = GAP_END_ADDR;
-      secondary_end = ZV_ADDR;
+      ptrdiff_t n = min (JSON_PARSE_BUFFER_CHUNK, size);
+
+      chunks = xmalloc (2 * JSON_PARSE_BUFFER_CHUNK);
+      record_unwind_protect_ptr (xfree, chunks);
+      refill.root = buffer_rope_sync (current_buffer);
+      refill.next = from + n;
+      refill.total = total;
+      refill.toggle = 1;
+      refill.bufs[0] = chunks;
+      refill.bufs[1] = chunks + JSON_PARSE_BUFFER_CHUNK;
+      buffer_rope_copy_range (refill.root, from, from + n, refill.bufs[0]);
+      begin = refill.bufs[0];
+      end = begin + n;
     }
 
-  json_parser_init (&p, conf, begin, end, secondary_begin, secondary_end,
+  json_parser_init (&p, conf, begin, end, NULL, NULL,
 		    buffer_byte_to_pos, buffer_byte_to_line, Qnil);
+  p.refill = size > 0 ? &refill : NULL;
   record_unwind_protect_ptr (json_parser_done, &p);
   Lisp_Object result = json_parse (&p);
 
