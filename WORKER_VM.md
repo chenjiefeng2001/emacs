@@ -20456,3 +20456,51 @@ staging, the marker debug counts, and the composite/textconv
 fallbacks.
 
 Files: src/json.c, test/src/json-tests.el.
+
+### 537. insert-file-contents stages raw text via the rope (2026-12-30)
+
+The raw-text insertion branch of insert-file-contents moved the gap to
+point, grew it, copied staged_buf into GPT_ADDR and called
+insert_from_gap_1 plus adjust_after_insert -- the same staging pair
+insert_1_both exists to replace.  The bytes are already staged in
+staged_buf by the earlier read loop, so the branch now calls
+insert_1_both (staged_buf, inserted, inserted, true, false, false)
+at point and then puts point back where the staging pair left it:
+adjust_after_insert adjusted point only when FROM < PT, which was
+false at an insertion, while insert_1_both always moves point past the
+text.  Cache invalidation moves with the insertion start.  The branch
+keeps no gap address, no manual gap move and no adjust_after_insert;
+the read loop's staging buffer is untouched, and the gap dance in
+decide_coding_unwind (the undecided-coding path) is left for its own
+slice.
+
+INHERIT is true on purpose.  insert_1_both does not graft intervals;
+INHERIT only suppresses clearing of the property run that
+offset_intervals stretches over the inserted text.  Passing true
+therefore leaves properties exactly as the staging pair did, and the
+conversion is unobservable rather than a further semantics fix of the
+kind in sections 533 and 536.
+
+Differential: a two-byte ASCII file, one with line breaks, one with
+high bytes (0xC3 0xA0 0xFF 0x80) and a newline, an empty file and a
+70000-byte file; three coding systems (no-conversion, raw-text,
+raw-text-unix); insertion at the beginning, middle and end of abcd;
+with and without a text property over the whole buffer; literal and
+replace variants; a partial range; undo; and visiting an empty
+buffer: 168 output lines covering point, buffer digest, buffer size,
+three marker positions, the after-change triples and the property run
+at every position.  All identical to the soak-tree binary.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): make green, no new warnings; the
+section 525 suite batch stays green, including fileio-tests 15 of 19
+with four skips; the 49-suite sweep keeps only the documented fns
+external weak-key case; thread-tests 58/58; simple-tests 51 of 54
+three skipped, subr-tests 86 of 87, emacs-lisp syntax-tests 27/27; a
+30 s mirror-gate soak passes with 57824 operations, bad=0; the
+section 528 bench batch (15 scenarios) and the section 529 batch (7)
+all report bad=0; the gap census drops one site, 104 overall to 103;
+fileio.c compiles for MPS, with HAVE_MPS undefined, and with
+-DBYTE_COMBINING_DEBUG (3 of 3).
+
+Files: src/fileio.c.

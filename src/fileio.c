@@ -5115,15 +5115,23 @@ by calling `format-decode', which see.  */)
     {
       /* Make the text read part of the buffer.  */
       eassert (NILP (BVAR (current_buffer, enable_multibyte_characters)));
-      move_gap_both (PT, PT_BYTE);
-      if (GAP_SIZE < inserted)
-	make_gap (inserted - GAP_SIZE);
-      memcpy (GPT_ADDR, staged_buf, inserted);
-      insert_from_gap_1 (inserted, inserted, false);
-
-      invalidate_buffer_caches (current_buffer, PT, PT + inserted);
-      adjust_after_insert (PT, PT_BYTE, PT + inserted, PT_BYTE + inserted,
-			   inserted);
+      /* Section 537: insert through the rope-primary primitive instead
+	 of staging the bytes in the gap and calling insert_from_gap_1 +
+	 adjust_after_insert.  insert_1_both moves the gap, writes the
+	 bytes and commits the mirror from them, records undo and
+	 modiff, adjusts markers and intervals, and runs the treesit
+	 change recorder.  The text is already staged in staged_buf, so
+	 no bytes have to be read back out of the gap.  INHERIT is true
+	 so that the property run that offset_intervals stretches over
+	 the inserted text is not cleared: the staging pair left it in
+	 place, so this conversion changes no observable behavior.  */
+      ptrdiff_t start = PT, start_byte = PT_BYTE;
+      insert_1_both (staged_buf, inserted, inserted, true, false, false);
+      /* The staging pair left point before the inserted text (it
+	 adjusted point only when FROM < PT, which was false here);
+	 keep that contract.  */
+      TEMP_SET_PT_BOTH (start, start_byte);
+      invalidate_buffer_caches (current_buffer, start, start + inserted);
     }
 
   /* Call after-change hooks for the inserted text, aside from the case
