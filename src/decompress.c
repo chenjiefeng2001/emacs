@@ -242,6 +242,8 @@ This function can be called only in unibyte buffers.  */)
   ptrdiff_t istart, iend, pos_byte;
   z_stream stream;
   int inflate_status;
+  /* Section 538: one inflate output chunk, on the stack.  */
+  unsigned char chunk[16 * 1024];
   struct decompress_unwind_data unwind_data;
   specpdl_ref count = SPECPDL_INDEX ();
 
@@ -310,19 +312,27 @@ This function can be called only in unibyte buffers.  */)
 	 Do not make avail_out too large, as that might unduly delay C-g.
 	 zlib requires that avail_in and avail_out not exceed UINT_MAX.  */
       ptrdiff_t avail_in = min (iend - pos_byte, UINT_MAX);
-      int avail_out = 16 * 1024;
+      int avail_out = sizeof chunk;
       int decompressed;
 
-      if (GAP_SIZE < avail_out)
-	make_gap (avail_out - GAP_SIZE);
       stream.next_in = unwind_data.input_copy + (pos_byte - istart);
       stream.avail_in = avail_in;
-      stream.next_out = GPT_ADDR;
+      stream.next_out = chunk;
       stream.avail_out = avail_out;
       inflate_status = inflate (&stream, Z_NO_FLUSH);
       pos_byte += avail_in - stream.avail_in;
       decompressed = avail_out - stream.avail_out;
-      insert_from_gap (decompressed, decompressed, 0, false);
+      /* Section 538: inflate into stack storage, then insert the bytes
+	 through the rope-primary primitive instead of inflating into
+	 the gap and committing with insert_from_gap.  The insertion
+	 position walks forward with the gap and point, and the
+	 point-max clamp in unwind_decompress still decides the final
+	 point.  INHERIT is false, as insert_from_gap grafted no
+	 intervals; the cache invalidation at the old GPT site is
+	 kept.  */
+      invalidate_buffer_caches (current_buffer, GPT, GPT);
+      insert_1_both ((const char *) chunk, decompressed, decompressed,
+		     false, false, false);
       unwind_data.nbytes += decompressed;
       maybe_quit ();
     }

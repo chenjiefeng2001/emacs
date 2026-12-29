@@ -20504,3 +20504,57 @@ fileio.c compiles for MPS, with HAVE_MPS undefined, and with
 -DBYTE_COMBINING_DEBUG (3 of 3).
 
 Files: src/fileio.c.
+
+### 538. zlib inflate writes through the rope (2026-12-30)
+
+zlib-decompress-region inflated each 16 KB chunk straight into the gap
+at GPT_ADDR and committed it with insert_from_gap.  It now inflates
+into a fixed 16 KB stack chunk and calls insert_1_both, after the
+cache invalidation insert_from_gap did at the insertion point, so the
+bytes are spliced and committed by the rope-primary primitive.  The
+loop keeps no gap address and no staged-gap commit.  INHERIT is false
+because insert_from_gap grafted no intervals.  Point and the insertion
+position both walk forward, since insert_1_both always moves point
+past the text, so PT stays equal to GPT; the point-max clamp in
+unwind_decompress still sets the final point, and markers,
+properties, after-change triples and the delete-on-error path are
+otherwise untouched.
+
+decompress.c is compiled only when HAVE_ZLIB is defined, and both
+Checking trees were configured --without-all, so this slice could not
+be exercised by them.  The differential therefore used a throwaway
+zlib-enabled build from HEAD (section 537) with --without-all
+--with-zlib (classic GC, no X): its binary and dump were saved as the
+old-code reference, then only decompress.c changed and the tree was
+rebuilt as the new-code binary.
+
+Differential: small, 100 KB and empty gzip streams, a gzip of raw high
+bytes, a truncated stream and an invalid stream; allow-partial nil and
+t; four points (buffer start, region start, region end, buffer end);
+with and without a property run over the buffer; plus eight undo
+cases: 50 replacement cases and 8 undo cases.  Buffer text, digests,
+points, marker positions, after-change triples, properties and undo
+results are identical.  The only differences are two consequences of
+the old insert_from_gap (0, 0) call: 14 cases where one inflate call
+returned zero bytes now have exactly one lower modification tick, and
+two failed-input undo cases have one fewer undo-list entry, because
+insert_1_both returns early for empty text instead of recording a
+phantom no-op insertion.  Those two bookkeeping effects are the
+section's only observable change; no text, marker, property or undo
+state changes.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking, zlib off, so
+decompress.c compiles out) make green; the zlib-enabled tree
+(classic GC) make green with no new warnings; decompress-tests 1/1 on
+both the saved old binary and the new binary; the section 525 suite
+batch stays green; the 49-suite sweep keeps only the documented fns
+external weak-key case and the fd-setsize process timeout;
+thread-tests 58/58; simple-tests 51 of 54 three skipped, subr-tests 86
+of 87, emacs-lisp syntax-tests 27/27; json-tests 28/28; a 30 s
+mirror-gate soak passes with 49031 operations, bad=0; the section 528
+bench batch (15 scenarios) and the section 529 batch (7) all report
+bad=0; the gap census drops one site, 103 overall to 102; decompress.c
+compiles with -DHAVE_ZLIB for MPS, with HAVE_MPS undefined, and with
+-DBYTE_COMBINING_DEBUG (3 of 3).
+
+Files: src/decompress.c.
