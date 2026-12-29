@@ -732,23 +732,11 @@ fast_looking_at (Lisp_Object regexp, ptrdiff_t pos, ptrdiff_t pos_byte,
 	pos_byte = CHAR_TO_BYTE (pos);
       if (limit_byte < 0)
 	limit_byte = CHAR_TO_BYTE (limit);
+      /* Section 531: both positions are BEGV-relative, as
+	 re_match_2_rope expects; it reads the mirror and needs no gap
+	 segments, so the BEGV_ADDR/GAP_END_ADDR window is gone.  */
       pos_byte -= BEGV_BYTE;
       limit_byte -= BEGV_BYTE;
-      p1 = BEGV_ADDR;
-      s1 = GPT_BYTE - BEGV_BYTE;
-      p2 = GAP_END_ADDR;
-      s2 = ZV_BYTE - GPT_BYTE;
-      if (s1 < 0)
-	{
-	  p2 = p1;
-	  s2 = ZV_BYTE - BEGV_BYTE;
-	  s1 = 0;
-	}
-      if (s2 < 0)
-	{
-	  s1 = ZV_BYTE - BEGV_BYTE;
-	  s2 = 0;
-	}
       multibyte = ! NILP (BVAR (current_buffer, enable_multibyte_characters));
     }
 
@@ -758,8 +746,11 @@ fast_looking_at (Lisp_Object regexp, ptrdiff_t pos, ptrdiff_t pos_byte,
   freeze_buffer_relocation ();
   freeze_pattern (cache_entry);
   re_match_object = STRINGP (string) ? string : Qnil;
-  len = re_match_2 (&cache_entry->buf, (char *) p1, s1, (char *) p2, s2,
-		    pos_byte, NULL, limit_byte);
+  len = (STRINGP (string)
+	 ? re_match_2 (&cache_entry->buf, (char *) p1, s1, (char *) p2, s2,
+		       pos_byte, NULL, limit_byte)
+	 : re_match_2_rope (&cache_entry->buf, pos_byte, NULL,
+			    limit_byte));
 
   unbind_to (count, Qnil);
   return len;

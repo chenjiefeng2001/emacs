@@ -20110,3 +20110,56 @@ with HAVE_MPS undefined, under the classic-GC config.h, and with
 Files: src/buffer.h, src/xdisp.c, src/indent.c, src/cmds.c, src/window.c,
 src/editfns.c, src/syntax.c, src/font.c, src/search.c, src/buffer.c,
 src/composite.c.
+
+### 531. fast_looking_at reads the rope (2026-12-29)
+
+Sections 457 and 468 gave the engine rope entries for search and match,
+but fast_looking_at still built the two gap segments for a buffer
+match: p1 = BEGV_ADDR, p2 = GAP_END_ADDR, the s1/s2 fixups for a gap
+outside the accessible region, and a re_match_2 call over them.  Its
+callers are paragraph detection in bidi.c (three sites), composite
+stop search in composite.c (three) and current-bidi-paragraph-direction
+through xdisp.c's trailing-whitespace test.
+
+For STRINGP (string) nothing changes: the match still runs over the
+string's SDATA.  For a buffer, the call is now
+
+  re_match_2_rope (&cache_entry->buf, pos_byte, NULL, limit_byte)
+
+with both positions BEGV-relative, as re_search_2_rope and the existing
+looking-at path already use.  re_match_2_rope is told only the current
+buffer's mirror; re_match_2_internal derives size1/size2 from GPT_BYTE
+and ZV_BYTE and performs the same three fixups for a gap outside the
+accessible region, so the deleted arithmetic is reproduced inside the
+rope entry.  fast_looking_at no longer names BEGV_ADDR or GAP_END_ADDR,
+and the mirror is synced by the rope entry like any other match.
+
+looking_at_1 is not touched.  Its empty-region case (section 459) still
+builds a context window plus the real second segment, and the stale-
+mirror fallback still stages the gap; both are the deferred items of
+section 468.
+
+The fifteen-suite gap census now lists a single site: 81 reads in
+invalidate_buffer_caches' previous-character test, down from the two of
+section 530 and the eleven before it.  fast_looking_at's 1980 counted
+reads are gone.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green with no search.c
+warnings.  A differential probe of 120 generated buffers (bidi controls,
+Hebrew/Arabic text, tabs/newlines/form feeds, unibyte high bytes, random
+narrowing) compares current-bidi-paragraph-direction, vertical-motion,
+bidi-find-overridden-directionality and compose-region against the
+soak-tree binary: identical output.  The section 525 suite batch stays
+green (search 1/1, regex-emacs 34/34, buffer 443/444 one skip, marker
+4/4, undo 19/19, editfns 33/33, indent 3/3, xdisp 10 of 11, fileio
+15/19, syntax 100/100, casefiddle 11/12, textprop 3/3); the 49-suite
+sweep keeps the documented fns external case and the fd-setsize
+process timeout, with thread-tests 58/58; simple-tests 51/54 with 3
+skips, subr-tests 86/87, emacs-lisp syntax-tests 27/27; a 30 s
+mirror-gate soak passes with 63921 operations, bad=0, mps-committed
+153 Mb, rss 166 Mb; the section 528 and 529 bench batches all report
+bad=0; search.c compiles with HAVE_MPS undefined, under the
+classic-GC config.h, and with -DBYTE_COMBINING_DEBUG.
+
+Files: src/search.c.
