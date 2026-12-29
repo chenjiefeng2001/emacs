@@ -3439,22 +3439,17 @@ rx_prev_char_len (ptrdiff_t startpos, re_char *string1, ptrdiff_t size1,
 static inline int
 rx_rope_byte_at (ptrdiff_t pos)
 {
-  if (buffer_rope_is_current (current_buffer))
-    return rope_byte_at (buffer_rope_sync (current_buffer),
-			 BEGV_BYTE - BEG_BYTE + pos);
-  return FETCH_BYTE (BEGV_BYTE + pos);
+  /* Section 529: the mirror is synced, so the gap read is gone.  */
+  return rope_byte_at (buffer_rope_sync (current_buffer),
+		       BEGV_BYTE - BEG_BYTE + pos);
 }
 
 static inline int
 rx_rope_char_at (ptrdiff_t pos, int *lenp)
 {
-  if (buffer_rope_is_current (current_buffer))
-    return rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
-				      BEGV_BYTE - BEG_BYTE + pos, lenp);
-  int ch = FETCH_CHAR (BEGV_BYTE + pos);
-  if (lenp)
-    *lenp = next_char_len (BEGV_BYTE + pos);
-  return ch;
+  /* Section 529: the mirror is synced, so the gap read is gone.  */
+  return rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+				    BEGV_BYTE - BEG_BYTE + pos, lenp);
 }
 
 static inline int
@@ -3468,16 +3463,14 @@ rx_rope_char_len (ptrdiff_t pos)
 static inline int
 rx_rope_prev_char_len (ptrdiff_t startpos)
 {
-  if (buffer_rope_is_current (current_buffer))
-    {
-      struct crdt_rope_biter it;
-      crdt_rope_biter_init (&it, buffer_rope_sync (current_buffer),
-			    BEGV_BYTE - BEG_BYTE + startpos + 1);
-      ptrdiff_t end = it.bytepos;
-      crdt_rope_biter_prev (&it);
-      return end - it.bytepos;
-    }
-  return raw_prev_char_len (BYTE_POS_ADDR (BEGV_BYTE + startpos) + 1);
+  /* Section 529: the biter is the only path; the mirror syncs.  */
+  struct crdt_rope_biter it;
+
+  crdt_rope_biter_init (&it, buffer_rope_sync (current_buffer),
+			BEGV_BYTE - BEG_BYTE + startpos + 1);
+  ptrdiff_t end = it.bytepos;
+  crdt_rope_biter_prev (&it);
+  return end - it.bytepos;
 }
 
 

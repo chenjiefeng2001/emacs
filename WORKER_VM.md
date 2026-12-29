@@ -19998,3 +19998,49 @@ benches all report bad=0; insdel.c compiles with HAVE_MPS undefined
 and with -DBYTE_COMBINING_DEBUG.
 
 Files: src/insdel.c, src/buffer.h.
+
+### 529. regex-emacs and treesit read the rope only (2026-12-29)
+
+Two more readers that were still correct only while the gap held the
+whole text now sync the mirror and read it alone:
+
+- regex-emacs.c's fallback accessors are the offset engine's route to
+  buffer text outside the leaf window: rx_rope_byte_at, rx_rope_char_at
+  and rx_rope_prev_char_len each kept a "mirror not current" arm
+  (FETCH_BYTE, FETCH_CHAR plus next_char_len, raw_prev_char_len over
+  BYTE_POS_ADDR).  They now sync and take the rope path unconditionally,
+  so all three arms are deleted along with regex-emacs.c's last
+  BYTE_POS_ADDR site.  These are on the matching path, not a corner.
+- treesit.c's buffer-read callback used to materialize one character
+  into a thread-local slab only when the mirror was current, and
+  otherwise returned a pointer into the gap, which the comment above
+  justifies by saying the range given to tree-sitter need not stay
+  valid.  It now always copies the character out of the rope (BUF_ROPE_BYTE
+  plus buffer_rope_copy_bytes) and never hands out an address inside
+  BEG; the condition and its else arm are gone, so treesit.c has no
+  BUF_BYTE_ADDRESS site.
+
+GET_CHAR_BEFORE_2 is still an unused macro in regex-emacs.c and still
+draws -Wunused-macros.  It has been unused since the engine moved to
+virtual offsets (sections 465-467) and is kept above the rope accessors
+as the reference the offset engine mirrors; this slice does not remove
+it, and the warning is not new.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green (the one regex-emacs.c
+warning is the macro above).  The section 525 suite batch stays
+green: search, regex-emacs 34/34, buffer 443/444 with 1 skip, marker
+4/4, undo 19/19, editfns 33/33, indent 3/3, xdisp 10 of 11, fileio
+15/19, syntax 100/100, casefiddle 11/12, textprop 3/3.  The 49-suite
+sweep keeps the fns external case and the fd-setsize process test
+environment timeout (which fails on this machine's first pass with
+and without the change, and passed on a standalone rerun); thread-
+tests 58/58.  A 30 s mirror-gate soak passes with 51915 operations,
+bad=0, mps-committed 124 Mb, rss 130 Mb.  regexrope, rxfuzz (300
+cases), bmrope, searchrope, replmatchrope, skipsyntaxrope and
+mirrorgate benches report bad=0.  regex-emacs.c and treesit.c compile
+with HAVE_MPS undefined and with -DBYTE_COMBINING_DEBUG.  The tree-
+sitter callback itself is compile-verified only here: treesit-tests
+skips every test in this configuration for the missing grammar.
+
+Files: src/regex-emacs.c, src/treesit.c.
