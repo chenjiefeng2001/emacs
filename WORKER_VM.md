@@ -20402,3 +20402,57 @@ staging, the marker debug counts, and the composite/textconv
 fallbacks.
 
 Files: src/search.c.
+
+### 536. json-insert splices the rope (2026-12-30)
+
+json-insert serialized into jo.buf, then copied the bytes into the gap
+by hand and called insert_from_gap_1 plus adjust_after_insert --
+exactly the staging pair insert_1_both exists to replace.  It now calls
+insert_1_both (jo.buf, inserted, inserted_bytes, 0, false, 0) after
+prepare_to_modify_buffer: that moves and grows the gap, writes the
+bytes, splices and commits the mirror from them, records undo and
+modiff, adjusts markers and intervals and moves point.  The
+before-change prepare stays outside so the unibyte character count is
+computed after the hooks, as before, and the caller then only
+invalidates the caches, signals after-change with the old
+(start, 0, inserted) triple and updates compositions.  json.c has no
+gap reader or writer left, and while the mirror is current no later
+read has to rebuild it from the whole gap.
+
+One observable fix, of the same kind as section 533: the old path
+committed through adjust_after_insert without the inherit step, so
+inserted JSON text kept the surrounding property run.  `insert`, the
+function json-insert is documented to equal, clears the inserted range
+when the buffer has intervals, and insert_1_both does that.  The new
+json-insert/no-inherit test pins the clearing; it fails on the
+soak-tree binary.
+
+Differential: nine values (nil, empty and non-empty vectors, a plist,
+plain and wide-character strings, a 41-element vector, a hash table,
+a 3000-byte string, floats and integers), each inserted at the
+beginning, middle and end of a 48-byte buffer, multibyte and unibyte,
+with the gap at end, start and middle, recording the buffer digest,
+point, length and the after-change triple: 162 cases, all identical,
+plus an undo case and a unibyte raw-UTF-8 case.  The only differing
+line is the property case above.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): make green, no new warnings; json-tests
+28/28, including the section 534 long-input test and the new
+no-inherit test; the section 525 suite batch stays green; the 49-suite
+sweep keeps only the documented fns external weak-key case and the 60 s
+fd-setsize process timeout; thread-tests 58/58; simple-tests 51 of 54
+with three skips, subr-tests 86 of 87, emacs-lisp syntax-tests 27/27;
+a 30 s mirror-gate soak passes with 53805 operations, bad=0; the
+section 528 and 529 bench batches all report bad=0; the gap census
+drops json.c from one site to none, 105 overall to 104; json.c and
+buffer.c compile for MPS, with HAVE_MPS undefined, and with
+-DBYTE_COMBINING_DEBUG (6 of 6).
+
+What the cap still needs: insdel.c's write staging and gap shuffle,
+buffer.c's snapshot copy-out and set-buffer-multibyte count, coding
+destinations, decompress.c's inflate destination, fileio.c read
+staging, the marker debug counts, and the composite/textconv
+fallbacks.
+
+Files: src/json.c, test/src/json-tests.el.

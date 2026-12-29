@@ -106,6 +106,24 @@
             (should (equal (json-parse-buffer) lisp))
             (should (eobp))))))))
 
+(ert-deftest json-insert/no-inherit ()
+  "Inserted JSON text must not inherit the surrounding properties."
+  ;; json-insert is documented as (insert (json-serialize ...)), and
+  ;; insert without inherit clears the range it just inserted.
+  (with-temp-buffer
+    (insert "abcd")
+    (put-text-property (point-min) (point-max) 'prop 'val)
+    (goto-char 3)
+    (json-insert [1 2 3])
+    (should (equal (buffer-string) "ab[1,2,3]cd"))
+    (should (eq (get-text-property 2 'prop) 'val))
+    (let ((pos 3))
+      (while (<= pos 9)
+        (should-not (get-text-property pos 'prop))
+        (setq pos (1+ pos))))
+    (should (eq (get-text-property 10 'prop) 'val))
+    (should (eq (get-text-property 11 'prop) 'val))))
+
 (ert-deftest json-parse-buffer/long-input ()
   "Parsing a buffer must keep going past the first input segment."
   ;; Section 534: values and errors beyond the first 8192-byte segment.

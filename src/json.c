@@ -665,30 +665,28 @@ usage: (json-insert OBJECT &rest ARGS)  */)
   json_serialize (&jo, args[0], nargs - 1, args + 1);
 
   prepare_to_modify_buffer (PT, PT, NULL);
-  move_gap_both (PT, PT_BYTE);
-  if (GAP_SIZE < jo.size)
-    make_gap (jo.size - GAP_SIZE);
-  memcpy (GPT_ADDR, jo.buf, jo.size);
-
-  /* No need to keep allocation beyond this point.  */
-  unbind_to (count, Qnil);
 
   bool ub_buffer = NILP (BVAR (current_buffer, enable_multibyte_characters));
   ptrdiff_t inserted_bytes = jo.size;
   ptrdiff_t inserted = ub_buffer ? jo.size : jo.size - jo.chars_delta;
   eassert (inserted > 0);
 
-  insert_from_gap_1 (inserted, inserted_bytes, false);
-  invalidate_buffer_caches (current_buffer, PT, PT + inserted);
-  adjust_after_insert (PT, PT_BYTE, PT + inserted, PT_BYTE + inserted_bytes,
-		       inserted);
+  /* Section 536: insert through the rope-primary primitive.  It moves
+     the gap, grows it, writes the bytes and commits the mirror from
+     them, so the old insert_from_gap_1 + adjust_after_insert staging
+     (text first written into the gap, then committed there) is gone.
+     The bytes stay readable while insert_1_both copies them; the
+     serialization is released after.  */
+  ptrdiff_t start = PT;
+  insert_1_both (jo.buf, inserted, inserted_bytes, 0, false, 0);
+  unbind_to (count, Qnil);
 
+  invalidate_buffer_caches (current_buffer, start, start + inserted);
   /* Call after-change hooks.  */
-  signal_after_change (PT, 0, inserted);
+  signal_after_change (start, 0, inserted);
 
-  update_compositions (PT, PT, CHECK_BORDER);
-  /* Move point to after the inserted text.  */
-  SET_PT_BOTH (PT + inserted, PT_BYTE + inserted_bytes);
+  update_compositions (start, start, CHECK_BORDER);
+  /* insert_1_both already moved point past the inserted text.  */
 
   return Qnil;
 }
