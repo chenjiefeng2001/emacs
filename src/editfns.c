@@ -1603,51 +1603,22 @@ make_buffer_string_both (ptrdiff_t start, ptrdiff_t start_byte,
 			 ptrdiff_t end, ptrdiff_t end_byte, bool props)
 {
   Lisp_Object result, tem, tem1;
-  ptrdiff_t beg0, end0, beg1, end1, size;
-
-  if (start_byte < GPT_BYTE && GPT_BYTE < end_byte)
-    {
-      /* Two regions, before and after the gap.  */
-      beg0 = start_byte;
-      end0 = GPT_BYTE;
-      beg1 = GPT_BYTE + GAP_SIZE - BEG_BYTE;
-      end1 = end_byte + GAP_SIZE - BEG_BYTE;
-    }
-  else
-    {
-      /* The only region.  */
-      beg0 = start_byte;
-      end0 = end_byte;
-      beg1 = -1;
-      end1 = -1;
-    }
+  /* Section 524: sync the rope before the destination string is
+     allocated.  A rebuild allocates, so under a moving collector it
+     can relocate the text of a live string while the copy is already
+     using its old SDATA; with the rope current, the copy below syncs
+     for free.  */
+  buffer_rope_sync (current_buffer);
 
   if (! NILP (BVAR (current_buffer, enable_multibyte_characters)))
     result = make_uninit_multibyte_string (end - start, end_byte - start_byte);
   else
     result = make_uninit_string (end - start);
 
-  /* Section 357 (M1 wiring): when the rope mirror is
-     already built and current, copy out of it; forcing
-     a build here would tax the hottest substring path
-     (first display of every buffer), so the gap memcpy
-     remains as the fallback.  The copy allocates
-     nothing (cached sync), so SDATA(result) cannot
-     move under it.  */
-  if (current_buffer->text->rope_valid
-      && current_buffer->text->rope_modiff
-           == current_buffer->text->chars_modiff)
-    buffer_rope_copy_bytes (current_buffer,
-			    start_byte - BEG_BYTE,
-			    end_byte - BEG_BYTE,
-			    SDATA (result));
-  else
-    {
-      size = end0 - beg0;
-      memcpy (SDATA (result), BYTE_POS_ADDR (beg0), size);
-      if (beg1 != -1)
-	memcpy (SDATA (result) + size, BEG_ADDR + beg1, end1 - beg1);
-    }
+  /* Section 524: the text comes from the rope, not from a walk over
+     the gap.  */
+  buffer_rope_copy_bytes (current_buffer, start_byte - BEG_BYTE,
+			  end_byte - BEG_BYTE, SDATA (result));
 
   /* If desired, update and copy the text properties.  */
   if (props)
@@ -4756,29 +4727,40 @@ ring.  */)
   len1_byte = end1_byte - start1_byte;
   len2_byte = end2_byte - start2_byte;
 
+  USE_SAFE_ALLOCA;
 #ifdef BYTE_COMBINING_DEBUG
-  if (end1 == start2)
-    {
-      if (count_combining_before (BYTE_POS_ADDR (start2_byte),
-				  len2_byte, start1, start1_byte)
-	  || count_combining_before (BYTE_POS_ADDR (start1_byte),
-				     len1_byte, end2, start2_byte + len2_byte)
-	  || count_combining_after (BYTE_POS_ADDR (start1_byte),
-				    len1_byte, end2, start2_byte + len2_byte))
-	emacs_abort ();
-    }
-  else
-    {
-      if (count_combining_before (BYTE_POS_ADDR (start2_byte),
-				  len2_byte, start1, start1_byte)
-	  || count_combining_before (BYTE_POS_ADDR (start1_byte),
-				     len1_byte, start2, start2_byte)
-	  || count_combining_after (BYTE_POS_ADDR (start2_byte),
-				    len2_byte, end1, start1_byte + len1_byte)
-	  || count_combining_after (BYTE_POS_ADDR (start1_byte),
-				    len1_byte, end2, start2_byte + len2_byte))
-	emacs_abort ();
-    }
+  /* Section 524: count_combining_* read the buffer through the rope,
+     so the region bytes they compare against are copied out of it too
+     (BYTE_POS_ADDR would be the wrong bytes once S3 caps the window).  */
+  {
+    unsigned char *reg1 = SAFE_ALLOCA (len1_byte);
+    unsigned char *reg2 = SAFE_ALLOCA (len2_byte);
+
+    buffer_rope_copy_bytes (current_buffer, start1_byte - BEG_BYTE,
+			    end1_byte - BEG_BYTE, reg1);
+    buffer_rope_copy_bytes (current_buffer, start2_byte - BEG_BYTE,
+			    end2_byte - BEG_BYTE, reg2);
+
+    if (end1 == start2)
+      {
+	if (count_combining_before (reg2, len2_byte, start1, start1_byte)
+	    || count_combining_before (reg1, len1_byte, end2,
+				       start2_byte + len2_byte)
+	    || count_combining_after (reg1, len1_byte, end2,
+				      start2_byte + len2_byte))
+	  emacs_abort ();
+      }
+    else
+      {
+	if (count_combining_before (reg2, len2_byte, start1, start1_byte)
+	    || count_combining_before (reg1, len1_byte, start2, start2_byte)
+	    || count_combining_after (reg2, len2_byte, end1,
+				      start1_byte + len1_byte)
+	    || count_combining_after (reg1, len1_byte, end2,
+				      start2_byte + len2_byte))
+	  emacs_abort ();
+      }
+  }
 #endif
 
   /* The possibilities are:
@@ -4865,12 +4847,15 @@ ring.  */)
       adjust_markers_bytepos (start1, start1_byte, end2, end2_byte, 0);
     }
 
-  USE_SAFE_ALLOCA;
   temp = SAFE_ALLOCA (len2_byte + len_mid_byte + len1_byte);
-  memcpy (temp, BYTE_POS_ADDR (start2_byte), len2_byte);
-  memcpy (temp + len2_byte, BYTE_POS_ADDR (end1_byte), len_mid_byte);
-  memcpy (temp + len2_byte + len_mid_byte,
-	  BYTE_POS_ADDR (start1_byte), len1_byte);
+  buffer_rope_copy_bytes (current_buffer, start2_byte - BEG_BYTE,
+			  start2_byte - BEG_BYTE + len2_byte, temp);
+  buffer_rope_copy_bytes (current_buffer, end1_byte - BEG_BYTE,
+			  end1_byte - BEG_BYTE + len_mid_byte,
+			  temp + len2_byte);
+  buffer_rope_copy_bytes (current_buffer, start1_byte - BEG_BYTE,
+			  start1_byte - BEG_BYTE + len1_byte,
+			  temp + len2_byte + len_mid_byte);
   replace_range_2 (start1, start1_byte, end2, end2_byte,
 		   (const char *) temp, end2 - start1,
 		   len2_byte + len_mid_byte + len1_byte, false);

@@ -792,10 +792,10 @@ int
 count_combining_before (const unsigned char *string, ptrdiff_t length,
 			ptrdiff_t pos, ptrdiff_t pos_byte)
 {
-  int len, combining_bytes;
+  int combining_bytes;
   const unsigned char *p;
 
-  if (NILP (current_buffer->enable_multibyte_characters))
+  if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
     return 0;
 
   /* At first, we can exclude the following cases:
@@ -806,28 +806,21 @@ count_combining_before (const unsigned char *string, ptrdiff_t length,
     return 0;
   if (pos_byte == BEG_BYTE)	/* case (2) */
     return 0;
-  len = 1;
-  /* Section 372 (M1 wiring): scan back over the rope
-     mirror when it is current; gap pointer fallback
-     otherwise (mid-edit callers may have it dropped).  */
-  if (buffer_rope_is_current (current_buffer))
-    {
-      Lisp_Object root = buffer_rope_sync (current_buffer);
-      ptrdiff_t off = pos_byte - 1 - BEG_BYTE;
-      unsigned char lead_byte;
 
-      while (! CHAR_HEAD_P ((lead_byte = rope_byte_at (root, off))))
-	off--, len++;
-      if (! LEADING_CODE_P (lead_byte)) return 0;
-      combining_bytes = BYTES_BY_CHAR_HEAD (lead_byte) - len;
-    }
-  else
-    {
-      p = BYTE_POS_ADDR (pos_byte - 1);
-      while (! CHAR_HEAD_P (*p)) p--, len++;
-      if (! LEADING_CODE_P (*p)) return 0;
-      combining_bytes = BYTES_BY_CHAR_HEAD (*p) - len;
-    }
+  /* Section 524: the preceding bytes are read from the rope mirror,
+     never from a pointer into BEG, so this keeps working when S3 caps
+     the text window.  */
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  ptrdiff_t off = pos_byte - 1 - BEG_BYTE;
+  unsigned char lead_byte;
+  int len = 1;
+
+  while (off > 0 && ! CHAR_HEAD_P (rope_byte_at (root, off)))
+    off--, len++;
+  lead_byte = rope_byte_at (root, off);
+  if (! LEADING_CODE_P (lead_byte)) /* case (3) */
+    return 0;
+  combining_bytes = BYTES_BY_CHAR_HEAD (lead_byte) - len;
   if (combining_bytes <= 0)
     /* The character preceding POS is, complete and no room for
        combining bytes (combining_bytes == 0), or an independent 8-bit
@@ -837,7 +830,7 @@ count_combining_before (const unsigned char *string, ptrdiff_t length,
   /* We have a combination situation.  Count the bytes at STRING that
      may combine.  */
   p = string + 1;
-  while (!CHAR_HEAD_P (*p) && p < string + length)
+  while (p < string + length && !CHAR_HEAD_P (*p))
     p++;
 
   return min (combining_bytes, p - string);
@@ -855,9 +848,8 @@ count_combining_after (const unsigned char *string,
   ptrdiff_t opos_byte = pos_byte;
   ptrdiff_t i;
   ptrdiff_t bytes;
-  unsigned char *bufp;
 
-  if (NILP (current_buffer->enable_multibyte_characters))
+  if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
     return 0;
 
   /* At first, we can exclude the following cases:
@@ -869,50 +861,30 @@ count_combining_after (const unsigned char *string,
     return 0;
   if (pos_byte == Z_BYTE)	/* case (2) */
     return 0;
-  /* Section 372 (M1 wiring): rope reads when the mirror
-     is current, gap reads otherwise (see _before).  */
-  bool use_rope = buffer_rope_is_current (current_buffer);
-  Lisp_Object root = use_rope ? buffer_rope_sync (current_buffer) : Qnil;
 
-  if (use_rope
-      ? CHAR_HEAD_P (rope_byte_at (root, pos_byte - BEG_BYTE))
-      : (bufp = BYTE_POS_ADDR (pos_byte), CHAR_HEAD_P (*bufp)))
+  /* Section 524: POS and the bytes after it are read from the rope
+     mirror, never from a pointer into BEG.  */
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  if (CHAR_HEAD_P (rope_byte_at (root, pos_byte - BEG_BYTE))) /* case (3) */
     return 0;
 
   i = length - 1;
   while (i >= 0 && ! CHAR_HEAD_P (string[i]))
-    {
-      i--;
-    }
+    i--;
   if (i < 0)
     {
       /* All characters in STRING are not character head.  We must
 	 check also preceding bytes at POS.  We are sure that the gap
 	 is at POS.  */
       ptrdiff_t abs_head;
+      ptrdiff_t off = pos_byte - 1 - BEG_BYTE;
 
-      if (use_rope)
-	{
-	  ptrdiff_t off = pos_byte - 1 - BEG_BYTE;
-
-	  while (off >= 0 && ! CHAR_HEAD_P (rope_byte_at (root, off)))
-	    off--;
-	  if (off < 0) return 0;
-	  abs_head = BEG_BYTE + off;
-	  if (!LEADING_CODE_P (rope_byte_at (root, off))) return 0;
-	  bytes = BYTES_BY_CHAR_HEAD (rope_byte_at (root, off));
-	}
-      else
-	{
-	  unsigned char *p = BEG_ADDR;
-	  i = pos_byte - 2;
-	  while (i >= 0 && ! CHAR_HEAD_P (p[i]))
-	    i--;
-	  if (i < 0 || !LEADING_CODE_P (p[i]))
-	    return 0;
-	  abs_head = i + 1;
-	  bytes = BYTES_BY_CHAR_HEAD (p[i]);
-	}
+      while (off >= 0 && ! CHAR_HEAD_P (rope_byte_at (root, off)))
+	off--;
+      if (off < 0) return 0;
+      abs_head = BEG_BYTE + off;
+      if (!LEADING_CODE_P (rope_byte_at (root, off))) return 0;
+      bytes = BYTES_BY_CHAR_HEAD (rope_byte_at (root, off));
       return (bytes <= pos_byte - abs_head + length
 	      ? 0
 	      : bytes - (pos_byte - abs_head + length));
@@ -921,19 +893,15 @@ count_combining_after (const unsigned char *string,
     return 0;
 
   bytes = BYTES_BY_CHAR_HEAD (string[i]) - (length - i);
-  if (use_rope)
-    {
-      /* First byte at POS is known non-head (checked above). */
-      ptrdiff_t off = pos_byte - BEG_BYTE + 1;
+  {
+    /* First byte at POS is known non-head (checked above).  */
+    ptrdiff_t off = pos_byte - BEG_BYTE + 1;
+    ptrdiff_t limit = Z_BYTE - BEG_BYTE;
 
-      while (!CHAR_HEAD_P (rope_byte_at (root, off)))
-	off++;
-      return min (bytes, (BEG_BYTE + off) - opos_byte);
-    }
-  bufp++, pos_byte++;
-  while (!CHAR_HEAD_P (*bufp)) bufp++, pos_byte++;
-
-  return min (bytes, pos_byte - opos_byte);
+    while (off < limit && ! CHAR_HEAD_P (rope_byte_at (root, off)))
+      off++;
+    return min (bytes, (BEG_BYTE + off) - opos_byte);
+  }
 }
 
 #endif
@@ -1929,6 +1897,19 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   if (GAP_SIZE > 0) *(GPT_ADDR) = 0; /* Put an anchor.  */
 
   eassert (GPT <= GPT_BYTE);
+
+  /* Section 524: publish the spliced rope as soon as the gap and the
+     counters hold the new text.  The marker adjustment below reads
+     characters back and forth over the text (next_char_len,
+     prev_char_len), and its starting points need not be char
+     boundaries of the old text.  buffer_rope_is_current cannot catch a
+     leftover pre-change rope on its own here: an equal-size
+     transposition leaves the char and byte totals unchanged, so the
+     stale rope still passes the size test while its bytes decode
+     differently.  The validity stamp and the replay record are still
+     made by buffer_rope_splice_commit below, after CHARS_MODIFF moves.  */
+  if (rope_spliced)
+    current_buffer->text->rope = rope_joined;
 
   /* Adjust markers for the deletion and the insertion.  */
   if (! (nchars_del == 1 && inschars == 1 && nbytes_del == insbytes))

@@ -19727,3 +19727,63 @@ The running 72 h soak binary was not touched by this work (it had
 already aborted; section 522).
 
 Files: src/buffer.h, src/buffer.c, src/bidi.c.
+
+### 524. editfns and combining checks read the rope (2026-12-29)
+
+Section 495's S3 stage removes the last "correct only while the window
+is the whole text" reads.  editfns.c's substring, transpose and
+BYTE_COMBINING_DEBUG copies and insdel.c's two combining-check scans
+all read BEG; none of them does any more:
+
+- count_combining_before/count_combining_after (insdel.c) walk back and
+  forward over the rope through rope_byte_at.  The old shape kept the
+  gap read as the branch for a mirror that was not current; the sync
+  now rebuilds it, so that branch and its BEG_ADDR arithmetic are gone.
+  The functions are compiled only under BYTE_COMBINING_DEBUG (their
+  callers are gated by it), and that flag had not compiled in years: the
+  two NILP checks still read the old
+  current_buffer->enable_multibyte_characters member.  Both now use
+  BVAR, so the flag builds (verified below); the reordering of a bound
+  check in count_combining_before and the added limit in
+  count_combining_after only avoid reading past the text.
+- make_buffer_string_both copies the whole [start_byte, end_byte) range
+  with buffer_rope_copy_bytes.  The gap-segment arithmetic (beg0/end0,
+  beg1/end1, size) and the memcpy fallback are deleted; section 357's
+  "gap memcpy remains as the fallback" no longer holds.  The rope is
+  synced before the destination string is allocated, so a rebuild (which
+  allocates) cannot move SDATA (result) out from under the copy.
+- Ftranspose_regions assembles R2 M R1 from the rope: three
+  buffer_rope_copy_bytes calls into the SAFE_ALLOCA scratch replace the
+  three memcpy from BEG.  The gap is still moved out of the span first,
+  which is harmless and keeps the undo/interval/marker order intact.
+  USE_SAFE_ALLOCA moves above the BYTE_COMBINING_DEBUG block, whose two
+  regions are now copied out of the rope before the checks; the scratch
+  of the splice below it is allocated from the same count.
+- replace_range_2 publishes the spliced rope (current_buffer->text->rope
+  = rope_joined) as soon as the gap and the counters hold the new text,
+  before adjust_markers_for_replace/adjust_markers_bytepos.  This is a
+  section 516 gap: readers reached from the marker adjustment
+  (next_char_len, prev_char_len) walked the pre-change rope while the
+  gap already held the new text.  buffer_rope_is_current could not tell:
+  an equal-size transposition leaves the char and byte totals unchanged,
+  so the stale rope passed the size test.  transpose-regions on "foo"
+  and "baz" with a marker made count_bytes start inside a multibyte
+  character and abort at insdel.c:404 once editfns started (correctly)
+  reaching the splice with a current rope.  The validity stamp and the
+  replay record still come from buffer_rope_splice_commit, after
+  CHARS_MODIFF moves.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green; editfns-tests plus
+buffer-tests 476/0 in 477; editfns-tests 33/33 on its own, including the
+equal-size multibyte transpose with markers that aborted before the
+publish; marker-tests 4/4, search-tests, textprop-tests 3/3, undo-tests
+19/19; the 49-suite sweep keeps only the documented external cases
+(fns-tests-weak-key-removal, and the environment-dependent
+fd-setsize-no-crash timeout in this run); a 30 s mirror-gate soak
+passes with 37008 operations, bad=0, mps-committed 108 Mb, rss 119 Mb;
+editfns.c and insdel.c compile with -DBYTE_COMBINING_DEBUG forced (the
+only way those blocks are ever compiled) and, like buffer.c and bidi.c,
+with HAVE_MPS undefined (classic-GC structure).
+
+Files: src/editfns.c, src/insdel.c, src/buffer.c.

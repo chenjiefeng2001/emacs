@@ -2532,7 +2532,8 @@ buffer_rope_splice_bytes (struct buffer *b, ptrdiff_t charpos,
      for example) must see the pre-change rope, which still matches
      the pre-change gap counters; assigning here would make the
      mirror look non-current and a sync would rebuild from the stale
-     gap, clobbering the splice.  */
+     gap, clobbering the splice.  Section 524 publishes the spliced
+     rope later, once the gap holds the new text.  */
   *joined_ret = joined;
   *middle_ret = middle;
   *inserted_ret = inserted;
