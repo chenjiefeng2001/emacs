@@ -20358,3 +20358,47 @@ counts, and the composite/textconv fallbacks.
 
 Files: src/buffer.c, src/buffer.h, src/json.c,
 test/src/json-tests.el.
+
+### 535. looking-at with an empty region reads the rope (2026-12-29)
+
+looking_at_1 tries a bounded window copy, then, while the mirror is
+current, re_match_2_rope, and only staging the gap when neither
+applies.  Section 459 had put one case ahead of that chain: PT == ZV,
+where the region is empty, the window attempt declines, and the
+engine starts at the very end and can only read backwards.  It built
+a fake two-segment input -- the last min (8, s1) bytes before the gap
+end from the rope, then the real second segment GAP_END_ADDR..ZV --
+because it predates section 468's rope engine.  The rope engine reads
+the same bytes backwards through crdt_rope_biter, so the special case
+is gone and the empty region falls to re_match_2_rope like every
+other region the window declines.  A stale mirror still stages the
+gap, which is the builder's own read until M2.4.
+
+Equivalence was checked by differential rather than argued only: 15
+texts (multibyte, CRLF, embedded newlines, an empty one), 48
+patterns (anchors, word/symbol/syntax boundaries, character classes,
+zero-width and repeated forms, groups and alternation) and six gap
+states (end, start, middle, after the first byte, before the last
+byte, three bytes in), plus narrowed variants -- 5760 cases and 9602
+output lines including match data.  All of it is identical between
+the soak-tree binary, which still runs the section 459 arm, and this
+tree.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): make green, no new warnings;
+search-tests 1/1, regex-emacs-tests 34/34; the section 525 suite
+batch stays green; the 49-suite sweep keeps only the documented fns
+external weak-key case; the section 528 and 529 bench batches all
+report bad=0, including rxfuzz's 300 cases; a 30 s mirror-gate soak
+passes with 42484 operations, bad=0; the gap census drops search.c
+from three sites to two and 106 overall to 105; search.c compiles for
+MPS, with HAVE_MPS undefined, and with -DBYTE_COMBINING_DEBUG (3 of
+3).
+
+What the cap still needs: insdel.c's write staging and gap shuffle,
+buffer.c's snapshot copy-out and set-buffer-multibyte count, coding
+destinations, decompress.c's inflate destination, fileio.c read
+staging, the marker debug counts, and the composite/textconv
+fallbacks.
+
+Files: src/search.c.

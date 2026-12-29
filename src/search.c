@@ -424,45 +424,17 @@ looking_at_1 (Lisp_Object string, bool posix, bool modify_data)
   {
     ptrdiff_t window_result;
 
-    ptrdiff_t s1_now = GPT_BYTE - BEGV_BYTE;
-    ptrdiff_t s2_now = ZV_BYTE - GPT_BYTE;
-
-    if (PT == ZV && buffer_rope_is_current (current_buffer)
-	&& s1_now >= 0 && s2_now >= 0)
-      {
-	/* Section 459: empty looking-at region (PT == ZV).  The engine
-	   starts at the very end and can only read backwards, so a short
-	   prefix of the first segment plus the real second segment
-	   reproduces its view exactly (GET_CHAR_BEFORE_2 crosses from
-	   string2 into string1 through end1), and AT_STRINGS_BEG keeps
-	   its size2-dependent value because size2 is unchanged.  */
-	ptrdiff_t pre = min (8, s1_now);
-	unsigned char ctx[8];
-	Lisp_Object root = buffer_rope_sync (current_buffer);
-
-	for (ptrdiff_t k = 0; k < pre; k++)
-	  ctx[k] = rope_byte_at (root, GPT_BYTE - pre + k - BEG_BYTE);
-	i = re_match_2 (&cache_entry->buf, (char *) ctx, pre,
-			(char *) GAP_END_ADDR, s2_now,
-			pre + s2_now,
-			modify_match_data ? &search_regs : NULL,
-			pre + s2_now);
-	/* Offsets are relative to the fake start (GPT - pre); the caller
-	   adds BEGV_BYTE and expects BEGV-relative offsets.  */
-	if (i >= 0 && modify_match_data)
-	  for (ptrdiff_t k = 0; k < search_regs.num_regs; k++)
-	    {
-	      if (search_regs.start[k] >= 0)
-		search_regs.start[k] += s1_now - pre;
-	      if (search_regs.end[k] >= 0)
-		search_regs.end[k] += s1_now - pre;
-	    }
-      }
-    else if (looking_at_window (&cache_entry->buf, modify_match_data,
+    if (looking_at_window (&cache_entry->buf, modify_match_data,
 			   &window_result))
       i = window_result;
     else if (buffer_rope_is_current (current_buffer))
-      /* Section 468: no gap staging -- the engine reads the mirror.  */
+      /* Section 468: no gap staging -- the engine reads the mirror.
+	 Section 535: an empty region at ZV needs no special case either.
+	 Section 459 staged the last min (8, s1) bytes before the gap end
+	 plus the real second segment, because the engine starts at the
+	 very end and can only read backwards; the rope engine reads the
+	 same bytes backwards from the mirror, and AT_STRINGS_BEG still
+	 compares the start with the end of the accessible region.  */
       i = re_match_2_rope (&cache_entry->buf, PT_BYTE - BEGV_BYTE,
 			   modify_match_data ? &search_regs : NULL,
 			   ZV_BYTE - BEGV_BYTE);
