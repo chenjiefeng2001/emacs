@@ -2423,7 +2423,8 @@ invalidate_buffer_caches (struct buffer *buf, ptrdiff_t start, ptrdiff_t end)
 	     inserted characters start with a newline.  */
 	  ptrdiff_t line_beg = start;
 	  ptrdiff_t start_byte = buf_charpos_to_bytepos (buf, start);
-	  int prev_char = BUF_FETCH_BYTE (buf, start_byte - 1);
+	  /* Section 532: the mirror when it is current for BUF.  */
+	  int prev_char = BUF_ROPE_BYTE (buf, start_byte - 1);
 
 	  if ((start == end) == (prev_char == '\n'))
 	    {

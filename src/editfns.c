@@ -2121,13 +2121,15 @@ a buffer or a string.  But this is deprecated.  */)
 	 comparison dramatically in multibyte buffers.  */
       int *chars_a = (int *) (((uintptr_t) (buffer + 2 * diags) + align_bytes)
 			      & ~align_bytes);
+      /* Section 532: both buffers' characters come from the mirror
+	 when it is current for them.  */
       for (ptrdiff_t i = 0; i < size_a; i++)
-	chars_a[i] = (BUF_FETCH_CHAR_AS_MULTIBYTE
+	chars_a[i] = (BUF_ROPE_CHAR_AS_MULTIBYTE
 		      (a, buf_charpos_to_bytepos (a, min_a + i)));
 
       int *chars_b = chars_a + size_a;
       for (ptrdiff_t i = 0; i < size_b; i++)
-	chars_b[i] = (BUF_FETCH_CHAR_AS_MULTIBYTE
+	chars_b[i] = (BUF_ROPE_CHAR_AS_MULTIBYTE
 		      (b, buf_charpos_to_bytepos (b, min_b + i)));
 
       unsigned char *deletions_insertions = memset (chars_b + size_b, 0,

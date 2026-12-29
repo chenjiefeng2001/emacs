@@ -346,12 +346,13 @@ buf_bytepos_to_charpos (struct buffer *b, ptrdiff_t bytepos)
     return bytepos;
 
   /* Check bytepos is not in the middle of a character.  Section 487:
-     read the byte from the mirror when B is the current buffer.  */
+     read the byte from the mirror; section 532 fixed the current-
+     buffer test to B itself, so another buffer's current mirror serves
+     the read instead of its gap.  */
   eassert (bytepos >= BUF_Z_BYTE (b)
-	   || CHAR_HEAD_P (b == current_buffer
-			   && buffer_rope_is_current (current_buffer)
-			   ? rope_byte_at (buffer_rope_sync (current_buffer),
-					   bytepos - BEG_BYTE)
+	   || CHAR_HEAD_P (buffer_rope_is_current (b)
+			   ? rope_byte_at (buffer_rope_sync (b),
+					   bytepos - BUF_BEG_BYTE (b))
 			   : BUF_FETCH_BYTE (b, bytepos)));
 
   /* Section 490: with the rope mirror current, convert directly

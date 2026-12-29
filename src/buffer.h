@@ -2172,6 +2172,26 @@ BUF_ROPE_CHAR (struct buffer *buf, ptrdiff_t pos, int *lenp)
   return c;
 }
 
+/* Section 532: BUF_FETCH_CHAR_AS_MULTIBYTE semantics -- the mirror when
+   the mirror is current for BUF, the gap otherwise.  A unibyte leaf
+   keeps the raw-byte-to-multibyte mapping of UNIBYTE_TO_CHAR.  */
+INLINE int
+BUF_ROPE_CHAR_AS_MULTIBYTE (struct buffer *buf, ptrdiff_t pos)
+{
+  if (pos < BUF_BEG_BYTE (buf) || pos >= BUF_Z_BYTE (buf))
+    return 0;
+  if (buffer_rope_is_current (buf))
+    {
+      Lisp_Object root = buffer_rope_sync (buf);
+      ptrdiff_t off = pos - BUF_BEG_BYTE (buf);
+
+      if (!NILP (BVAR (buf, enable_multibyte_characters)))
+	return rope_char_at_byte (root, off);
+      return UNIBYTE_TO_CHAR (rope_byte_at (root, off));
+    }
+  return BUF_FETCH_CHAR_AS_MULTIBYTE (buf, pos);
+}
+
 INLINE int
 next_char_len (ptrdiff_t pos_byte)
 {

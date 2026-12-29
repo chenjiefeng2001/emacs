@@ -20163,3 +20163,63 @@ bad=0; search.c compiles with HAVE_MPS undefined, under the
 classic-GC config.h, and with -DBYTE_COMBINING_DEBUG.
 
 Files: src/search.c.
+
+### 532. buffer-parameterized probes read a mirror (2026-12-29)
+
+Section 530 left three probes that read a buffer which need not be the
+current one -- compare_buffer_substrings over its second buffer,
+buf_bytepos_to_charpos and invalidate_buffer_caches -- and section 531's
+census still counted the last of them.  All three now read a mirror:
+
+- buffer.h gains BUF_ROPE_CHAR_AS_MULTIBYTE, the buffer-parameterized
+  form of BUF_FETCH_CHAR_AS_MULTIBYTE: 0 outside BEG_BYTE..Z_BYTE (matching
+  the current-buffer accessors), the buffer's own mirror when that
+  mirror is current, the gap otherwise; a unibyte text keeps the
+  UNIBYTE_TO_CHAR mapping of a gap byte.
+- editfns.c compare_buffer_substrings fills chars_a and chars_b
+  through it, so the second buffer serves the comparison from its own
+  mirror instead of a gap walk.
+- insdel.c invalidate_buffer_caches' previous-character test uses
+  BUF_ROPE_BYTE, which section 488 already made mirror-first; START >
+  BUF_BEG puts START_BYTE - 1 inside the text, where the rope yields the
+  real byte.
+- marker.c buf_bytepos_to_charpos's assertion tested
+  `b == current_buffer && buffer_rope_is_current (current_buffer)` and
+  subtracted the current buffer's BEG_BYTE; it now tests
+  buffer_rope_is_current (b) and subtracts BUF_BEG_BYTE (b), so a
+  non-current buffer's own current mirror serves the read.
+
+None of these paths can force a build in the middle of an edit:
+buffer_rope_is_current only compares rope_modiff with chars_modiff and
+the mirror's character and byte spans with BUF_BEG and BUF_Z, and a
+stale or absent mirror falls back to the gap exactly as before, so text
+in a half-applied change is read the same way it was.
+
+The fifteen-suite gap census is now empty: the single site section 531
+listed, 81 reads in invalidate_buffer_caches, is gone, and no C suite
+reads the gap while a mirror for the same buffer is current.
+
+The cap still needs, in order, the write staging in insdel.c (GPT_ADDR
+and the copy_text destinations) and the BEG_ADDR gap shuffle; then
+coding.c, fileio.c's staging, fns.c's sha1 over BUF_BEG_ADDR and
+BUF_GAP_END_ADDR, json.c, decompress.c and buffer.c's
+rope_copy_buffer_bytes memcpys; and looking_at_1's deferred arms.  A
+mirror read for a buffer that may not be current is now the general
+pattern, so those conversions no longer need to sync mid-edit.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green, no new warnings (only
+the pre-existing unused variable i in editfns.c); the section 525 suite
+batch stays green (search 1/1, regex-emacs 34/34, buffer 443/444 one
+skip, marker 4/4, undo 19/19, editfns 33/33, indent 3/3, xdisp 10 of 11,
+fileio 15/19, syntax 100/100, casefiddle 11/12, textprop 3/3); the
+49-suite sweep keeps the documented fns external case and the fd-setsize
+process timeout, with thread-tests 58/58; simple-tests 51 of 54 with
+three skips, subr-tests 86 of 87, emacs-lisp syntax-tests 27/27; a 30 s
+mirror-gate soak passes with 64025 operations, bad=0, mps-committed
+140 Mb, rss 153 Mb; the section 528 and 529 bench batches all report
+bad=0; editfns.c, insdel.c and marker.c compile with HAVE_MPS undefined,
+under the classic-GC config.h, and with -DBYTE_COMBINING_DEBUG
+(9 of 9 checks rc=0).
+
+Files: src/buffer.h, src/editfns.c, src/insdel.c, src/marker.c.
