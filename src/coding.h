@@ -425,6 +425,13 @@ struct coding_system
      buffer rather than in `dst_object'.  */
   bool_bf raw_destination : 1;
 
+  /* Section 542: the decoded buffer output is staged in a coding-owned
+     span (the `destination' member, grown by coding_alloc_by_realloc)
+     instead of the buffer's gap.  Set by decode_coding when the
+     destination is a buffer distinct from the source, and cleared when
+     the staging span is freed.  */
+  bool_bf dst_scratch : 1;
+
   /* Section 496 (S2.1): materialized source span (a unibyte string
      holding raw buffer bytes), owned by this coding system and
      reclaimed by GC.  See coding_set_source.  */

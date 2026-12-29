@@ -984,6 +984,11 @@ coding_change_source (struct coding_system *coding)
 static void
 coding_set_destination (struct coding_system *coding)
 {
+  if (coding->dst_scratch)
+    /* Section 542: the staging span is the destination; it is grown by
+       alloc_destination/realloc, never by the buffer's gap.  */
+    return;
+
   if (BUFFERP (coding->dst_object))
     {
       if (BUFFERP (coding->src_object) && coding->src_pos < 0)
@@ -1065,9 +1070,16 @@ alloc_destination (struct coding_system *coding, ptrdiff_t nbytes,
 
   if (BUFFERP (coding->dst_object))
     {
-      struct buffer *buf = XBUFFER (coding->dst_object);
+      if (coding->dst_scratch)
+	/* Section 542: grow the coding-owned staging span.  */
+	coding_alloc_by_realloc (coding, nbytes);
+      else
+	{
+	  struct buffer *buf = XBUFFER (coding->dst_object);
 
-      coding_alloc_by_making_gap (coding, dst - BUF_GPT_ADDR (buf), nbytes);
+	  coding_alloc_by_making_gap (coding, dst - BUF_GPT_ADDR (buf),
+				      nbytes);
+	}
     }
   else
     coding_alloc_by_realloc (coding, nbytes);
@@ -5761,6 +5773,7 @@ setup_coding_system (Lisp_Object coding_system, struct coding_system *coding)
   coding->default_char = XFIXNUM (CODING_ATTR_DEFAULT_CHAR (attrs));
   coding->carryover_bytes = 0;
   coding->raw_destination = 0;
+  coding->dst_scratch = 0;
   coding->source_string = Qnil;
   coding->insert_before_markers = 0;
 
@@ -7291,8 +7304,17 @@ produce_chars (struct coding_system *coding, Lisp_Object translation_table,
 
   produced = dst - (coding->destination + coding->produced);
   if (BUFFERP (coding->dst_object) && produced_chars > 0)
-    insert_from_gap (produced_chars, produced, 0,
-		     coding->insert_before_markers);
+    {
+      if (coding->dst_scratch)
+	/* Section 542: the new bytes are in the staging span, starting
+	   where this call began writing.  */
+	insert_from_gap_source (produced_chars, produced,
+				coding->destination + coding->produced,
+				coding->insert_before_markers);
+      else
+	insert_from_gap (produced_chars, produced, 0,
+			 coding->insert_before_markers);
+    }
   coding->produced += produced;
   coding->produced_char += produced_chars;
   return carryover;
@@ -7433,8 +7455,19 @@ produce_annotation (struct coding_system *coding, ptrdiff_t pos)
    CODING->dst_object.
 */
 
+/* Section 542: free the coding-owned staging span through the address
+   of CODING->destination, so a realloc that moved the span is still
+   released and a non-local exit out of decode_coding cannot leak it.  */
 static void
-decode_coding (struct coding_system *coding)
+free_coding_scratch (void *p)
+{
+  unsigned char **dest = p;
+  xfree (*dest);
+  *dest = NULL;
+}
+
+static void
+decode_coding (struct coding_system *coding, bool stage_output)
 {
   Lisp_Object attrs;
   Lisp_Object undo_list;
@@ -7478,6 +7511,26 @@ decode_coding (struct coding_system *coding)
   coding->produced = coding->produced_char = 0;
   coding->chars_at_source = 0;
   record_conversion_result (coding, CODING_RESULT_SUCCESS);
+
+  /* Section 542: stage buffer output in a coding-owned span.  The
+     source and destination are never the same buffer at this point
+     (in-place conversion replaces the source by a string), so the
+     gap-overlap paths in produce_chars cannot apply.  STAGE_OUTPUT is
+     false only for the C-buffer result path (original dst_object Qnil),
+     which keeps its established destination handling.  The span starts
+     one byte long and grows by coding_alloc_by_realloc.  */
+  coding->dst_scratch = (stage_output
+			 && BUFFERP (coding->dst_object)
+			 && !EQ (coding->src_object, coding->dst_object));
+  if (coding->dst_scratch)
+    {
+      coding->destination = xmalloc (1);
+      coding->dst_bytes = 1;
+      /* The handler addresses the field, not the pointer value, so it
+	 still frees a span that a later realloc moved.  */
+      record_unwind_protect_ptr (free_coding_scratch,
+				 &coding->destination);
+    }
 
   ALLOC_CONVERSION_WORK_AREA (coding, coding->src_bytes);
 
@@ -7582,6 +7635,14 @@ decode_coding (struct coding_system *coding)
     {
       bset_undo_list (current_buffer, undo_list);
       record_insert (coding->dst_pos, coding->produced_char);
+    }
+
+  /* Section 542: the bytes now live in the buffer's rope.  The staging
+     span is released by the unwind handler recorded in the prologue.  */
+  if (coding->dst_scratch)
+    {
+      coding->dst_scratch = 0;
+      coding->dst_bytes = 0;
     }
 
   SAFE_FREE_UNBIND_TO (count, Qnil);
@@ -8030,7 +8091,7 @@ decode_coding_string_to_buffer (struct coding_system *coding,
   code_conversion_save (0, 0);
   coding->mode |= CODING_MODE_LAST_BLOCK;
   current_buffer->text->inhibit_shrinking = 1;
-  decode_coding (coding);
+  decode_coding (coding, true);
   current_buffer->text->inhibit_shrinking = 0;
 
   if (! NILP (CODING_ATTR_POST_READ (attrs)))
@@ -8189,7 +8250,7 @@ decode_coding_object (struct coding_system *coding,
       coding->dst_multibyte = 1;
     }
 
-  decode_coding (coding);
+  decode_coding (coding, !NILP (dst_object));
 
   if (BUFFERP (coding->dst_object))
     {

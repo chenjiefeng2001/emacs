@@ -1345,6 +1345,25 @@ insert_from_gap (ptrdiff_t nchars, ptrdiff_t nbytes, bool text_at_gap_tail,
 
   check_markers ();
 }
+
+/* Section 542: insert NCHARS characters / NBYTES bytes staged at SRC
+   into the current buffer at the gap, with the same undoing, point,
+   marker and interval behaviour as insert_from_gap.  The batch is
+   copied into the gap, grown only for this batch, so the buffer's
+   contiguous window never has to hold the whole decoded output.  This
+   keeps the direct gap write in the insert engine, so the coding layer
+   only hands over a coding-owned span.  */
+void
+insert_from_gap_source (ptrdiff_t nchars, ptrdiff_t nbytes,
+			const unsigned char *src, bool before_markers)
+{
+  if (nchars <= 0)
+    return;
+  if (GAP_SIZE < nbytes)
+    make_gap (nbytes - GAP_SIZE);
+  memcpy (GPT_ADDR, src, nbytes);
+  insert_from_gap (nchars, nbytes, false, before_markers);
+}
 
 /* Insert text from BUF, NCHARS characters starting at CHARPOS, into the
    current buffer.  If the text in BUF has properties, they are absorbed

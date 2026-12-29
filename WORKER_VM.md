@@ -20756,3 +20756,78 @@ the gap census drops one site, 101 overall to 100; the section 540
 GC decode stress still passes 200 decodes with bad=0.
 
 Files: src/fileio.c, src/buffer.c, src/buffer.h.
+
+### 542. Coding decode stages buffer output in an owned span (2026-12-30)
+
+decode_coding grew its destination inside the destination buffer's
+gap: coding_set_destination pointed destination at BUF_GPT_ADDR, and
+alloc_destination enlarged the gap through
+coding_alloc_by_making_gap, so the buffer's contiguous text and gap
+had to hold the whole decoded output before each produce_chars batch
+was committed.  For a buffer destination whose source is a different
+object -- which is every decode, because in-place conversion replaces
+the source by a deleted-text string (section 498) -- the output is
+now staged in a coding-owned span instead.  The span is the existing
+destination/dst_bytes pair, grown by coding_alloc_by_realloc:
+coding_set_destination returns early in scratch mode, and
+alloc_destination reallocs the span instead of the gap.
+
+A new dst_scratch bit in struct coding_system records the mode for
+the call.  decode_coding takes a stage_output flag: its two callers
+pass true for decode_coding_string_to_buffer (the insert-file-
+contents staging path) and !NILP(dst_object) for decode_coding_object,
+so the C-buffer result path with an original Qnil destination (the
+keyboard decoding path and any other Qnil caller) keeps its
+established handling.
+The span starts one byte long and is released by an unwind handler
+that addresses coding->destination, so a realloc that moved it and
+a non-local exit out of decode_coding both free it.
+
+produce_chars still commits once per call, now through the new
+insert_from_gap_source in insdel.c: it copies one batch (at most the
+charbuf capacity, so about 64 KB of output) into a gap grown only for
+that batch and then calls insert_from_gap, so the undoing, marker,
+interval and point behaviour is exactly the old one.  decode_eol and
+the final record_insert still see all output in the buffer, and no
+caller reads coding->destination for a buffer result.  Encode and its
+raw_destination path, and the two utf-8 converter fast paths that
+write a buffer gap directly, are not converted in this slice.
+
+Differential: the section 539 binary (/home/chenjiefeng/s539-new,
+the last build with the gap destination; sections 540 and 541 do not
+change decode output) against this build.  The small probe covers 4
+fixtures times 13 codings times 5 shapes (string decode,
+decode-coding-region into the region and into another buffer,
+insert-file-contents, and replace), plus 40 deterministic 3000-byte
+byte fuzz cases for all 13 codings: 781 output lines, of which 520
+are fuzz decodes, all identical, 0 errors and 0 differing lines.  The
+large probe covers 4 fixtures of about 1.2 million characters, 9
+codings and 4 shapes (file, region, string, replace): 145 lines,
+all identical.
+
+Instrumented build (temporary, removed and cleanly rebuilt): one
+1,555,870-character UTF-8 insert-file-contents took the scratch path
+in 5 of 5 decode calls and committed 99 batches of 492 to 76784
+bytes; the largest gap it ever grew to was 78784 bytes, i.e. about
+one batch, not the whole output, and the clean rebuild reproduces
+the same content SHA1 (5230d79e36f04b88bbb4b4e22815b0ccbcd1d1c8).
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make green, with
+only the two pre-existing coding.c warnings; coding.c and insdel.c
+compile for MPS, with HAVE_MPS undefined, and with
+-DBYTE_COMBINING_DEBUG, and igc.c for MPS (7 of 7); the struct checks
+pass 3 of 3 against the working-tree headers, with the coding_system
+pin updated 17716EED21 to 4573DFA08C (the only one of 47 pins that
+changed; the new field is a plain bit flag with no GC pointer, so
+scan_coding_system is unchanged); fileio tests 19 of 23 expected, 0
+unexpected, 4 skipped; coding 9/9, json 28/28, thread 58/58; simple
+51 of 54 three skipped, subr 86 of 87, emacs-lisp syntax 27/27; the
+section 525 batch 12 of 12; a 30 s mirror-gate soak passes with 32358
+operations, bad=0; the section 528 bench batch (15) and the section
+529 batch (7) all report bad=0; the gap census rises one site, 100 to
+101, the batch staging write now being the single direct gap access
+in insert_from_gap_source; the section 540 GC decode stress still
+passes 200 decodes with bad=0.
+
+Files: src/coding.c, src/coding.h, src/insdel.c, src/lisp.h,
+src/igc.c.

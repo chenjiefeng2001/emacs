@@ -202,7 +202,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Mutex_744F44A86D
 #  error "struct Lisp_Mutex changed"
 # endif
-# ifndef HASH_coding_system_17716EED21
+# ifndef HASH_coding_system_4573DFA08C
 #  error "struct coding_system changed"
 # endif
 # ifndef HASH_terminal_19777CD1E0
