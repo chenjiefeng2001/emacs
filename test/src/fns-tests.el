@@ -1722,7 +1722,22 @@
     (insert "123\n")
     (goto-char (point-max))
     (insert "fóo")
-    (should (approx-equal (buffer-line-statistics) '(1002 50 49.9)))))
+    (should (approx-equal (buffer-line-statistics) '(1002 50 49.9))))
+  ;; Section 533: a line that the gap splits is measured once, exactly
+  ;; like a line it does not split; the old two-segment walk reported
+  ;; (2 8 5.0) here.
+  (with-temp-buffer
+    (insert "aa\nbbbbbbbb\ncc")
+    (goto-char 6)
+    (insert "X")
+    (delete-char -1)
+    (should (approx-equal (buffer-line-statistics) '(3 8 4.0))))
+  (with-temp-buffer
+    (insert "éé\nüüüüüüüü\nç")
+    (goto-char 5)
+    (insert "X")
+    (delete-char -1)
+    (should (approx-equal (buffer-line-statistics) '(3 16 7.33)))))
 
 (ert-deftest test-line-number-at-position ()
   (with-temp-buffer

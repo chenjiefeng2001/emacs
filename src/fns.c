@@ -7273,6 +7273,72 @@ of the other hash types instead, e.g. sha256 or sha512.  */)
   return secure_hash (algorithm, object, start, end, Qnil, Qnil, binary);
 }
 
+/* Section 533: walk B's synced rope over the byte range [FROM, TO),
+   calling FN once per contiguous leaf chunk.  FN must be a pure
+   consumer -- no Lisp, no allocation -- because the chunk points into
+   the leaf's string data.  */
+static void
+rope_walk_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to,
+		 void (*fn) (const unsigned char *, ptrdiff_t, void *),
+		 void *arg)
+{
+  Lisp_Object root = buffer_rope_sync (b);
+  eassert (0 <= from && from <= to && to <= BUF_Z_BYTE (b) - BUF_BEG_BYTE (b));
+  if (from >= to)
+    return;
+  struct crdt_rope_biter it = { .root = root, .total = to };
+  crdt_rope_biter_seek (&it, from);
+  for (ptrdiff_t pos = from; pos < to; )
+    {
+      ptrdiff_t leaf_end = it.leaf_start + SBYTES (it.leaf);
+      if (leaf_end > to)
+	leaf_end = to;
+      eassert (pos < leaf_end);
+      fn (SDATA (it.leaf) + (pos - it.leaf_start), leaf_end - pos, arg);
+      pos = leaf_end;
+      if (pos < to)
+	crdt_rope_biter_seek (&it, pos);
+    }
+}
+
+static void
+sha1_walk_chunk (const unsigned char *p, ptrdiff_t n, void *arg)
+{
+  sha1_process_bytes (p, n, arg);
+}
+
+struct line_stats
+{
+  ptrdiff_t lines;
+  ptrdiff_t longest;
+  ptrdiff_t current;   /* bytes since the last newline */
+  double mean;
+};
+
+static void
+line_stats_walk_chunk (const unsigned char *p, ptrdiff_t n, void *arg)
+{
+  struct line_stats *s = arg;
+  ptrdiff_t pos = 0;
+
+  while (pos < n)
+    {
+      const unsigned char *nl = memchr (p + pos, '\n', n - pos);
+      if (nl == NULL)
+	{
+	  s->current += n - pos;
+	  return;
+	}
+      ptrdiff_t len = s->current + (nl - (p + pos));
+      s->current = 0;
+      if (len > s->longest)
+	s->longest = len;
+      s->lines++;
+      s->mean += (len - s->mean) / s->lines;
+      pos = nl - p + 1;
+    }
+}
+
 DEFUN ("buffer-hash", Fbuffer_hash, Sbuffer_hash, 0, 1, 0,
        doc: /* Return a hash of the contents of BUFFER-OR-NAME.
 This hash is performed on the raw internal format of the buffer,
@@ -7301,17 +7367,10 @@ It should not be used for anything security-related.  See
   b = XBUFFER (buffer);
   sha1_init_ctx (&ctx);
 
-  /* Process the first part of the buffer. */
-  sha1_process_bytes (BUF_BEG_ADDR (b),
-		      BUF_GPT_BYTE (b) - BUF_BEG_BYTE (b),
-		      &ctx);
-
-  /* If the gap is before the end of the buffer, process the last half
-     of the buffer. */
-  if (BUF_GPT_BYTE (b) < BUF_Z_BYTE (b))
-    sha1_process_bytes (BUF_GAP_END_ADDR (b),
-			BUF_Z_ADDR (b) - BUF_GAP_END_ADDR (b),
-			&ctx);
+  /* Section 533: hash the whole text from the mirror; the two gap
+     segments are gone.  A stale or absent mirror is built once here.  */
+  rope_walk_bytes (b, 0, BUF_Z_BYTE (b) - BUF_BEG_BYTE (b),
+		   sha1_walk_chunk, &ctx);
 
   Lisp_Object digest = make_uninit_string (SHA1_DIGEST_SIZE * 2);
   sha1_finish_ctx (&ctx, SSDATA (digest));
@@ -7328,8 +7387,6 @@ characters.  */ )
   (Lisp_Object buffer_or_name)
 {
   Lisp_Object buffer;
-  ptrdiff_t lines = 0, longest = 0;
-  double mean = 0;
   struct buffer *b;
 
   if (NILP (buffer_or_name))
@@ -7341,65 +7398,24 @@ characters.  */ )
 
   b = XBUFFER (buffer);
 
-  unsigned char *start = BUF_BEG_ADDR (b);
-  ptrdiff_t area = BUF_GPT_BYTE (b) - BUF_BEG_BYTE (b), pre_gap = 0;
+  struct line_stats stats = { 0, 0, 0, 0.0 };
 
-  /* Process the first part of the buffer. */
-  while (area > 0)
+  /* Section 533: the text is one run from the mirror, so a line that
+     the gap splits is measured once, exactly like a line it does not
+     split.  The old two-segment walk subtracted PRE_GAP twice, so the
+     answer depended on where the gap sat.  */
+  rope_walk_bytes (b, 0, BUF_Z_BYTE (b) - BUF_BEG_BYTE (b),
+		   line_stats_walk_chunk, &stats);
+  if (stats.current > 0)
     {
-      unsigned char *n = memchr (start, '\n', area);
-
-      if (n)
-	{
-	  ptrdiff_t this_line = n - start;
-	  if (this_line > longest)
-	    longest = this_line;
-	  lines++;
-	  /* Blame Knuth. */
-	  mean = mean + (this_line - mean) / lines;
-	  area = area - this_line - 1;
-	  start += this_line + 1;
-	}
-      else
-	{
-	  /* Didn't have a newline here, so save the rest for the
-	     post-gap calculation. */
-	  pre_gap = area;
-	  area = 0;
-	}
+      if (stats.current > stats.longest)
+	stats.longest = stats.current;
+      stats.lines++;
+      stats.mean += (stats.current - stats.mean) / stats.lines;
     }
 
-  /* If the gap is before the end of the buffer, process the last half
-     of the buffer. */
-  if (BUF_GPT_BYTE (b) < BUF_Z_BYTE (b))
-    {
-      start = BUF_GAP_END_ADDR (b);
-      area = BUF_Z_ADDR (b) - BUF_GAP_END_ADDR (b);
-
-      while (area > 0)
-	{
-	  unsigned char *n = memchr (start, '\n', area);
-	  ptrdiff_t this_line = n? n - start + pre_gap: area + pre_gap;
-
-	  if (this_line > longest)
-	    longest = this_line;
-	  lines++;
-	  /* Blame Knuth again. */
-	  mean = mean + (this_line - mean) / lines;
-	  area = area - this_line - 1;
-	  start += this_line + 1;
-	  pre_gap = 0;
-	}
-    }
-  else if (pre_gap > 0)
-    {
-      if (pre_gap > longest)
-	longest = pre_gap;
-      lines++;
-      mean = mean + (pre_gap - mean) / lines;
-    }
-
-  return list3 (make_int (lines), make_int (longest), make_float (mean));
+  return list3 (make_int (stats.lines), make_int (stats.longest),
+		make_float (stats.mean));
 }
 
 DEFUN ("string-search", Fstring_search, Sstring_search, 2, 3, 0,

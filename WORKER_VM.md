@@ -20223,3 +20223,64 @@ under the classic-GC config.h, and with -DBYTE_COMBINING_DEBUG
 (9 of 9 checks rc=0).
 
 Files: src/buffer.h, src/editfns.c, src/insdel.c, src/marker.c.
+
+### 533. buffer-hash and line statistics read the rope (2026-12-29)
+
+Two whole-buffer readers in fns.c still walked the gap: buffer-hash fed
+sha1 the [BEG,GPT) and [GAP_END,Z) segments, and line statistics ran
+memchr over the same two segments with a PRE_GAP carry.  Both now walk
+the synced rope leaf by leaf through a local rope_walk_bytes helper
+(crdt_rope_biter), which hands each contiguous leaf chunk to a small
+callback -- sha1_process_bytes, or a newline scanner.  No bytes are
+copied, and neither callback allocates or runs Lisp, so the leaf's
+string data stays put while the chunk is consumed.  The range is
+[BEG_BYTE, Z_BYTE) either way, so narrowing still does not matter.
+
+buffer-hash returns byte-for-byte the same digest: the chunks arrive in
+text order and cover the same bytes.  A mirror that is not current is
+built once, the same cost section 525 accepted for a mirror read; hashing
+runs from Lisp after the change has committed, not inside an edit.
+
+Line statistics changes value, deliberately.  The old two-segment walk
+did `area -= this_line + 1` where THIS_LINE already carried PRE_GAP, so
+it skipped PRE_GAP bytes twice whenever the gap split a line: the
+answer depended on where the gap sat.  With one rope run a split line is
+measured once, exactly like a line the gap does not split.  For
+"aa\nbbbbbbbb\ncc" with the gap inside the long line the old binary
+reports (2 8 5.0) and the new one (3 8 4.0) -- the values it already
+reported with the gap at the end; the multibyte probe (2 16 10.0)
+becomes (3 16 7.33).  Two regression cases pin this in
+test-buffer-line-stats-gap, and the updated test fails on the
+soak-tree binary.
+
+The differential probe builds 120 random buffers (multibyte and unibyte,
+tabs, newlines, Hebrew, ideographic space, random narrowing), hashes
+each and takes its statistics with the gap at the end, moves the gap to
+a random position without changing text, and repeats; it also hashes 30
+buffers that are not current.  Every buffer-hash and every gap-at-end
+statistics line is identical between the soak-tree and this tree.  The
+soak-tree reports 55 gap-dependent statistics results and 0
+gap-dependent hashes; this tree reports none of either, and its two
+hash answers per case are always equal.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green, no new warnings; the
+section 525 suite batch stays green (search 1/1, regex-emacs 34/34,
+buffer 443/444 one skip, marker 4/4, undo 19/19, editfns 33/33, indent
+3/3, xdisp 10 of 11, fileio 15/19, syntax 100/100, casefiddle 11/12,
+textprop 3/3); the 49-suite sweep keeps only the documented fns
+external weak-key case (fns 97 of 100 with two skips, the two new
+cases counted as expected); thread-tests 58/58; simple-tests 51 of 54
+with three skips, subr-tests 86 of 87, emacs-lisp syntax-tests 27/27; a
+30 s mirror-gate soak passes with 32259 operations, bad=0,
+mps-committed 88 Mb, rss 98 Mb; the section 528 and 529 bench batches
+all report bad=0; the gap census drops fns.c from six sites to none
+(110 remaining overall); fns.c compiles with HAVE_MPS undefined, under
+the classic-GC config.h, and with -DBYTE_COMBINING_DEBUG (3 of 3).
+
+What the cap still needs: insdel.c's write staging and gap shuffle,
+buffer.c's snapshot copy-out and set-buffer-multibyte count, coding
+destinations, json.c and decompress.c staging, fileio.c read staging.
+fns.c no longer has a gap reader.
+
+Files: src/fns.c, test/src/fns-tests.el.
