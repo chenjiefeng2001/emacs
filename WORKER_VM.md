@@ -19641,3 +19641,32 @@ operations, bad=0, BRIDGES=0); classic-GC Checking compiles.  The
 running 72 h soak binary was not touched.
 
 Files: src/buffer.c, test/src/buffer-tests.el.
+
+### 522. 72h soak attempt 3 aborted in MPS LockClaim (2026-12-29)
+
+The 72 h soak launched 2026-12-27 03:56 (wrapper marker in
+soak_72h_wrapper.log; binary /home/chenjiefeng/emacs-fresh/src/emacs,
+the section 516 tree) aborted on 2026-12-29 01:48 after 45 h 52 min.
+Stderr capture was in place this time, so the assertion is known:
+
+  ../mps/code/lockix.c:127: Emacs fatal error: assertion failed: res == 0
+
+lockix.c:127 is LockClaim: pthread_mutex_lock returned nonzero.  That
+is EDEADLK if the arena lock is claimed recursively (a nested
+ArenaEnter reached from a callback) or EINVAL if the mutex was
+destroyed or overwritten.  dmesg records SIGABRT (signal 6) for
+pid 943491, the soak process, and WSL's crash capture leaves no
+readable core.  The wrapper log has a start marker but no end marker,
+so this was an abort, not a completed run.
+
+No verdict: the 72 h gate has still not passed.  Attempts so far:
+3.9 h (section 504, MPS arena assertion), 14.5 h (section 515,
+message lost), 45.8 h (this one).  A fourth attempt should wait until
+the LockClaim failure is explained, because a recursive or clobbered
+arena lock is a corruption symptom, not a duration effect.
+
+The binary was rebuilt at 02:37 the same morning, so the artifact no
+longer exists; the tree it was built from is still in
+/home/chenjiefeng/emacs-fresh (src/buffer.c dated 2026-12-27 03:43).
+
+Files: none (verification record).
