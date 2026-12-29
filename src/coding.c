@@ -985,8 +985,8 @@ static void
 coding_set_destination (struct coding_system *coding)
 {
   if (coding->dst_scratch)
-    /* Section 542: the staging span is the destination; it is grown by
-       alloc_destination/realloc, never by the buffer's gap.  */
+    /* Sections 542/543: the staging span is the destination; it is
+       grown by alloc_destination/realloc, never by the buffer's gap.  */
     return;
 
   if (BUFFERP (coding->dst_object))
@@ -1071,7 +1071,7 @@ alloc_destination (struct coding_system *coding, ptrdiff_t nbytes,
   if (BUFFERP (coding->dst_object))
     {
       if (coding->dst_scratch)
-	/* Section 542: grow the coding-owned staging span.  */
+	/* Sections 542/543: grow the coding-owned staging span.  */
 	coding_alloc_by_realloc (coding, nbytes);
       else
 	{
@@ -7455,9 +7455,10 @@ produce_annotation (struct coding_system *coding, ptrdiff_t pos)
    CODING->dst_object.
 */
 
-/* Section 542: free the coding-owned staging span through the address
-   of CODING->destination, so a realloc that moved the span is still
-   released and a non-local exit out of decode_coding cannot leak it.  */
+/* Sections 542/543: free the coding-owned staging span through the
+   address of CODING->destination, so a realloc that moved the span is
+   still released and a non-local exit out of decode_coding or
+   encode_coding cannot leak it.  */
 static void
 free_coding_scratch (void *p)
 {
@@ -7921,6 +7922,9 @@ encode_coding (struct coding_system *coding)
   Lisp_Object translation_table;
   int max_lookup;
   struct ccl_spec cclspec;
+  ptrdiff_t bytes_done = 0;
+  modiff_count saved_modiff = 0, saved_chars_modiff = 0;
+  specpdl_ref count = SPECPDL_INDEX ();
 
   USE_SAFE_ALLOCA;
 
@@ -7941,6 +7945,29 @@ encode_coding (struct coding_system *coding)
   coding->produced = coding->produced_char = 0;
   record_conversion_result (coding, CODING_RESULT_SUCCESS);
 
+  /* Section 543: stage buffer output in a coding-owned span, as decode
+     does (section 542).  Every encode into a buffer has a source that is
+     not that buffer: in-place conversion replaces the source with the
+     deleted text first (section 498).  The span starts one byte long and
+     grows by realloc; the unwind handler addresses the field, so a
+     realloc move or a non-local exit cannot leak it.  */
+  coding->dst_scratch = (BUFFERP (coding->dst_object)
+			 && !EQ (coding->src_object, coding->dst_object));
+  if (coding->dst_scratch)
+    {
+      coding->destination = xmalloc (1);
+      coding->dst_bytes = 1;
+      record_unwind_protect_ptr (free_coding_scratch,
+				 &coding->destination);
+      /* Section 543: remember the counters the buffer had before the
+	 first batch.  The commits below each charge one modification
+	 count; the epilogue puts the counters back and charges one for
+	 the whole output, which is what the single end-of-buffer commit
+	 charged before this section.  */
+      saved_modiff = MODIFF;
+      saved_chars_modiff = CHARS_MODIFF;
+    }
+
   ALLOC_CONVERSION_WORK_AREA (coding, coding->src_chars);
 
   if (coding->encoder == encode_coding_ccl)
@@ -7957,15 +7984,55 @@ encode_coding (struct coding_system *coding)
     unsigned saved_mode = coding->mode;
     if (coding->consumed_char < coding->src_chars)
       coding->mode &= ~CODING_MODE_LAST_BLOCK;
+    ptrdiff_t chars_before = coding->produced_char;
     (*(coding->encoder)) (coding);
     coding->mode = saved_mode;
+    if (coding->dst_scratch)
+      {
+	/* Section 543: commit this batch through the insert engine, so
+	   the buffer's gap only ever grows for one batch, not for the
+	   whole encoded output.  Consecutive commits at contiguous
+	   positions still merge into one undo record.  */
+	ptrdiff_t chars = coding->produced_char - chars_before;
+
+	if (chars > 0)
+	  insert_from_gap_source (chars, coding->produced,
+				  coding->destination,
+				  coding->insert_before_markers);
+	bytes_done += coding->produced;
+	coding->produced = 0;
+      }
   } while (coding->consumed_char < coding->src_chars);
 
-  if (BUFFERP (coding->dst_object) && coding->produced_char > 0)
+  if (coding->dst_scratch)
+    {
+      /* Charge one modification count for the whole output, as one
+	 final commit would have (modiff_incr is logarithmic in the
+	 length).  Nothing can run Lisp inside the loop, so the only
+	 increments undone here are this section's commits.  Do not
+	 restamp the mirror: the gap commits above do not themselves
+	 splice the rope, so the mirror still holds the pre-encode text
+	 and may even have the same size (a single-byte encoding).  The
+	 after-change signal drops it, as before this section, and the
+	 next reader rebuilds from the gap.  */
+      MODIFF = saved_modiff;
+      CHARS_MODIFF = saved_chars_modiff;
+      if (coding->produced_char > 0)
+	{
+	  modiff_incr (&MODIFF, coding->produced_char);
+	  CHARS_MODIFF = MODIFF;
+	}
+      /* Restore the totals the callers read and let the unwind handler
+	 release the span.  */
+      coding->dst_scratch = 0;
+      coding->dst_bytes = 0;
+      coding->produced = bytes_done;
+    }
+  else if (BUFFERP (coding->dst_object) && coding->produced_char > 0)
     insert_from_gap (coding->produced_char, coding->produced, 0,
 		     coding->insert_before_markers);
 
-  SAFE_FREE ();
+  SAFE_FREE_UNBIND_TO (count, Qnil);
 }
 
 /* Code-conversion operations use internal buffers.  There's a single

@@ -20831,3 +20831,100 @@ passes 200 decodes with bad=0.
 
 Files: src/coding.c, src/coding.h, src/insdel.c, src/lisp.h,
 src/igc.c.
+
+### 543. Coding encode stages buffer output in an owned span (2026-12-30)
+
+encode_coding grew its destination inside the destination buffer's gap,
+as decode did before section 542: the encoder wrote at
+coding->destination + coding->produced, and alloc_destination enlarged
+the gap through coding_alloc_by_making_gap, so the buffer's text and gap
+had to hold the whole encoded output before the single end-of-buffer
+insert_from_gap.  Encode into a buffer now reuses the section 542 staging
+mode.  dst_scratch is set when dst_object is a buffer and the source is a
+different object; every encode into a buffer has that shape (in-place
+conversion replaces the source by the deleted text, section 498; a string
+or another buffer is a foreign source), and the C-source callers use
+Qnil, which is never a buffer.  coding_set_destination returns early and
+alloc_destination reallocs the span, whose fields and unwind handler are
+those of section 542.
+
+The loop commits one span right after each encoder call through
+insert_from_gap_source, with the chars that call produced and the bytes
+it wrote since the previous commit.  The gap is therefore grown for at
+most one encode iteration instead of accumulating the whole output,
+while the insert engine still owns the text write.  bytes_done sums the
+committed bytes and the epilogue restores coding->produced, so callers
+read the same totals as before, and coding->produced_char already holds
+the total.  The raw_destination path (dst_object Qt, result returned in
+coding->destination for fileio) never reaches this branch, and the two
+utf-8 converter fast paths that write a buffer gap directly are still
+not converted.
+
+Committing per iteration would charge the buffer one modiff_incr per
+batch, and modiff_incr grows logarithmically with the length, while the
+old single commit charged one for the whole output.  The epilogue puts
+MODIFF and CHARS_MODIFF back to the values captured before the loop and
+charges one increment for the total produced_char, reproducing the old
+modification ticks; no Lisp can run inside the loop, so the only
+increments undone are these commits.  It must not restamp the rope
+mirror: the gap commits do not themselves splice the rope
+(insert_from_gap's is-current test runs after the counters move), so the
+mirror still holds the pre-encode text and can even keep the same
+character and byte sizes for a single-byte encoding; restamping would
+publish the old text.  The mirror is left to the after-change signal, as
+before this section.
+
+Differential: the section 539 binary (/home/chenjiefeng/s539-new, the
+last build with the gap destination; sections 540 and 541 do not change
+encode output) against this build.  The 228 cases are 4 small fixtures
+times 13 codings times 4 shapes (whole-buffer in-place, middle-region
+in-place, a region encoded into another buffer at its point, a string
+encoded into a buffer), plus 2 large fixtures (858890 and 190894
+characters) times 5 codings in the two buffer shapes.  Each case prints
+a content line (hash, chars, bytes, multibyte flag, point-max, point)
+and a bookkeeping line (modification-tick delta, modified flag, undo
+shape, marker positions, overlay bounds): 457 output lines (228 plus
+228 plus DONE), all identical, with 0 errors and 0 differing lines.  A
+rope probe reports the same rebuild and bridge deltas as the old binary
+for in-place single-byte, in-place multibyte and other-buffer encodes
+(in-place rebuilds=1 bridges=0, other-buffer 0/0) and the same read-back
+hash.
+
+Instrumented build (temporary, removed and cleanly rebuilt): both
+buffer-destination encodes in the probe chose the scratch path (2 of 2;
+the two string-result calls made for the hashes, with a Qnil
+destination, did not).  The in-place encode of a 1715870-character UTF-8
+text committed 95 batches of 20538 to 20598 bytes.  The buffer entered
+the encode with the 1717870-byte gap left by the caller's whole-region
+delete; once that gap was used up, each batch re-grew it by at most
+18663 bytes.  The encode into a fresh buffer committed 105 batches of
+14316 to 18670 bytes and never held a gap larger than 41377 bytes.  The
+clean rebuild reproduces the same content SHA1s: in place
+9e364e8ee8e6d01b421adcd46458003e7f8492e1 (1715870 chars, 1955870
+bytes), into a buffer 6dfd13c85cf71db1cec0cc5d120e749af6fd355e
+(1715874 chars, 1955874 bytes).
+
+Undo: a fourth probe undoes one whole-buffer in-place encode, one
+middle-region in-place encode and one string-into-buffer encode for
+iso-8859-1, UTF-8, UTF-16LE and Shift-JIS, with an undo boundary on
+both sides of each encode, and compares the restored text and the
+bookkeeping against the old binary.  The 12 output lines are identical
+(0 differences): the text is restored exactly in every case, and the
+edit tick after the undo, point, both markers and the modified flag all
+match.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make green, with
+only the two pre-existing coding.c warnings; coding.c and insdel.c
+compile for MPS, with HAVE_MPS undefined, and with
+-DBYTE_COMBINING_DEBUG, and igc.c for MPS (7 of 7); the struct checks
+pass 3 of 3 against the working-tree headers and no pin changes (the
+section 542 coding_system hash 4573DFA08C and buffer_text CE4B75FBAB
+still match); fileio tests 19 of 23 expected, 0 unexpected, 4 skipped;
+coding 9/9, json 28/28, thread 58/58; simple 51 of 54 three skipped,
+subr 86 of 87, emacs-lisp syntax 27/27; the section 525 batch 12 of 12;
+a 30 s mirror-gate soak passes with 29854 operations, bad=0; the section
+528 bench batch (15) and the section 529 batch (7) all report bad=0;
+the gap census stays at 101; the section 540 GC decode stress passes
+200 decodes with bad=0; the undo probe 12 of 12 lines identical.
+
+Files: src/coding.c.
