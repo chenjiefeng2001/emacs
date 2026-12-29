@@ -3003,7 +3003,7 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
 #if CHECK_STRUCTS && !defined HASH_buffer_BB3548F357
 # error "buffer changed. See CHECK_STRUCTS comment in config.h."
 #endif
-#if CHECK_STRUCTS && !defined HASH_buffer_text_02746A734F
+#if CHECK_STRUCTS && !defined HASH_buffer_text_CE4B75FBAB
 # error "buffer_text changed. See CHECK_STRUCTS comment in config.h."
 #endif
 

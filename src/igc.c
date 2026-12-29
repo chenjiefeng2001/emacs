@@ -169,7 +169,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Weak_Hash_Table_Weak_Part_23119F9924
 #  error "struct Lisp_Weak_Hash_Table_Weak_Part changed"
 # endif
-# ifndef HASH_buffer_text_02746A734F
+# ifndef HASH_buffer_text_CE4B75FBAB
 #  error "struct buffer changed"
 # endif
 # ifndef HASH_glyph_pool_FE89FC9050
@@ -202,7 +202,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Mutex_744F44A86D
 #  error "struct Lisp_Mutex changed"
 # endif
-# ifndef HASH_coding_system_719F6B8D2B
+# ifndef HASH_coding_system_17716EED21
 #  error "struct coding_system changed"
 # endif
 # ifndef HASH_terminal_19777CD1E0
@@ -2016,6 +2016,10 @@ scan_coding_system (mps_ss_t ss, void *start, void *end,
   MPS_SCAN_BEGIN (ss)
   {
     IGC_FIX12_OBJ (ss, &cs->safe_charsets_string);
+    /* Section 540: the materialized source string (section 496) is
+       owned here.  cs->source may point into it or elsewhere, so
+       fixing cs->source alone does not keep it alive.  */
+    IGC_FIX12_OBJ (ss, &cs->source_string);
     IGC_FIX12_OBJ (ss, &cs->src_object);
     /* cs->source can point to SDATA (see coding_set_source),
        so pin it.  */

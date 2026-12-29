@@ -20633,3 +20633,65 @@ undefined, and with -DBYTE_COMBINING_DEBUG (6 of 6).
 
 Files: src/fileio.c, src/buffer.c, src/buffer.h,
 test/src/fileio-tests.el.
+
+### 540. Struct-hash drift: trace the coding source string (2026-12-30)
+
+The section 539 verification ran the --enable-checking=structs
+equivalent for the files it touched, but not for the whole tree.
+Running it for pdumper.c and igc.c on the section 539 HEAD fails:
+the guards report struct buffer_text and struct coding_system as
+changed.  The guards are doing their job; two pins were stale, and
+one of them hid a missing MPS root.
+
+struct buffer_text drifted only through a comment.  Section 502
+reworded the inhibit_shrinking comment when it removed
+decode_coding_gap, and the fingerprint hashes the struct's raw
+source text, comments included.  The layout is identical to the
+section 134 state: a reconstructed diff of the struct body between
+6aa5d84aa4c and HEAD shows one comment hunk and nothing else.
+Only the pin needs refreshing.
+
+struct coding_system drifted for real.  Section 496 added
+`Lisp_Object source_string' to it, the unibyte string that
+coding_materialize_source fills with the source span and hands to
+the decoder through coding->source.  The guard in igc.c fired, and
+the audit it forces found scan_coding_system fixing
+safe_charsets_string, src_object, source and dst_object, but not
+the new field.  While the source is materialized, cs->source points
+into the string's SDATA and the raw MPS_FIX12 on cs->source pins it.
+But coding_set_source re-points cs->source at a buffer when the
+source is the destination, the mirror is not current, or the
+materialize bounds check fails; source_string then stays non-nil
+while the only Lisp reference to the string is untraced.  After a
+collection the field would be a dangling non-nil Lisp_Object, and
+the next materialization's NILP/SBYTES test on it would read freed
+memory.  This slice fixes cs->source_string explicitly, like the
+other owned fields, and refreshes the two pins: buffer_text to
+CE4B75FBAB in pdumper.c and igc.c, coding_system to 17716EED21 in
+igc.c.  pdumper.c does not dump coding systems, so it has no
+coding_system pin.
+
+Verification: dmpstruct.h regenerated from HEAD headers with the
+tree's own make-fingerprint reproduces every section 134 pin at
+6aa5d84aa4c (0 mismatches in pdumper.c and igc.c); at the section
+539 HEAD it shows exactly the two drifts above; after the fix it
+reports 0 mismatches for all 22 pdumper pins and all 46 igc pins,
+so no other dumped or scanned struct text has drifted.  pdumper.c
+and igc.c compile with -DCHECK_STRUCTS against the generated
+file in the MPS configuration, and pdumper.c also with HAVE_MPS
+undefined (3 of 3 rc=0).  /home/chenjiefeng/emacs-s3 (MPS
+Checking) make is green with no new warnings in igc.c or
+pdumper.c.  Suites: fileio 19 of 23 expected, 0 unexpected, 4
+skipped; coding 9/9; json 28/28; thread 58/58; simple 51 of 54
+three skipped, subr 86 of 87, emacs-lisp syntax 27/27; the
+section 525 batch 12 of 12; a 30 s mirror-gate soak passes with
+48992 operations, bad=0; the section 528 bench batch (15) and the
+section 529 batch (7) all report bad=0; the gap census is
+unchanged at 101.  A new GC stress decodes a 768890-character
+utf-8 file 200 times with a forced garbage-collect after each
+decode and compares every result (bad=0).  The same probe also
+passes on the pre-fix binary, so the untraced field is latent
+rather than observable in that workload; the drift the guard
+reported is what exposed it.
+
+Files: src/igc.c, src/pdumper.c.
