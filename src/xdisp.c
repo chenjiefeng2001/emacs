@@ -1970,7 +1970,7 @@ pos_visible_p (struct window *w, ptrdiff_t charpos, int *x, int *y,
 		     continued or word-wrapped.  */
 		  if (it3.method == GET_FROM_BUFFER
 		      && (it3.c == '\n'
-			  || FETCH_BYTE (IT_BYTEPOS (it3)) == '\n'))
+			  || BYTE_AT_BYTEPOS (IT_BYTEPOS (it3)) == '\n'))
 		    move_it_by_lines (&it3, 1);
 		  else if (move_it_in_display_line_to (&it3, -1,
 						       it3.current_x
@@ -2095,7 +2095,7 @@ pos_visible_p (struct window *w, ptrdiff_t charpos, int *x, int *y,
       void *it2data = NULL;
 
       SAVE_IT (it2, it, it2data);
-      if (IT_CHARPOS (it) < ZV && FETCH_BYTE (IT_BYTEPOS (it)) != '\n')
+      if (IT_CHARPOS (it) < ZV && BYTE_AT_BYTEPOS (IT_BYTEPOS (it)) != '\n')
 	move_it_by_lines (&it, 1);
       if (charpos < IT_CHARPOS (it)
 	  || (it.what == IT_EOB && charpos == IT_CHARPOS (it)))
@@ -3814,7 +3814,7 @@ get_large_narrowing_begv (ptrdiff_t pos)
   ptrdiff_t limit = long_line_optimizations_bol_search_limit;
   while (limit > 0)
     {
-      if (begv == BEGV || FETCH_BYTE (CHAR_TO_BYTE (begv) - 1) == '\n')
+      if (begv == BEGV || BYTE_AT_BYTEPOS (CHAR_TO_BYTE (begv) - 1) == '\n')
 	return begv;
       begv--;
       limit--;
@@ -3876,7 +3876,7 @@ start_display (struct it *it, struct window *w, struct text_pos pos)
 	 from the beginning of physical line to get the correct
 	 continuation lines width.  */
       bool start_at_line_beg_p = (CHARPOS (pos) == BEGV
-				  || FETCH_BYTE (BYTEPOS (pos) - 1) == '\n');
+				  || BYTE_AT_BYTEPOS (BYTEPOS (pos) - 1) == '\n');
       if (!start_at_line_beg_p)
 	{
 	  int first_y = it->current_y;
@@ -5198,7 +5198,7 @@ face_before_or_after_it_pos (struct it *it, bool before_p)
 	 suitable for unibyte text if current_buffer is unibyte.  */
       if (it->multibyte_p)
 	{
-	  int c = FETCH_MULTIBYTE_CHAR (BYTEPOS (pos));
+	  int c = CHAR_AT_BYTEPOS (BYTEPOS (pos));
 	  struct face *face = FACE_FROM_ID (it->f, face_id);
 	  face_id = FACE_FOR_CHAR (it->f, face, c, CHARPOS (pos), Qnil);
 	}
@@ -5518,9 +5518,9 @@ handle_invisible_prop (struct it *it)
 	    {
 	      ptrdiff_t bpos = CHAR_TO_BYTE (newpos);
 	      bool on_newline
-		= bpos == ZV_BYTE || FETCH_BYTE (bpos) == '\n';
+		= bpos == ZV_BYTE || BYTE_AT_BYTEPOS (bpos) == '\n';
 	      bool after_newline
-		= newpos <= BEGV || FETCH_BYTE (bpos - 1) == '\n';
+		= newpos <= BEGV || BYTE_AT_BYTEPOS (bpos - 1) == '\n';
 
 	      /* If the invisible text ends on a newline or on a
 		 character after a newline, we can avoid the costly,
@@ -6871,7 +6871,7 @@ handle_composition_prop (struct it *it)
       pos = IT_CHARPOS (*it);
       pos_byte = IT_BYTEPOS (*it);
       string = Qnil;
-      it->c = FETCH_CHAR (pos_byte);
+      it->c = CHAR_AT_BYTEPOS (pos_byte);
     }
 
   /* If there's a valid composition and point is not inside of the
@@ -7903,7 +7903,7 @@ back_to_previous_visible_line_start (struct it *it)
   eassert (IT_CHARPOS (*it) >= BEGV);
   eassert (it->medium_narrowing_begv > 0 /* long-line optimizations: all bets off */
 	   || IT_CHARPOS (*it) == BEGV
-	   || FETCH_BYTE (IT_BYTEPOS (*it) - 1) == '\n');
+	   || BYTE_AT_BYTEPOS (IT_BYTEPOS (*it) - 1) == '\n');
   CHECK_IT (it);
 }
 
@@ -7946,7 +7946,7 @@ reseat_at_next_visible_line_start (struct it *it, bool on_newline_p)
 				 it->selective))
       {
 	eassert (IT_BYTEPOS (*it) == BEGV
-		 || FETCH_BYTE (IT_BYTEPOS (*it) - 1) == '\n');
+		 || BYTE_AT_BYTEPOS (IT_BYTEPOS (*it) - 1) == '\n');
 	newline_found_p =
 	  forward_to_next_line_start (it, &skipped_p,
 				      on_newline_p ? &bidi_it_prev : NULL);
@@ -9400,8 +9400,8 @@ get_visually_first_element (struct it *it)
     }
   else if (it->bidi_it.charpos == bob
 	   || (!string_p
-	       && (FETCH_BYTE (it->bidi_it.bytepos - 1) == '\n'
-		   || FETCH_BYTE (it->bidi_it.bytepos) == '\n')))
+	       && (BYTE_AT_BYTEPOS (it->bidi_it.bytepos - 1) == '\n'
+		   || BYTE_AT_BYTEPOS (it->bidi_it.bytepos) == '\n')))
     {
       /* If we are at the beginning of a line/string, we can produce
 	 the next element right away.  */
@@ -11174,7 +11174,7 @@ move_it_to (struct it *it, ptrdiff_t to_charpos, int to_x, int to_y, int to_vpos
 		      /* Consider TO_CHARPOS as REACHED if we are at
 			 EOB that ends in something other than a newline.  */
 		      && to_charpos == ZV
-		      && (ZV_BYTE <= 1 || FETCH_BYTE (ZV_BYTE - 1) != '\n')
+		      && (ZV_BYTE <= 1 || BYTE_AT_BYTEPOS (ZV_BYTE - 1) != '\n')
 		      /* But if we have a display or an overlay string
 			 at EOB, keep going until we exhaust all the
 			 characters of the string(s).  */
@@ -11400,7 +11400,7 @@ move_it_vertically_backward (struct it *it, int dy)
 	  && !it->continuation_lines_width
 	  && !STRINGP (it->string)
 	  && IT_CHARPOS (*it) > BEGV
-	  && FETCH_BYTE (IT_BYTEPOS (*it) - 1) != '\n')
+	  && BYTE_AT_BYTEPOS (IT_BYTEPOS (*it) - 1) != '\n')
 	{
 	  ptrdiff_t cp = IT_CHARPOS (*it), bp = IT_BYTEPOS (*it);
 
@@ -11499,7 +11499,7 @@ move_it_vertically (struct it *it, int dy)
 	 the line to satisfy the post-condition.  */
       if (IT_CHARPOS (*it) == ZV
 	  && ZV > BEGV
-	  && FETCH_BYTE (IT_BYTEPOS (*it) - 1) != '\n')
+	  && BYTE_AT_BYTEPOS (IT_BYTEPOS (*it) - 1) != '\n')
 	move_it_by_lines (it, 0);
     }
 }
@@ -11737,7 +11737,7 @@ fast_move_it_horizontally (struct it *it, ptrdiff_t nchars)
     {
       if (nl_bytepos < ZV_BYTE
 	  || (nl_bytepos > BEGV_BYTE
-	      && FETCH_BYTE (nl_bytepos - 1) == '\n'))
+	      && BYTE_AT_BYTEPOS (nl_bytepos - 1) == '\n'))
 	{
 	  nl_pos--;
 	  nl_bytepos--;
@@ -11788,7 +11788,7 @@ window_text_pixel_size (Lisp_Object window, Lisp_Object from, Lisp_Object to,
       bpos = BEGV_BYTE;
       while (bpos < ZV_BYTE)
 	{
-	  c = FETCH_BYTE (bpos);
+	  c = BYTE_AT_BYTEPOS (bpos);
 	  if (!(c == ' ' || c == '\t' || c == '\n' || c == '\r'))
 	    break;
 	  inc_both (&start, &bpos);
@@ -11796,7 +11796,7 @@ window_text_pixel_size (Lisp_Object window, Lisp_Object from, Lisp_Object to,
       while (bpos > BEGV_BYTE)
 	{
 	  dec_both (&start, &bpos);
-	  c = FETCH_BYTE (bpos);
+	  c = BYTE_AT_BYTEPOS (bpos);
 	  if (!(c == ' ' || c == '\t'))
 	    break;
 	}
@@ -11825,7 +11825,7 @@ window_text_pixel_size (Lisp_Object window, Lisp_Object from, Lisp_Object to,
       while (bpos > BEGV_BYTE)
 	{
 	  dec_both (&end, &bpos);
-	  c = FETCH_BYTE (bpos);
+	  c = BYTE_AT_BYTEPOS (bpos);
 	  if (!(c == ' ' || c == '\t' || c == '\n' || c == '\r'))
             {
 	      inc_both (&end, &bpos);
@@ -11962,7 +11962,7 @@ window_text_pixel_size (Lisp_Object window, Lisp_Object from, Lisp_Object to,
   it.current_y = start_y;
   /* If FROM is on a newline, pretend that we start at the beginning
      of the next line, because the newline takes no place on display.  */
-  if (FETCH_BYTE (start_bpos) == '\n')
+  if (BYTE_AT_BYTEPOS (start_bpos) == '\n')
     it.current_x = 0, it.wrap_prefix_width = 0;
   if (!NILP (x_limit))
     {
@@ -13456,7 +13456,7 @@ resize_mini_window (struct window *w, bool exact_p)
 	  if (!(it.line_wrap == TRUNCATE
 		&& it.current_x <= it.first_visible_x
 		&& ZV_BYTE > 1
-		&& FETCH_BYTE (ZV_BYTE - 1) != '\n'))
+		&& BYTE_AT_BYTEPOS (ZV_BYTE - 1) != '\n'))
 	    height += last_height;
 	}
       else
@@ -17726,9 +17726,9 @@ redisplay_internal (void)
       && !is_tty_root_frame_with_visible_child (XFRAME (w->frame)))
     {
       if (CHARPOS (tlbufpos) > BEGV
-	  && FETCH_BYTE (BYTEPOS (tlbufpos) - 1) != '\n'
+	  && BYTE_AT_BYTEPOS (BYTEPOS (tlbufpos) - 1) != '\n'
 	  && (CHARPOS (tlbufpos) == ZV
-	      || FETCH_BYTE (BYTEPOS (tlbufpos)) == '\n'))
+	      || BYTE_AT_BYTEPOS (BYTEPOS (tlbufpos)) == '\n'))
 	/* Former continuation line has disappeared by becoming empty.  */
 	goto cancel;
       else if (window_outdated (w) || MINI_WINDOW_P (w))
@@ -19823,7 +19823,7 @@ compute_window_start_on_continuation_line (struct window *w)
      < BEGV in case there's invisible text at the start of the
      buffer (M-x rmail, for example).  */
   if (CHARPOS (start_pos) > BEGV
-      && FETCH_BYTE (BYTEPOS (start_pos) - 1) != '\n')
+      && BYTE_AT_BYTEPOS (BYTEPOS (start_pos) - 1) != '\n')
     {
       struct it it;
       struct glyph_row *row;
@@ -21039,7 +21039,7 @@ redisplay_window (Lisp_Object window, bool just_this_one_p)
      buffer wants it always visible, find a new starting point.  */
   else if (w->start_at_line_beg
 	   && ((CHARPOS (startp) > BEGV
-		&& FETCH_BYTE (BYTEPOS (startp) - 1) != '\n')
+		&& BYTE_AT_BYTEPOS (BYTEPOS (startp) - 1) != '\n')
 	       || (CHARPOS (startp) >= BEGV
 		   && CHARPOS (startp) <= ZV
 		   && !window_start_acceptable_p (window, CHARPOS (startp)))))
@@ -21516,7 +21516,7 @@ redisplay_window (Lisp_Object window, bool just_this_one_p)
 
   SET_TEXT_POS_FROM_MARKER (startp, w->start);
   w->start_at_line_beg = (CHARPOS (startp) == BEGV
-			  || FETCH_BYTE (BYTEPOS (startp) - 1) == '\n');
+			  || BYTE_AT_BYTEPOS (BYTEPOS (startp) - 1) == '\n');
 
   /* Display the mode line, header line, and tab-line, if we must.  */
   if ((update_mode_line
@@ -22823,7 +22823,7 @@ try_window_id (struct window *w)
       && ((last_changed_charpos < CHARPOS (start)
 	   && CHARPOS (start) == BEGV)
 	  || (last_changed_charpos < CHARPOS (start) - 1
-	      && FETCH_BYTE (BYTEPOS (start) - 1) == '\n')))
+	      && BYTE_AT_BYTEPOS (BYTEPOS (start) - 1) == '\n')))
     {
       ptrdiff_t Z_old, Z_delta, Z_BYTE_old, Z_delta_bytes;
       struct glyph_row *r0;
@@ -24942,7 +24942,7 @@ trailing_whitespace_p (ptrdiff_t charpos)
   int c = 0;
 
   while (bytepos < ZV_BYTE
-	 && (c = FETCH_BYTE (bytepos),
+	 && (c = BYTE_AT_BYTEPOS (bytepos),
 	     c == ' ' || c == '\t'))
     ++bytepos;
 
@@ -26804,7 +26804,7 @@ display_line (struct it *it, int cursor_vpos)
 	  if (IT_BYTEPOS (*it) > BEG_BYTE)
 	    row->ends_at_zv_p =
 	      IT_BYTEPOS (*it) >= ZV_BYTE
-	      && (ZV_BYTE <= 1 || FETCH_BYTE (ZV_BYTE - 1) != '\n');
+	      && (ZV_BYTE <= 1 || BYTE_AT_BYTEPOS (ZV_BYTE - 1) != '\n');
 	  else
 	    row->ends_at_zv_p = false;
 	  break;
@@ -27058,7 +27058,7 @@ See also `bidi-paragraph-direction'.  */)
       if (fast_looking_at (trailing_white_space,
 			   pos, bytepos, ZV, ZV_BYTE, Qnil) > 0)
 	{
-	  while ((c = FETCH_BYTE (bytepos)) == '\n'
+	  while ((c = BYTE_AT_BYTEPOS (bytepos)) == '\n'
 		 || c == ' ' || c == '\t' || c == '\f')
 	    {
 	      if (bytepos <= BEGV_BYTE)
@@ -27066,7 +27066,7 @@ See also `bidi-paragraph-direction'.  */)
 	      bytepos--;
 	      pos--;
 	    }
-	  while (!CHAR_HEAD_P (FETCH_BYTE (bytepos)))
+	  while (!CHAR_HEAD_P (BYTE_AT_BYTEPOS (bytepos)))
 	    bytepos--;
 	}
       bidi_init_it (pos, bytepos, FRAME_WINDOW_P (SELECTED_FRAME ()), &itb);
@@ -27216,7 +27216,7 @@ useful in similar circumstances as this function.  */)
 	  itb.charpos = BEGV;
 	  itb.bytepos = BEGV_BYTE;
 	}
-      else if (FETCH_BYTE (from_bpos - 1) == '\n')
+      else if (BYTE_AT_BYTEPOS (from_bpos - 1) == '\n')
 	{
 	  itb.charpos = from_pos;
 	  itb.bytepos = from_bpos;

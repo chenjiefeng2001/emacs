@@ -20044,3 +20044,69 @@ sitter callback itself is compile-verified only here: treesit-tests
 skips every test in this configuration for the missing grammar.
 
 Files: src/regex-emacs.c, src/treesit.c.
+
+### 530. byte and character probes read the rope (2026-12-29)
+
+Section 527 removed xdisp.c's whole-range readers but left single-byte
+probes: FETCH_BYTE and FETCH_CHAR calls whose BYTE_POS_ADDR still
+demands that the byte sit in BEG.  The same probe shape existed outside
+xdisp.c, and section 495's S3 cap cannot leave any of them:
+
+- xdisp.c: 30 FETCH_BYTE and two character reads in pos_visible_p,
+  start_display, face_before_or_after_it_pos, handle_invisible_prop,
+  handle_composition_prop, back_to_previous_visible_line_start,
+  reseat_at_next_visible_line_start, get_visually_first_element,
+  the move_it family, window_text_pixel_size, trailing_whitespace_p,
+  resize_mini_window, redisplay_internal, redisplay_window,
+  compute_window_start_on_continuation_line, try_window_id,
+  display_line, current-bidi-paragraph-direction and
+  bidi-find-overridden-directionality.
+- indent.c: indented_beyond_p, Fmove_to_column, compute_motion and
+  vmotion/Fvertical_motion; cmds.c: forward-line; window.c:
+  delete-other-windows-internal, window_scroll_for_long_lines,
+  window_scroll_pixel_based and recenter.
+- editfns.c: byte-to-position, preceding-char and char-before;
+  font.c: font_at and internal-char-font; search.c: simple_search's
+  Boyer-Moore byte compare; buffer.c: set_overlays_multibyte and
+  advance_to_char_boundary; composite.c: composition_compute_stop_pos;
+  syntax.c: back_comment and the FETCH_CHAR_AS_MULTIBYTE arm of
+  syntax_char_at.
+
+Every probe now goes through BYTE_AT_BYTEPOS or CHAR_AT_BYTEPOS, which
+section 530 made total: a position at or past Z_BYTE reads as zero, and
+one before BEG_BYTE reads as zero too, matching the NUL anchors the
+gap macros read at those places, so no probe can index outside a leaf.
+syntax_char_at syncs the mirror instead of falling back to the gap; its
+leaf cache still amortizes the descent, and its answer at the end of
+the text is unchanged (both arms returned 0).
+
+What is deliberately left: the buffer-parameterized probes
+(BUF_FETCH_BYTE / BUF_FETCH_CHAR_AS_MULTIBYTE) in
+compare_buffer_substrings, buf_bytepos_to_charpos and
+invalidate_buffer_caches, which need a rope read for a buffer that may
+not be current; and fast_looking_at, which still hands BEGV_ADDR and
+GAP_END_ADDR to re_match_2.  Both are named blockers for the cap.
+
+In the gap census over the same fifteen C suites the hit list drops
+from eleven sites to two, 1980 and 81 reads -- fast_looking_at and
+invalidate_buffer_caches' previous-character test.  No xdisp, indent,
+window, cmds, editfns, font, search, buffer, composite or syntax probe
+is counted any more, so none reads the gap while a mirror is current.
+
+Verified in /home/chenjiefeng/emacs-s3 (MPS Checking,
+--enable-checking=yes,glyphs): full make green, no new warnings in the
+touched files; the section 525 suite batch stays green (search 1/1,
+regex-emacs 34/34, buffer 443/444 one skip, marker 4/4, undo 19/19,
+editfns 33/33, indent 3/3, xdisp 10 of 11, fileio 15/19, syntax 100/100,
+casefiddle 11/12, textprop 3/3); the 49-suite sweep keeps only the
+documented fns external case, with thread-tests 58/58; simple-tests
+51 of 54 with 3 skips, subr-tests 86 of 87, emacs-lisp syntax-tests
+27/27; a 30 s mirror-gate soak passes with 54057 operations, bad=0,
+mps-committed 155 Mb, rss 167 Mb; the section 528 and 529 bench batches
+all report bad=0; each of the ten touched translation units compiles
+with HAVE_MPS undefined, under the classic-GC config.h, and with
+-DBYTE_COMBINING_DEBUG (30 of 30 checks rc=0).
+
+Files: src/buffer.h, src/xdisp.c, src/indent.c, src/cmds.c, src/window.c,
+src/editfns.c, src/syntax.c, src/font.c, src/search.c, src/buffer.c,
+src/composite.c.

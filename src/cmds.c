@@ -195,7 +195,7 @@ to t.  */)
       SET_PT (newpos);
 
       if (PT > newpos
-	  && FETCH_BYTE (PT_BYTE - 1) == '\n')
+	  && BYTE_AT_BYTEPOS (PT_BYTE - 1) == '\n')
 	{
 	  /* If we skipped over a newline that follows
 	     an invisible intangible run,
@@ -206,7 +206,7 @@ to t.  */)
 	  break;
 	}
       else if (PT > newpos && PT < ZV
-	       && FETCH_BYTE (PT_BYTE) != '\n')
+	       && BYTE_AT_BYTEPOS (PT_BYTE) != '\n')
 	/* If we skipped something intangible
 	   and now we're not really at eol,
 	   keep going.  */

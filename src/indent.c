@@ -1076,7 +1076,7 @@ position_indentation (ptrdiff_t pos_byte)
 bool
 indented_beyond_p (ptrdiff_t pos, ptrdiff_t pos_byte, EMACS_INT column)
 {
-  while (pos > BEGV && FETCH_BYTE (pos_byte) == '\n')
+  while (pos > BEGV && BYTE_AT_BYTEPOS (pos_byte) == '\n')
     {
       dec_both (&pos, &pos_byte);
       pos = find_newline (pos, pos_byte, BEGV, BEGV_BYTE,
@@ -1129,7 +1129,7 @@ The return value is the current column.  */)
     {
       int c;
 
-      c = FETCH_CHAR (prev_bpos);
+      c = CHAR_AT_BYTEPOS (prev_bpos);
       if (c == '\t' && prev_col < goal && prev_bpos < PT_BYTE)
 	{
 	  ptrdiff_t goal_pt, goal_pt_byte;
@@ -1645,7 +1645,7 @@ compute_motion (ptrdiff_t from, ptrdiff_t frombyte, EMACS_INT fromvpos,
 	      continue;
 	    }
 
-	  c = FETCH_BYTE (pos_byte);
+	  c = BYTE_AT_BYTEPOS (pos_byte);
 	  pos++, pos_byte++;
 
 	  /* Perhaps add some info to the width_run_cache.  */
@@ -2028,7 +2028,7 @@ vmotion (ptrdiff_t from, ptrdiff_t from_byte,
   /* Moving downward is simple, but must calculate from
      beg of line to determine hpos of starting point.  */
 
-  if (from > BEGV && FETCH_BYTE (from_byte - 1) != '\n')
+  if (from > BEGV && BYTE_AT_BYTEPOS (from_byte - 1) != '\n')
     {
       ptrdiff_t bytepos;
       Lisp_Object propval;
@@ -2375,7 +2375,7 @@ buffer, whether or not it is currently displayed in some window.  */)
 	   far back.  */
 	move_it_to (&it,
 		    (!disp_string_at_start_p
-		     || FETCH_BYTE (IT_BYTEPOS (it)) == '\n')
+		     || BYTE_AT_BYTEPOS (IT_BYTEPOS (it)) == '\n')
 		    ? PT
 		    : PT - 1,
 		    -1, -1, -1, MOVE_TO_POS);
@@ -2423,7 +2423,7 @@ buffer, whether or not it is currently displayed in some window.  */)
 	  overshoot_handled = 1;
 	}
       else if (IT_CHARPOS (it) == PT - 1
-	       && FETCH_BYTE (PT_BYTE - 1) == '\n'
+	       && BYTE_AT_BYTEPOS (PT_BYTE - 1) == '\n'
 	       && nlines <= 0)
 	{
 	  /* The position we started from was covered by a display

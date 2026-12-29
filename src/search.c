@@ -1576,7 +1576,7 @@ simple_search (EMACS_INT n, unsigned char *pat,
 	    while (this_len > 0)
 	      {
 		int pat_ch = *p++;
-		int buf_ch = FETCH_BYTE (this_pos);
+		int buf_ch = BYTE_AT_BYTEPOS (this_pos);
 		TRANSLATE (buf_ch, trt, buf_ch);
 
 		if (buf_ch != pat_ch)
@@ -1661,7 +1661,7 @@ simple_search (EMACS_INT n, unsigned char *pat,
 	    while (this_len > 0)
 	      {
 		int pat_ch = *p++;
-		int buf_ch = FETCH_BYTE (this_pos);
+		int buf_ch = BYTE_AT_BYTEPOS (this_pos);
 		TRANSLATE (buf_ch, trt, buf_ch);
 
 		if (buf_ch != pat_ch)

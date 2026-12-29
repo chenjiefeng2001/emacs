@@ -1279,7 +1279,7 @@ composition_compute_stop_pos (struct composition_it *cmp_it, ptrdiff_t charpos,
 	  while (charpos - 1 > endpos && ! char_composable_p (c))
 	    {
 	      dec_both (&charpos, &bytepos);
-	      c = FETCH_MULTIBYTE_CHAR (bytepos);
+	      c = CHAR_AT_BYTEPOS (bytepos);
 	    }
 	}
       else

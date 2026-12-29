@@ -195,8 +195,10 @@ static bool syntax_cur_ok;
 static int
 syntax_char_at (ptrdiff_t bytepos)
 {
-  if (!buffer_rope_is_current (current_buffer))
-    return FETCH_CHAR_AS_MULTIBYTE (bytepos);
+  /* Section 530: the sync replaces the FETCH_CHAR_AS_MULTIBYTE arm,
+     including its NUL answer at the end of the text.  */
+  if (bytepos < BEG_BYTE || bytepos >= Z_BYTE)
+    return 0;
 
   ptrdiff_t off = bytepos - BEG_BYTE;
   Lisp_Object root = buffer_rope_sync (current_buffer);
@@ -999,7 +1001,7 @@ back_comment (ptrdiff_t from, ptrdiff_t from_byte, ptrdiff_t stop,
               && NILP (Vcomment_use_syntax_ppss)
 	      && (from == stop
 		  || (temp_byte = dec_bytepos (from_byte),
-		      FETCH_CHAR (temp_byte) == '\n')))
+		      CHAR_AT_BYTEPOS (temp_byte) == '\n')))
 	    {
 	      defun_start = from;
 	      defun_start_byte = from_byte;

@@ -1065,10 +1065,10 @@ set_overlays_multibyte (bool multibyte)
           /* This models the behavior of markers.  (The behavior of
              text-intervals differs slightly.) */
           while (begin < Z_BYTE
-                 && !CHAR_HEAD_P (FETCH_BYTE (begin)))
+                 && !CHAR_HEAD_P (BYTE_AT_BYTEPOS (begin)))
             begin++;
           while (end < Z_BYTE
-                 && !CHAR_HEAD_P (FETCH_BYTE (end)))
+                 && !CHAR_HEAD_P (BYTE_AT_BYTEPOS (end)))
             end++;
           itree_node_set_region (tree, node, BYTE_TO_CHAR (begin),
                                     BYTE_TO_CHAR (end));
@@ -8184,7 +8184,7 @@ advance_to_char_boundary (ptrdiff_t byte_pos)
     /* Beginning of buffer is always a character boundary.  */
     return BEG;
 
-  c = FETCH_BYTE (byte_pos);
+  c = BYTE_AT_BYTEPOS (byte_pos);
   if (! CHAR_HEAD_P (c))
     {
       /* We should advance BYTE_POS only when C is a constituent of a
@@ -8194,7 +8194,7 @@ advance_to_char_boundary (ptrdiff_t byte_pos)
       do
 	{
 	  byte_pos--;
-	  c = FETCH_BYTE (byte_pos);
+	  c = BYTE_AT_BYTEPOS (byte_pos);
 	}
       while (! CHAR_HEAD_P (c) && byte_pos > BEG);
       byte_pos += next_char_len (byte_pos);

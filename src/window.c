@@ -3715,7 +3715,7 @@ window-start value is reasonable when this function is called.  */)
 	  set_marker_both (w->start, w->contents, pos.bufpos, pos.bytepos);
 	  w->window_end_valid = false;
 	  w->start_at_line_beg = (pos.bytepos == BEGV_BYTE
-				    || FETCH_BYTE (pos.bytepos - 1) == '\n');
+				    || BYTE_AT_BYTEPOS (pos.bytepos - 1) == '\n');
 	  /* We need to do this, so that the window-scroll-functions
 	     get called.  */
 	  w->optional_new_start = true;
@@ -6293,7 +6293,7 @@ window_scroll_for_long_lines (struct window *w, int n, bool noerror)
 	xsignal0 (Qbeginning_of_buffer);
     }
 
-  bool bolp = pos.bufpos == BEGV || FETCH_BYTE (pos.bytepos - 1) == '\n';
+  bool bolp = pos.bufpos == BEGV || BYTE_AT_BYTEPOS (pos.bytepos - 1) == '\n';
   if (pos.bufpos < ZV)
     {
       set_marker_restricted_both (w->start, w->contents,
@@ -6622,7 +6622,7 @@ window_scroll_pixel_based (Lisp_Object window, int n, bool whole, bool noerror)
       set_marker_restricted_both (w->start, w->contents, IT_CHARPOS (it),
 				  IT_BYTEPOS (it));
       bytepos = marker_byte_position (w->start);
-      w->start_at_line_beg = (pos == BEGV || FETCH_BYTE (bytepos - 1) == '\n');
+      w->start_at_line_beg = (pos == BEGV || BYTE_AT_BYTEPOS (bytepos - 1) == '\n');
       wset_update_mode_line (w);
       /* Set force_start so that redisplay_window will run the
 	 window-scroll-functions.  */
@@ -7468,7 +7468,7 @@ and redisplay normally--don't erase and redraw the frame.  */)
   w->optional_new_start = true;
 
   w->start_at_line_beg = (bytepos == BEGV_BYTE
-			  || FETCH_BYTE (bytepos - 1) == '\n');
+			  || BYTE_AT_BYTEPOS (bytepos - 1) == '\n');
 
   wset_redisplay (w);
 

@@ -959,7 +959,7 @@ If BYTEPOS is out of range, the value is nil.  */)
        The argument of BYTE_TO_CHAR must be a byte position at
        a character boundary, so search for the start of the current
        character.  */
-    while (!CHAR_HEAD_P (FETCH_BYTE (pos_byte)))
+    while (!CHAR_HEAD_P (BYTE_AT_BYTEPOS (pos_byte)))
       pos_byte--;
   return make_fixnum (BYTE_TO_CHAR (pos_byte));
 }
@@ -1005,7 +1005,7 @@ At the beginning of the buffer or accessible region, return 0.  */)
 	{
 	  ptrdiff_t pos = PT_BYTE;
 	  pos -= prev_char_len (pos);
-	  XSETFASTINT (temp, FETCH_CHAR (pos));
+	  XSETFASTINT (temp, CHAR_AT_BYTEPOS (pos));
 	}
     }
   else
@@ -1119,12 +1119,12 @@ If POS is out of range, the value is nil.  */)
   if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
     {
       pos_byte -= prev_char_len (pos_byte);
-      XSETFASTINT (val, FETCH_CHAR (pos_byte));
+      XSETFASTINT (val, CHAR_AT_BYTEPOS (pos_byte));
     }
   else
     {
       pos_byte--;
-      XSETFASTINT (val, FETCH_BYTE (pos_byte));
+      XSETFASTINT (val, BYTE_AT_BYTEPOS (pos_byte));
     }
    return val;
 }

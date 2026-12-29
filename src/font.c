@@ -3838,10 +3838,10 @@ font_at (int c, ptrdiff_t pos, struct face *face, struct window *w,
 	    {
 	      ptrdiff_t pos_byte = CHAR_TO_BYTE (pos);
 
-	      c = FETCH_CHAR (pos_byte);
+	      c = CHAR_AT_BYTEPOS (pos_byte);
 	    }
 	  else
-	    c = FETCH_BYTE (pos);
+	    c = BYTE_AT_BYTEPOS (pos);
 	}
       else
 	{
@@ -4787,7 +4787,7 @@ DEFUN ("internal-char-font", Finternal_char_font, Sinternal_char_font, 1, 2, 0,
       pos = fixed_pos;
       pos_byte = CHAR_TO_BYTE (pos);
       if (NILP (ch))
-	c = FETCH_CHAR (pos_byte);
+	c = CHAR_AT_BYTEPOS (pos_byte);
       else
 	{
 	  CHECK_FIXNAT (ch);

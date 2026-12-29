@@ -1715,10 +1715,18 @@ FETCH_CHAR (ptrdiff_t pos)
 /* Section 439 (M1 wiring): byte / character at byte position N, served
    from the rope mirror when it is current; gap otherwise.  Same
    semantics as FETCH_BYTE / FETCH_CHAR for the rope arm (leaves split
-   at character boundaries, unibyte leaves read raw bytes).  */
+   at character boundaries, unibyte leaves read raw bytes).
+   Section 530: positions at or past Z_BYTE read as zero, and positions
+   before BEG_BYTE as zero too.  The gap arms of FETCH_BYTE / FETCH_CHAR
+   already read the terminating NUL anchors at and past Z_BYTE, and no
+   caller reads before BEG_BYTE, so the total functions below are
+   equivalent to the macros they replace and never index outside a
+   leaf.  */
 INLINE int
 BYTE_AT_BYTEPOS (ptrdiff_t n)
 {
+  if (n < BEG_BYTE || n >= Z_BYTE)
+    return 0;
   return (buffer_rope_is_current (current_buffer)
 	  ? rope_byte_at (buffer_rope_sync (current_buffer), n - BEG_BYTE)
 	  : FETCH_BYTE (n));
@@ -1727,6 +1735,8 @@ BYTE_AT_BYTEPOS (ptrdiff_t n)
 INLINE int
 CHAR_AT_BYTEPOS (ptrdiff_t n)
 {
+  if (n < BEG_BYTE || n >= Z_BYTE)
+    return 0;
   return (buffer_rope_is_current (current_buffer)
 	  ? rope_char_at_byte (buffer_rope_sync (current_buffer),
 			       n - BEG_BYTE)
