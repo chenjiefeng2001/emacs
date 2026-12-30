@@ -21947,3 +21947,58 @@ src/editfns.c, src/fileio.c, src/regex-emacs.c, src/xdisp.c,
 src/marker.c, src/process.c, src/search.c, src/xml.c, src/fns.c,
 src/decompress.c, src/nsterm.m, src/pdumper.c, src/igc.c,
 doc/lispref/buffers.texi, doc/lispref/internals.texi.
+
+### 561. S4.3: full regression and S3-vs-S4 RSS/latency A/B (2026-12-31)
+
+S4 is gated on a final regression of commit e98cd32 plus a same-host,
+same-configuration comparison against the pre-S4 S3 tree de3522a (the
+bounded-window code including the section 557 signal fix).  The S3
+baseline was built in the same /home/chenjiefeng/emacs-s3 build tree
+with the same MPS Checking configuration and copied to
+/home/chenjiefeng/emacs-s3base; the S4 source was then restored and
+rebuilt.  The two binaries were sanity-checked (gap-size 0 on S4,
+nonzero on S3).  All timing runs used taskset -c 4 and interleaved
+rounds.
+
+Regression on S4:
+- probes 550/551/556 are bad=0; probe560 is bad=0 on both MPS and
+  classic Checking builds; dump/restore restores 80006 chars, point
+  12345 and prefix aPREFIXaaaa.
+- the 12-suite batch is 12 of 12 green; the 49-suite sweep has only
+  the documented external fns-tests-weak-key-removal and the flaky
+  process fd-setsize timeout (standalone process-tests 41 tests, 0
+  unexpected).
+- bench528 is 15 of 15 and bench529 7 of 7; gc540 is 200 decodes
+  bad=0; the 30 s soak reports 70156 operations bad=0.
+
+A/B workloads (5 interleaved rounds for edit/buffers, 3 x 30 s for the
+random soak; medians with ranges):
+- edit build, 1 MiB ASCII from 16384 inserts: S3 73.98 ms (72.45-80.19)
+  vs S4 73.29 ms (70.90-80.79), unchanged.
+- far edits, 8000 alternating near-start/near-end single-char inserts:
+  S3 84.83 ms (83.94-89.08), 10.60 us/op vs S4 69.73 ms
+  (67.12-70.85), 8.72 us/op; S4 is 17.8% lower (1.22x faster).
+- sequential typing, 20000 single-char inserts: S3 79.80 ms
+  (78.48-81.07), 3.99 us/op vs S4 76.23 ms (73.29-77.27), 3.81 us/op;
+  S4 is 4.5% lower.
+- edit workload RSS: S3 43856 KiB (43760-43916) vs S4 42920 KiB
+  (42832-43104), about 0.9 MiB lower; MPS committed is equal at
+  about 36.1 MB.
+- 1200 live buffers x 8192 text bytes: create S3 91.55 ms
+  (83.96-95.14) vs S4 77.82 ms (74.53-81.94); live RSS S3 51848 KiB
+  (51764-52040) vs S4 40004 KiB (39820-41856).  RSS growth over the
+  before measurement falls from 26552 KiB to 14772 KiB (44% less,
+  about 11.5 MiB saved); MPS committed stays about 33.2 MB in both,
+  so the retained difference is the S3 malloc scratch window.
+- 30 s soak: operations S3 68231 (63058-69382) vs S4 69933
+  (69558-69951), +2.5% median; max RSS S3 167764 KiB
+  (164132-167860) vs S4 165748 KiB (165336-168932); final RSS S3
+  166836 KiB vs S4 165508 KiB; mps-committed S3 162.7 MB vs S4
+  162.4 MB.  The soak RSS/arena ranges overlap, so there is no
+  regression and no claimed large gain there; all soak runs report
+  bad=0.
+
+No 72 h soak verdict exists yet; markers M1-M3, S5 GUI verification,
+the long soak and S6-S8 remain.
+
+Files: none (verification record).
