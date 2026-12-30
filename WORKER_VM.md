@@ -21261,3 +21261,70 @@ in-place fallback at 934 and unencodable-char-position's GAP_END_ADDR
 at 9369.
 
 Files: src/coding.c.
+
+### 549. coding.c reads no gap window (2026-12-30)
+
+Three gap-window accesses remained in coding.c; all three are gone and
+coding.c now has no BYTE_POS_ADDR, BUF_BYTE_ADDRESS, BEGV_ADDR,
+GAP_END_ADDR, GPT_ADDR or BEG_ADDR use in its code:
+
+- coding_set_source had a BUF_BYTE_ADDRESS fallback for the case where
+  the source is the destination or coding_materialize_source returned
+  false.  Section 498 hands an in-place source over as the deleted-text
+  string before any destination is set up, and a Qnil destination with
+  a post-read converter decodes into a temporary work buffer, so every
+  buffer source is materialized from its rope (section 496).  The
+  fallback and the tests that fed it are gone; coding_set_source calls
+  coding_materialize_source unconditionally, and that function is void
+  with the bounds asserted (BEG_BYTE <= src_pos_byte <= z and
+  src_bytes >= 0).  The old condition also read coding->dst_object
+  before destination setup (setup_coding_system leaves it untouched
+  and detect_coding can call coding_set_source first); nothing reads
+  dst_object there any more.
+- unencodable-char-position kept a stop pointer and a GAP_END_ADDR
+  branch for the two-segment gap walk that section 353 replaced by a
+  contiguous rope copy.  Both arms set pend = stop, so stop is dropped
+  and the loop tests pend; the GAP_END_ADDR branch was unreachable and
+  is deleted.  The string arm initializes pbeg too, which also drops
+  the pbeg maybe-uninitialized warning; the charset_map_loaded pointer
+  refresh stays because a loaded map can relocate string data.
+- decode_coding_object's Qnil destination with a post-read converter
+  copies the work buffer result into the caller's buffer when it
+  outgrows dst_bytes.  It moved the gap to BEGV and copied from
+  BEGV_ADDR (which expands to BYTE_POS_ADDR, so the textual census had
+  never counted it).  It now copies [BEGV_BYTE - BEG_BYTE,
+  BEGV_BYTE - BEG_BYTE + produced) straight out of the work buffer's
+  rope with buffer_rope_copy_bytes; the gap move is unnecessary and
+  deleted.
+
+Differential: one build tree at HEAD (section 548, with all three
+accesses) against the working tree (section 549).  probe549.el prints
+240 lines: 167 unencodable-char-position results over 14 codings for
+buffer and string arguments, full and subranges, count 1/2/3/100,
+narrowed buffers and gap positions at start, middle and end; 40 buffer
+states from decode-coding-region with undecided, utf-8-auto and
+explicit codings on buffer sources (exercising coding_set_source during
+detection); 16 companion source states; and 16 insert-file-contents
+states with auto-detection.  probe547.el (155 lines) and probe548.el
+(456 lines) repeat the earlier conversion and EOL matrices.  All three
+runs are byte-identical, 0 differences, and write no stderr; the
+working build was restored and coding ERT passes 9 of 9.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green with
+only the one pre-existing warning (check_utf_8 unused at 6206); the
+pbeg maybe-uninitialized warning is gone.  coding.c compiles under MPS,
+the classic-GC config.h and -DBYTE_COMBINING_DEBUG, 3 of 3 with no
+warnings.  The struct checks pass 3 of 3 with no pin changes
+(coding_system 4573DFA08C, buffer_text CE4B75FBAB).  ERT: fileio 19 of
+23 expected with 0 unexpected and 4 skipped, coding 9 of 9, json 28 of
+28, thread 58 of 58; the extra Lisp suites are simple 51 of 54 with
+three skipped, subr 86 of 87 and emacs-lisp syntax 27 of 27; the
+section 525 batch 12 of 12.  A 30 s soak reports 49872 operations,
+bad=0; bench 528 15 of 15 and bench 529 7 of 7, bad=0; the section 540
+GC decode stress passes 200 decodes, bad=0.  The gap census falls from
+89 to 87 (coding.c 2 to 0); an extended scan for BEGV_ADDR, BEG_ADDR,
+GAP_END_ADDR, GPT_ADDR, BYTE_POS_ADDR, BUF_BYTE_ADDRESS,
+BUF_CHAR_ADDRESS, CHAR_POS_ADDR, PT_ADDR, ZV_ADDR, Z_ADDR, FETCH_BYTE
+and FETCH_CHAR finds no use in coding.c code.
+
+Files: src/coding.c.

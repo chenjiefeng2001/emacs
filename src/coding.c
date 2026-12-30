@@ -889,20 +889,19 @@ record_conversion_result (struct coding_system *coding,
 #define STRING_CHAR_ADVANCE_NO_UNIFY(p) string_char_advance (&(p))
 
 /* Section 496 (S2.1): materialize the source span of BUF from its rope
-   so a decoder never borrows gap addresses when the source is not the
-   destination.  The copy lives in a unibyte Lisp string owned by
-   CODING, so GC reclaims it with the coding system.  Eight bytes of
-   lookahead are included (still within the text).  Return false when
-   the range cannot be materialized.  */
-static bool
+   so a decoder never borrows gap addresses.  The copy lives in a
+   unibyte Lisp string owned by CODING, so GC reclaims it with the
+   coding system.  Eight bytes of lookahead are included (still within
+   the text).  Section 549: every caller passes a prologue position, so
+   the bounds are asserted and there is no gap fallback.  */
+static void
 coding_materialize_source (struct coding_system *coding, struct buffer *buf)
 {
   ptrdiff_t beg = coding->src_pos_byte;
   ptrdiff_t z = BUF_Z_BYTE (buf);
   ptrdiff_t n, ncopy;
 
-  if (beg < BUF_BEG_BYTE (buf) || beg > z || coding->src_bytes < 0)
-    return false;
+  eassert (BUF_BEG_BYTE (buf) <= beg && beg <= z && 0 <= coding->src_bytes);
   n = min (coding->src_bytes, z - beg);
   ncopy = min (n + 8, z - beg);
   if (NILP (coding->source_string)
@@ -912,7 +911,6 @@ coding_materialize_source (struct coding_system *coding, struct buffer *buf)
 			  beg + ncopy - BUF_BEG_BYTE (buf),
 			  SDATA (coding->source_string));
   coding->source = SDATA (coding->source_string);
-  return true;
 }
 
 
@@ -925,13 +923,13 @@ coding_set_source (struct coding_system *coding)
     {
       struct buffer *buf = XBUFFER (coding->src_object);
 
-      /* Section 545: src_pos is never negative (section 498 hands the
-	 in-place source over as the deleted text), so no gap arm is
-	 left; a stale mirror is synced by coding_materialize_source
-	 instead of read through the gap.  */
-      if (EQ (coding->src_object, coding->dst_object)
-	  || !coding_materialize_source (coding, buf))
-	coding->source = BUF_BYTE_ADDRESS (buf, coding->src_pos_byte);
+      /* Sections 498/545/549: every buffer source is materialized from
+	 its rope.  An in-place conversion hands the source over as the
+	 deleted-text string before any destination is set up, and a
+	 Qnil destination with a post-read converter decodes into a
+	 temporary work buffer, so a buffer source is never its own
+	 destination and never borrows a gap address.  */
+      coding_materialize_source (coding, buf);
     }
   else if (STRINGP (coding->src_object))
     {
@@ -8264,9 +8262,12 @@ decode_coding_object (struct coding_system *coding,
 	{
 	  eassert (coding->produced > 0);
 	  destination = xrealloc (destination, coding->produced);
-	  if (BEGV < GPT && GPT < BEGV + coding->produced_char)
-	    move_gap_both (BEGV, BEGV_BYTE);
-	  memcpy (destination, BEGV_ADDR, coding->produced);
+	  /* Section 549: copy the result from the work buffer's rope
+	     instead of borrowing a gap-window address.  */
+	  buffer_rope_copy_bytes (current_buffer,
+				  BEGV_BYTE - BEG_BYTE,
+				  BEGV_BYTE - BEG_BYTE + coding->produced,
+				  destination);
 	  coding->destination = destination;
 	}
     }
@@ -9299,7 +9300,7 @@ to the string and treated as in `substring'.  */)
   Lisp_Object attrs, charset_list, translation_table;
   Lisp_Object positions;
   ptrdiff_t from, to;
-  const unsigned char *p, *stop, *pend;
+  const unsigned char *p, *pend;
   const unsigned char *pbeg;
   Lisp_Object src_object = Qnil;
   ptrdiff_t start_byte, end_byte;
@@ -9330,7 +9331,7 @@ to the string and treated as in `substring'.  */)
 						start_byte - BEG_BYTE,
 						end_byte - BEG_BYTE);
       p = pbeg = SDATA (src_object);
-      pend = stop = pbeg + (end_byte - start_byte);
+      pend = pbeg + (end_byte - start_byte);
     }
   else
     {
@@ -9338,8 +9339,8 @@ to the string and treated as in `substring'.  */)
       validate_subarray (string, start, end, SCHARS (string), &from, &to);
       if (! STRING_MULTIBYTE (string))
 	return Qnil;
-      p = SDATA (string) + string_char_to_byte (string, from);
-      stop = pend = SDATA (string) + string_char_to_byte (string, to);
+      p = pbeg = SDATA (string) + string_char_to_byte (string, from);
+      pend = SDATA (string) + string_char_to_byte (string, to);
       if (ascii_compatible && (to - from) == (pend - p))
 	return Qnil;
     }
@@ -9359,15 +9360,10 @@ to the string and treated as in `substring'.  */)
       int c;
 
       if (ascii_compatible)
-	while (p < stop && ASCII_CHAR_P (*p))
+	while (p < pend && ASCII_CHAR_P (*p))
 	  p++, from++;
-      if (p >= stop)
-	{
-	  if (p >= pend)
-	    break;
-	  stop = pend;
-	  p = GAP_END_ADDR;
-	}
+      if (p >= pend)
+	break;
 
       c = string_char_advance (&p);
       if (! (ASCII_CHAR_P (c) && ascii_compatible)
@@ -9388,7 +9384,7 @@ to the string and treated as in `substring'.  */)
 
 	  pbeg = SDATA (src_object);
 	  p = pbeg + p_offset;
-	  pend = stop = pbeg + pend_offset;
+	  pend = pbeg + pend_offset;
 	  charset_map_loaded = 0;
 	}
     }
