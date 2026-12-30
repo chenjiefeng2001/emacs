@@ -21619,3 +21619,100 @@ the gap census falls from 66 to 64; the three callers no longer pass
 character positions and no other caller exists.
 
 Files: src/textconv.c.
+
+### 556. Bounded text window refills from the rope (2026-12-30)
+
+Section 495's S3 cap is implemented.  `struct buffer_text` now stores
+`win_start_byte` and `win_end_byte`, the byte range of text materialized
+in `beg` around the gap.  The allocation is sized
+`(win_end_byte - win_start_byte) + gap_size + 1`; bytes outside the
+window exist only in the rope.  `BUF_WIN_START_BYTE` and
+`BUF_WIN_END_BYTE` use the fields, and the gap/address macros map byte
+positions inside the window instead of assuming the whole buffer.
+
+`buffer_window_refill` materializes a bounded slice of at most
+`BUF_WIN_MAX_BYTES` (32768) text bytes around the gap position from the
+current rope, aligned to character boundaries, with a new gap reserve of
+`BUF_WIN_GAP_TARGET` (2000) bytes.  It reallocates through
+`enlarge_buffer_text` only to the new bounded capacity, copies prefix
+and suffix from the rope, zeroes the reserve and writes the anchor.
+`enlarge_buffer_text` now derives the old allocation size from the
+window fields.  `buffer_rope_fill_text` fills the dumped window geometry
+at pdumper restore, and pdumper dumps the two new fields.  The
+on-demand `buffer_window_ensure_byte` helper moves the gap to a legacy
+address outside the window and refills around it; no in-tree C reader
+calls it any more.
+
+The write primitives are now bounded-window aware:
+
+- `insdel.c` stages inserted bytes in a stack or malloc span before the
+  rope splice, so a GC during the splice cannot move the source.  If the
+  bytes fit the reserve, `insert_from_source_into_window` writes them
+  into the gap and extends the window; otherwise it advances the
+  counters, publishes the spliced rope, and refills the window from the
+  rope.  `insert_1_both`, `insert_from_string_1`,
+  `insert_from_buffer_1`, `insert_from_gap_source` and the zero-length
+  `insert_from_gap` path use this flow.  The removed
+  `insert_from_gap_1` and `adjust_after_insert` staged-gap APIs are gone.
+- `replace_range`, `replace_range_2` and `del_range_2` splice the rope
+  first, then update the window locally when the affected range lies in
+  the window and the replacement fits the reserve; otherwise they
+  update the counters and refill from the rope.  The old whole-gap
+  arithmetic (deletion absorbed into the gap, insertion written at
+  `GPT_ADDR`) is preserved only for the bounded window.  `gap_left` and
+  `gap_right` move the gap within the window or refill outside it.
+- `make_gap` only serves explicit callers (`compact_buffer` shrinking
+  the reserve); the write primitives no longer grow the gap.
+  `set_buffer_byte` patches one byte in the rope and the cached window
+  without counters, markers or modiff, and `set-buffer-multibyte`
+  installs an intermediate unibyte rope over the old bytes so its
+  `del_range_2`, `insert_1_both` and byte patches keep the mirror
+  authoritative; both conversion branches refill the window at the end.
+- The inline byte/character probes, `buf_next_char_len`,
+  `buf_prev_char_len` and the `BUF_ROPE_*` accessors read the rope only.
+  `buffer_rope_sync` and `buffer_rope_drop` can only rebuild a rope when
+  the window still covers the whole text; a stale mirror on a larger
+  buffer aborts instead of silently losing text.
+  `crdt-mirror-check` compares the materialized window against the rope
+  and repair restores the rope slice from the window.
+  `buffer_check_window` asserts the bounded geometry, the capacity bound
+  and I1 at every committed write.
+
+`struct buffer_text` gains the two fields; the pin moves from
+`07137AE40F` to `B1BAEC5B62` in `pdumper.c` and `igc.c`.  The gap census
+falls from 64 to 37 (insdel.c 21, buffer.c 12); the only other matches
+are prose comments in syntax.c, search.c, indent.c and editfns.c.
+
+Differential and functional verification.  The section 552 probes
+(probe551 22 lines, probe550 127 lines, probe549 240 lines) reproduce
+their baselines with 0 differences.  A new probe556 enables
+`crdt-mirror-check` and `crdt-mirror-repair` and checks large buffers:
+a 94 KB ASCII build from 1500 inserts, 40 KB start insert, large
+deletions and replacements, markers/overlay/properties, narrowing,
+upcase-region and subst-char-in-region over 30-40 KB, a 70 K-character
+multibyte buffer, a 128 KB unibyte high-byte buffer toggled multibyte
+and back, explicit garbage collection, snapshot equality, rebuild and
+repair deltas of 0, and `gap-size` at most 40000; it passes on both
+builds with `bad=0`.  A custom pdump made from an 80006-character buffer
+(100000 a's, a 6-byte insert at 40000, a 20000-byte deletion) restores
+with chars=80006, point=12345 and prefix `aPREFIXaaaa`.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green with no
+new warnings in buffer.c/insdel.c; /home/chenjiefeng/emacs-worker-chkc
+(classic-GC Checking, all sources synchronized) make is green; probe556
+is `bad=0` on both.  TU checks compile buffer.c and insdel.c under MPS,
+classic config and `-DBYTE_COMBINING_DEBUG` with 0 warnings; pdumper.c
+and igc.c compile for MPS and classic; the struct checks pass 3 of 3
+with `HASH_buffer_text_B1BAEC5B62`.  The section 525 suite batch is 12
+of 12 green (buffer 443/444 one skipped, marker 4/4, undo 19/19,
+editfns 33/33, fileio 15/19 four skipped, casefiddle 11/12, xdisp
+10/11, syntax 100/100).  The 49-suite sweep has only the documented
+external cases (fns-tests-weak-key-removal and the fd-setsize process
+timeout, which passes on a standalone rerun); thread-tests 58/58.
+bench 528 is 15 of 15 and bench 529 7 of 7, all `bad=0`.  A 30 s
+mirror-gate soak passes with 55239 operations, bad=0; the section 540
+GC decode stress passes 200 decodes with bad=0.  No 72 h soak verdict
+exists; the MPS lockix abort of section 522 remains unresolved.
+
+Files: src/buffer.h, src/buffer.c, src/insdel.c, src/lisp.h,
+src/pdumper.c, src/igc.c.

@@ -78,16 +78,16 @@ enum { BEG = 1, BEG_BYTE = BEG };
 #define PT_ADDR (BYTE_POS_ADDR (current_buffer->pt_byte))
 
 /* Address of beginning of gap in buffer.  */
-#define GPT_ADDR (current_buffer->text->beg + current_buffer->text->gpt_byte - BEG_BYTE)
+#define GPT_ADDR (current_buffer->text->beg + current_buffer->text->gpt_byte - current_buffer->text->win_start_byte)
 
 /* Address of end of gap in buffer.  */
-#define GAP_END_ADDR (current_buffer->text->beg + current_buffer->text->gpt_byte + current_buffer->text->gap_size - BEG_BYTE)
+#define GAP_END_ADDR (GPT_ADDR + current_buffer->text->gap_size)
+
+/* Address of end of the materialized text window plus the NUL anchor.  */
+#define Z_ADDR (current_buffer->text->beg + (current_buffer->text->win_end_byte - current_buffer->text->win_start_byte) + current_buffer->text->gap_size)
 
 /* Address of end of accessible range of buffer.  */
 #define ZV_ADDR (BYTE_POS_ADDR (current_buffer->zv_byte))
-
-/* Address of end of buffer.  */
-#define Z_ADDR (current_buffer->text->beg + current_buffer->text->gap_size + current_buffer->text->z_byte - BEG_BYTE)
 
 /* Size of gap.  */
 #define GAP_SIZE (current_buffer->text->gap_size)
@@ -119,18 +119,16 @@ enum { BEG = 1, BEG_BYTE = BEG };
 /* Size of gap.  */
 #define BUF_GAP_SIZE(buf) ((buf)->text->gap_size)
 
-/* Worker-VM S3 (section 523): the window of text that BEG materializes
-   contiguously around the gap, expressed as a byte range of the buffer
-   text in the same coordinates as GPT_BYTE and Z_BYTE.  BEG holds
-   [WIN_START, GPT) before the gap and [GPT, WIN_END) after it; bytes
-   outside the window exist only in the rope.  Until the S3 stage
-   actually caps the window, these are derived from the text counters
-   and the window is the whole text, exactly as before; capping replaces
-   the right-hand sides with stored fields.  They are used by
-   buffer_check_window, which asserts the window geometry and I1 at
-   every committed write in a --enable-checking build.  */
-#define BUF_WIN_START_BYTE(buf) (BEG_BYTE)
-#define BUF_WIN_END_BYTE(buf) (BUF_Z_BYTE (buf))
+/* Worker-VM S3 (sections 523/556): the window of text that BEG
+   materializes contiguously around the gap, expressed as a byte range
+   of the buffer text in the same coordinates as GPT_BYTE and Z_BYTE.
+   BEG holds [WIN_START, GPT) before the gap and [GPT, WIN_END) after
+   it; bytes outside the window exist only in the rope.  The window is
+   bounded by BUF_WIN_MAX_BYTES plus the gap reserve and is refilled
+   from the rope on demand.  buffer_check_window asserts the geometry
+   and I1 at every committed write in a --enable-checking build.  */
+#define BUF_WIN_START_BYTE(buf) ((buf)->text->win_start_byte)
+#define BUF_WIN_END_BYTE(buf) ((buf)->text->win_end_byte)
 
 /* Modification count.  */
 #define BUF_MODIFF(buf) ((buf)->text->modiff)
@@ -222,6 +220,15 @@ enum { GAP_BYTES_DFL = 2000 };
 
 enum { GAP_BYTES_MIN = 20 };
 
+/* Section 556: the text window materialized in BEG is bounded.  A
+   refilled window targets at most BUF_WIN_MAX_BYTES text bytes and a
+   gap reserve of BUF_WIN_GAP_TARGET bytes; local edits may move the
+   reserve into the window, so the total allocation is bounded by
+   BUF_WIN_MAX_BYTES + BUF_WIN_GAP_TARGET bytes plus char-boundary
+   rounding.  The rope remains the sole text authority.  */
+enum { BUF_WIN_MAX_BYTES = 32768 };
+enum { BUF_WIN_GAP_TARGET = GAP_BYTES_DFL };
+
 /* For those very rare cases where you may have a "random" pointer into
    the middle of a multibyte char, this moves to the next boundary.  */
 extern ptrdiff_t advance_to_char_boundary (ptrdiff_t byte_pos);
@@ -229,7 +236,7 @@ extern ptrdiff_t advance_to_char_boundary (ptrdiff_t byte_pos);
 /* Return the byte at byte position N.
    Do not check that the position is in range.  */
 
-#define FETCH_BYTE(n) (*BYTE_POS_ADDR (n))
+#define FETCH_BYTE(n) BYTE_AT_BYTEPOS (n)
 
 /* Define the actual buffer data structures.  */
 
@@ -263,6 +270,14 @@ struct buffer_text
     ptrdiff_t gpt_byte;		/* Byte pos of gap in buffer.  */
     ptrdiff_t z_byte;		/* Byte pos of end of buffer.  */
     ptrdiff_t gap_size;		/* Size of buffer's gap.  */
+    /* Section 556: the text window materialized in BEG.  BEG holds
+       [win_start_byte, gpt_byte) before the gap and [gpt_byte,
+       win_end_byte) after it, with the allocation sized
+       (win_end_byte - win_start_byte) + gap_size + 1.  The rope remains
+       the sole text authority; bytes outside this window live only in
+       the rope and are refilled on demand.  */
+    ptrdiff_t win_start_byte;
+    ptrdiff_t win_end_byte;
     modiff_count modiff;	/* This counts buffer-modification events
 				   for this buffer.  It is increased
 				   logarithmically to the extent of the
@@ -366,6 +381,10 @@ extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
    buffer.c.  */
 extern Lisp_Object buffer_rope_sync (struct buffer *);
 extern bool buffer_rope_is_current (struct buffer *);
+/* Section 556: refill B's bounded text window from the rope around its
+   current gap position, and the on-demand legacy-address helper.  */
+extern void buffer_window_refill (struct buffer *);
+extern void buffer_window_ensure_byte (struct buffer *, ptrdiff_t);
 /* Section 539: adopt rolled-back modification counters for a mirror
    that still matches the current text, so temporary coding-decision
    changes do not force a rebuild.  */
@@ -1303,21 +1322,22 @@ BUF_BEG_BYTE (struct buffer *buf)
 INLINE unsigned char *
 BUF_GPT_ADDR (struct buffer *buf)
 {
-  return buf->text->beg + buf->text->gpt_byte - BEG_BYTE;
+  return buf->text->beg + buf->text->gpt_byte - buf->text->win_start_byte;
 }
 
 /* Address of end of buffer.  */
 INLINE unsigned char *
 BUF_Z_ADDR (struct buffer *buf)
 {
-  return buf->text->beg + buf->text->gap_size + buf->text->z_byte - BEG_BYTE;
+  return buf->text->beg + (buf->text->win_end_byte - buf->text->win_start_byte)
+    + buf->text->gap_size;
 }
 
 /* Address of end of gap in buffer.  */
 INLINE unsigned char *
 BUF_GAP_END_ADDR (struct buffer *buf)
 {
-  return buf->text->beg + buf->text->gpt_byte + buf->text->gap_size - BEG_BYTE;
+  return BUF_GPT_ADDR (buf) + buf->text->gap_size;
 }
 
 /* Compute how many characters at the top and bottom of BUF are
@@ -1402,7 +1422,12 @@ BYTE_POS_ADDR (ptrdiff_t n)
   if (crdt_gap_trap)
     crdt_gap_note (n);
 #endif
-  return (n < GPT_BYTE ? 0 : GAP_SIZE) + n + BEG_ADDR - BEG_BYTE;
+  if (n < BUF_WIN_START_BYTE (current_buffer)
+      || n > BUF_WIN_END_BYTE (current_buffer))
+    buffer_window_ensure_byte (current_buffer, n);
+  return ((n < GPT_BYTE ? 0 : GAP_SIZE)
+	  + (n - current_buffer->text->win_start_byte)
+	  + BEG_ADDR);
 }
 
 /* Return the address of char position N.  */
@@ -1410,9 +1435,7 @@ BYTE_POS_ADDR (ptrdiff_t n)
 INLINE unsigned char *
 CHAR_POS_ADDR (ptrdiff_t n)
 {
-  return ((n < GPT ? 0 : GAP_SIZE)
-	  + buf_charpos_to_bytepos (current_buffer, n)
-	  + BEG_ADDR - BEG_BYTE);
+  return BYTE_POS_ADDR (buf_charpos_to_bytepos (current_buffer, n));
 }
 
 /* Convert a character position to a byte position.  */
@@ -1677,13 +1700,16 @@ buffer_has_overlays (void)
 
 /* Return character code of multi-byte form at byte position POS.  If POS
    doesn't point the head of valid multi-byte form, only the byte at
-   POS is returned.  No range checking.  */
+   POS is returned.  No range checking.  Section 556: reads the rope
+   mirror unconditionally; the window is only a bounded write cache.  */
 
 INLINE int
 FETCH_MULTIBYTE_CHAR (ptrdiff_t pos)
 {
-  unsigned char *p = BYTE_POS_ADDR (pos);
-  return STRING_CHAR (p);
+  if (pos < BEG_BYTE || pos >= Z_BYTE)
+    return 0;
+  return rope_char_at_byte (buffer_rope_sync (current_buffer),
+			    pos - BEG_BYTE);
 }
 
 /* Return character code of multi-byte form at byte position POS in BUF.
@@ -1693,10 +1719,10 @@ FETCH_MULTIBYTE_CHAR (ptrdiff_t pos)
 INLINE int
 BUF_FETCH_MULTIBYTE_CHAR (struct buffer *buf, ptrdiff_t pos)
 {
-  unsigned char *p
-    = ((pos >= BUF_GPT_BYTE (buf) ? BUF_GAP_SIZE (buf) : 0)
-       + pos + BUF_BEG_ADDR (buf) - BEG_BYTE);
-  return STRING_CHAR (p);
+  if (pos < BUF_BEG_BYTE (buf) || pos >= BUF_Z_BYTE (buf))
+    return 0;
+  return rope_char_at_byte (buffer_rope_sync (buf),
+			    pos - BUF_BEG_BYTE (buf));
 }
 
 /* Return character at byte position POS.
@@ -1706,9 +1732,12 @@ BUF_FETCH_MULTIBYTE_CHAR (struct buffer *buf, ptrdiff_t pos)
 INLINE int
 FETCH_CHAR_AS_MULTIBYTE (ptrdiff_t pos)
 {
-  return (!NILP (BVAR (current_buffer, enable_multibyte_characters))
-	  ? FETCH_MULTIBYTE_CHAR (pos)
-	  : UNIBYTE_TO_CHAR (FETCH_BYTE (pos)));
+  if (pos < BEG_BYTE || pos >= Z_BYTE)
+    return 0;
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
+    return rope_char_at_byte (root, pos - BEG_BYTE);
+  return UNIBYTE_TO_CHAR (rope_byte_at (root, pos - BEG_BYTE));
 }
 
 /* Return character at byte position POS.
@@ -1717,29 +1746,26 @@ FETCH_CHAR_AS_MULTIBYTE (ptrdiff_t pos)
 INLINE int
 FETCH_CHAR (ptrdiff_t pos)
 {
-  return (!NILP (BVAR (current_buffer, enable_multibyte_characters))
-	  ? FETCH_MULTIBYTE_CHAR (pos)
-	  : FETCH_BYTE (pos));
+  if (pos < BEG_BYTE || pos >= Z_BYTE)
+    return 0;
+  Lisp_Object root = buffer_rope_sync (current_buffer);
+  if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
+    return rope_char_at_byte (root, pos - BEG_BYTE);
+  return rope_byte_at (root, pos - BEG_BYTE);
 }
 
 /* Section 439 (M1 wiring): byte / character at byte position N, served
-   from the rope mirror when it is current; gap otherwise.  Same
-   semantics as FETCH_BYTE / FETCH_CHAR for the rope arm (leaves split
-   at character boundaries, unibyte leaves read raw bytes).
-   Section 530: positions at or past Z_BYTE read as zero, and positions
-   before BEG_BYTE as zero too.  The gap arms of FETCH_BYTE / FETCH_CHAR
-   already read the terminating NUL anchors at and past Z_BYTE, and no
-   caller reads before BEG_BYTE, so the total functions below are
-   equivalent to the macros they replace and never index outside a
-   leaf.  */
+   from the rope mirror.  Same semantics as FETCH_BYTE / FETCH_CHAR
+   (leaves split at character boundaries, unibyte leaves read raw
+   bytes).  Section 530: positions at or past Z_BYTE read as zero, and
+   positions before BEG_BYTE as zero too.  Section 556: the mirror is
+   always valid, so the gap arms are gone.  */
 INLINE int
 BYTE_AT_BYTEPOS (ptrdiff_t n)
 {
   if (n < BEG_BYTE || n >= Z_BYTE)
     return 0;
-  return (buffer_rope_is_current (current_buffer)
-	  ? rope_byte_at (buffer_rope_sync (current_buffer), n - BEG_BYTE)
-	  : FETCH_BYTE (n));
+  return rope_byte_at (buffer_rope_sync (current_buffer), n - BEG_BYTE);
 }
 
 INLINE int
@@ -1747,10 +1773,8 @@ CHAR_AT_BYTEPOS (ptrdiff_t n)
 {
   if (n < BEG_BYTE || n >= Z_BYTE)
     return 0;
-  return (buffer_rope_is_current (current_buffer)
-	  ? rope_char_at_byte (buffer_rope_sync (current_buffer),
-			       n - BEG_BYTE)
-	  : FETCH_CHAR (n));
+  return rope_char_at_byte (buffer_rope_sync (current_buffer),
+			    n - BEG_BYTE);
 }
 
 /* Return the address of character at byte position POS in buffer BUF.
@@ -1765,7 +1789,9 @@ BUF_BYTE_ADDRESS (struct buffer *buf, ptrdiff_t pos)
   if (crdt_gap_trap_buf && buf == current_buffer)
     crdt_gap_note (pos);
 #endif
-  return (buf->text->beg + pos - BEG_BYTE
+  if (pos < BUF_WIN_START_BYTE (buf) || pos > BUF_WIN_END_BYTE (buf))
+    buffer_window_ensure_byte (buf, pos);
+  return (buf->text->beg + (pos - buf->text->win_start_byte)
 	  + (pos < buf->text->gpt_byte ? 0 : buf->text->gap_size));
 }
 
@@ -1775,8 +1801,7 @@ BUF_BYTE_ADDRESS (struct buffer *buf, ptrdiff_t pos)
 INLINE unsigned char *
 BUF_CHAR_ADDRESS (struct buffer *buf, ptrdiff_t pos)
 {
-  return (buf->text->beg + buf_charpos_to_bytepos (buf, pos) - BEG_BYTE
-	  + (pos < buf->text->gpt ? 0 : buf->text->gap_size));
+  return BUF_BYTE_ADDRESS (buf, buf_charpos_to_bytepos (buf, pos));
 }
 
 /* Return the byte at byte position N in buffer BUF.   */
@@ -1784,7 +1809,9 @@ BUF_CHAR_ADDRESS (struct buffer *buf, ptrdiff_t pos)
 INLINE unsigned char
 BUF_FETCH_BYTE (struct buffer *buf, ptrdiff_t n)
 {
-  return *BUF_BYTE_ADDRESS (buf, n);
+  if (n < BUF_BEG_BYTE (buf) || n >= BUF_Z_BYTE (buf))
+    return 0;
+  return rope_byte_at (buffer_rope_sync (buf), n - BUF_BEG_BYTE (buf));
 }
 
 /* Return character at byte position POS in buffer BUF.  If BUF is
@@ -1794,9 +1821,13 @@ BUF_FETCH_BYTE (struct buffer *buf, ptrdiff_t n)
 INLINE int
 BUF_FETCH_CHAR_AS_MULTIBYTE (struct buffer *buf, ptrdiff_t pos)
 {
-  return (! NILP (BVAR (buf, enable_multibyte_characters))
-	  ? BUF_FETCH_MULTIBYTE_CHAR (buf, pos)
-	  : UNIBYTE_TO_CHAR (BUF_FETCH_BYTE (buf, pos)));
+  if (pos < BUF_BEG_BYTE (buf) || pos >= BUF_Z_BYTE (buf))
+    return 0;
+  Lisp_Object root = buffer_rope_sync (buf);
+  ptrdiff_t off = pos - BUF_BEG_BYTE (buf);
+  if (!NILP (BVAR (buf, enable_multibyte_characters)))
+    return rope_char_at_byte (root, off);
+  return UNIBYTE_TO_CHAR (rope_byte_at (root, off));
 }
 
 /* Return number of windows showing B or a buffer that has B as its base
@@ -2059,7 +2090,7 @@ CHARACTER_WIDTH (int c)
 
 
 /* Like fetch_string_char_advance, but fetch character from the current
-   buffer.  */
+   buffer.  Section 556: always reads the rope mirror.  */
 
 INLINE int
 fetch_char_advance (ptrdiff_t *charidx, ptrdiff_t *byteidx)
@@ -2067,9 +2098,13 @@ fetch_char_advance (ptrdiff_t *charidx, ptrdiff_t *byteidx)
   int output;
   ptrdiff_t c = *charidx, b = *byteidx;
   c++;
-  if (buffer_rope_is_current (current_buffer))
+  if (b < BEG_BYTE || b >= Z_BYTE)
     {
-      /* Section 483: serve the character from the rope mirror.  */
+      output = 0;
+      b++;
+    }
+  else
+    {
       Lisp_Object root = buffer_rope_sync (current_buffer);
 
       if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
@@ -2081,21 +2116,6 @@ fetch_char_advance (ptrdiff_t *charidx, ptrdiff_t *byteidx)
       else
 	{
 	  output = rope_byte_at (root, b - BEG_BYTE);
-	  b++;
-	}
-    }
-  else
-    {
-      unsigned char *chp = BYTE_POS_ADDR (b);
-      if (!NILP (BVAR (current_buffer, enable_multibyte_characters)))
-	{
-	  int chlen;
-	  output = string_char_and_length (chp, &chlen);
-	  b += chlen;
-	}
-      else
-	{
-	  output = *chp;
 	  b++;
 	}
     }
@@ -2112,17 +2132,16 @@ fetch_char_advance_no_check (ptrdiff_t *charidx, ptrdiff_t *byteidx)
 {
   int output;
   ptrdiff_t c = *charidx, b = *byteidx;
-  c++;
   int chlen;
-  if (buffer_rope_is_current (current_buffer))
-    /* Section 483: same, for the multibyte-only variant.  */
-    output = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
-				       b - BEG_BYTE, &chlen);
-  else
+  c++;
+  if (b < BEG_BYTE || b >= Z_BYTE)
     {
-      unsigned char *chp = BYTE_POS_ADDR (b);
-      output = string_char_and_length (chp, &chlen);
+      output = 0;
+      chlen = 1;
     }
+  else
+    output = rope_char_at_byte_and_len (buffer_rope_sync (current_buffer),
+					       b - BEG_BYTE, &chlen);
   b += chlen;
   *charidx = c;
   *byteidx = b;
@@ -2130,65 +2149,58 @@ fetch_char_advance_no_check (ptrdiff_t *charidx, ptrdiff_t *byteidx)
 }
 
 /* Return the number of bytes in the multibyte character in BUF
-   that starts at position POS_BYTE.  This relies on the fact that
-   *GPT_ADDR and *Z_ADDR are always accessible and the values are
-   '\0'.  No range checking of POS_BYTE.  */
+   that starts at position POS_BYTE.  Section 556: reads the rope
+   mirror; at or past the end the terminating NUL yields one byte, as
+   the old anchor did.  No range checking of POS_BYTE.  */
 
 INLINE int
 buf_next_char_len (struct buffer *buf, ptrdiff_t pos_byte)
 {
-  /* Section 486: serve the head byte from the rope mirror when BUF is
-     the current buffer and its mirror is current (at or past the end
-     the rope yields the terminating NUL, like Z_ADDR).  */
-  int head = (buf == current_buffer
-	      && buffer_rope_is_current (current_buffer))
-    ? rope_byte_at (buffer_rope_sync (current_buffer), pos_byte - BEG_BYTE)
-    : *BUF_BYTE_ADDRESS (buf, pos_byte);
+  ptrdiff_t off = pos_byte - BUF_BEG_BYTE (buf);
+  if (off < 0 || off >= BUF_Z_BYTE (buf) - BUF_BEG_BYTE (buf))
+    return 1;
+  int head = rope_byte_at (buffer_rope_sync (buf), off);
   return BYTES_BY_CHAR_HEAD (head);
 }
 
 /* Section 488: rope-served byte / character (with length) for any
-   buffer BUF -- the mirror when it is current for that buffer, the gap
-   otherwise.  */
+   buffer BUF.  Section 556: the gap alternative is gone.  */
 
 INLINE int
 BUF_ROPE_BYTE (struct buffer *buf, ptrdiff_t n)
 {
-  return (buffer_rope_is_current (buf)
-	  ? rope_byte_at (buffer_rope_sync (buf), n - BUF_BEG_BYTE (buf))
-	  : BUF_FETCH_BYTE (buf, n));
+  if (n < BUF_BEG_BYTE (buf) || n >= BUF_Z_BYTE (buf))
+    return 0;
+  return rope_byte_at (buffer_rope_sync (buf), n - BUF_BEG_BYTE (buf));
 }
 
 INLINE int
 BUF_ROPE_CHAR (struct buffer *buf, ptrdiff_t pos, int *lenp)
 {
-  if (buffer_rope_is_current (buf))
-    return rope_char_at_byte_and_len (buffer_rope_sync (buf),
-				      pos - BUF_BEG_BYTE (buf), lenp);
-  int c = BUF_FETCH_MULTIBYTE_CHAR (buf, pos);
-  if (lenp)
-    *lenp = buf_next_char_len (buf, pos);
-  return c;
+  if (pos < BUF_BEG_BYTE (buf) || pos >= BUF_Z_BYTE (buf))
+    {
+      if (lenp)
+	*lenp = 1;
+      return 0;
+    }
+  return rope_char_at_byte_and_len (buffer_rope_sync (buf),
+				    pos - BUF_BEG_BYTE (buf), lenp);
 }
 
-/* Section 532: BUF_FETCH_CHAR_AS_MULTIBYTE semantics -- the mirror when
-   the mirror is current for BUF, the gap otherwise.  A unibyte leaf
-   keeps the raw-byte-to-multibyte mapping of UNIBYTE_TO_CHAR.  */
+/* Section 532: BUF_FETCH_CHAR_AS_MULTIBYTE semantics -- the rope
+   mirror.  A unibyte leaf keeps the raw-byte-to-multibyte mapping of
+   UNIBYTE_TO_CHAR.  */
 INLINE int
 BUF_ROPE_CHAR_AS_MULTIBYTE (struct buffer *buf, ptrdiff_t pos)
 {
   if (pos < BUF_BEG_BYTE (buf) || pos >= BUF_Z_BYTE (buf))
     return 0;
-  if (buffer_rope_is_current (buf))
-    {
-      Lisp_Object root = buffer_rope_sync (buf);
-      ptrdiff_t off = pos - BUF_BEG_BYTE (buf);
+  Lisp_Object root = buffer_rope_sync (buf);
+  ptrdiff_t off = pos - BUF_BEG_BYTE (buf);
 
-      if (!NILP (BVAR (buf, enable_multibyte_characters)))
-	return rope_char_at_byte (root, off);
-      return UNIBYTE_TO_CHAR (rope_byte_at (root, off));
-    }
-  return BUF_FETCH_CHAR_AS_MULTIBYTE (buf, pos);
+  if (!NILP (BVAR (buf, enable_multibyte_characters)))
+    return rope_char_at_byte (root, off);
+  return UNIBYTE_TO_CHAR (rope_byte_at (root, off));
 }
 
 INLINE int
@@ -2198,15 +2210,20 @@ next_char_len (ptrdiff_t pos_byte)
 }
 
 /* Return the number of bytes in the multibyte character in BUF just
-   before POS_BYTE.  No range checking of POS_BYTE.  */
+   before POS_BYTE.  Section 556: reads the rope mirror, never a gap
+   address.  No range checking of POS_BYTE.  */
 
 INLINE int
 buf_prev_char_len (struct buffer *buf, ptrdiff_t pos_byte)
 {
-  unsigned char *chp
-    = (BUF_BEG_ADDR (buf) + pos_byte - BEG_BYTE
-       + (pos_byte <= BUF_GPT_BYTE (buf) ? 0 : BUF_GAP_SIZE (buf)));
-  return raw_prev_char_len (chp);
+  ptrdiff_t off = pos_byte - BUF_BEG_BYTE (buf);
+  if (off <= 0)
+    return 1;
+  Lisp_Object root = buffer_rope_sync (buf);
+  int len = 1;
+  while (off - len > 0 && !CHAR_HEAD_P (rope_byte_at (root, off - len)))
+    len++;
+  return len;
 }
 
 INLINE int
