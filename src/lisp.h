@@ -31,6 +31,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include <float.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 
 #ifdef HAVE_SYS_STAT_H
@@ -51,6 +52,22 @@ void igc_check_fwd (void *client, bool is_vector);
 # else
 #define igc_check_fwd(c, v) ((void) 0)
 # endif
+
+/* Signal handlers that can touch the MPS heap must wait while an MPS
+   operation holds the arena lock (section 522).  */
+#ifdef HAVE_MPS
+extern volatile sig_atomic_t igc_signals_pending;
+extern void gc_process_pending_signals (void);
+extern bool gc_signal_handler_can_run (int);
+INLINE void gc_maybe_quit (void)
+{
+  if (igc_signals_pending)
+    gc_process_pending_signals ();
+}
+#else
+INLINE void gc_maybe_quit (void) {}
+INLINE bool gc_signal_handler_can_run (int) { return true; }
+#endif
 
 /* Enable this with --enable-checking=igc_debug_alloc.  */
 #if defined HAVE_MPS && defined IGC_DEBUG_ALLOC
@@ -4444,6 +4461,7 @@ extern void probably_quit (void);
 INLINE void
 maybe_quit (void)
 {
+  gc_maybe_quit ();
   if (!NILP (Vquit_flag) || pending_signals)
     probably_quit ();
 }

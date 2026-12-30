@@ -6495,6 +6495,133 @@ igc_busy_p (void)
   return mps_arena_busy (global_igc->arena);
 }
 
+/* Return true for signals whose handlers only touch data outside
+   MPS, so they can run even while the arena is busy.  */
+
+static bool
+igc_signal_safe_without_mps (int sig)
+{
+#ifdef SIGCHLD
+  if (sig == SIGCHLD)
+    return true;
+#endif
+#ifdef SIGPROF
+  if (sig == SIGPROF)
+    return true;
+#endif
+#if defined SIGIO
+  if (sig == SIGIO)
+    return true;
+#elif defined SIGPOLL
+  if (sig == SIGPOLL)
+    return true;
+#endif
+#ifdef SIGUSR1
+  if (sig == SIGUSR1)
+    return true;
+#endif
+#ifdef SIGUSR2
+  if (sig == SIGUSR2)
+    return true;
+#endif
+  return false;
+}
+
+/* Return true for synchronous faults, which must be handled where
+   they occurred rather than deferred.  */
+
+static bool
+igc_signal_is_synchronous (int sig)
+{
+  switch (sig)
+    {
+#ifdef SIGSEGV
+    case SIGSEGV:
+#endif
+#ifdef SIGBUS
+    case SIGBUS:
+#endif
+#ifdef SIGILL
+    case SIGILL:
+#endif
+#ifdef SIGFPE
+    case SIGFPE:
+#endif
+#ifdef SIGTRAP
+    case SIGTRAP:
+#endif
+#ifdef SIGSYS
+    case SIGSYS:
+#endif
+#ifdef SIGEMT
+    case SIGEMT:
+#endif
+      return true;
+
+    default:
+      return false;
+    }
+}
+
+/* Signals deferred because the arena lock was held when they
+   arrived.  Handlers that can touch the heap must run only when MPS is
+   not busy (section 522).  The flag is also read by the inline
+   gc_maybe_quit check in lisp.h.  */
+volatile sig_atomic_t igc_signals_pending;
+static volatile sig_atomic_t igc_pending_signals[128];
+
+/* Return false if signal SIG must not run its handler now because an
+   MPS operation holds the arena lock.  Such a handler could call back
+   into MPS and recursively claim the non-recursive arena lock.  The
+   signal is recorded and re-raised by gc_process_pending_signals at
+   the next safe point.  */
+
+bool
+gc_signal_handler_can_run (int sig)
+{
+  if (global_igc == NULL || global_igc->arena == NULL)
+    return true;
+  if (igc_signal_is_synchronous (sig) || igc_signal_safe_without_mps (sig))
+    return true;
+  if (!igc_busy_p ())
+    return true;
+  if (sig <= 0 || sig >= (int) countof (igc_pending_signals))
+    return true;
+  igc_pending_signals[sig] = 1;
+  igc_signals_pending = 1;
+  return false;
+}
+
+/* Re-raise signals deferred by gc_signal_handler_can_run.  Called
+   from maybe_quit, so no MPS operation is in progress on this
+   thread.  */
+
+void
+gc_process_pending_signals (void)
+{
+  struct igc *gc = global_igc;
+  if (gc == NULL || gc->arena == NULL)
+    return;
+  while (igc_signals_pending)
+    {
+      if (igc_busy_p ())
+	return;
+      igc_signals_pending = 0;
+      bool raised = false;
+      for (int sig = 1; sig < (int) countof (igc_pending_signals); sig++)
+	if (igc_pending_signals[sig])
+	  {
+	    igc_pending_signals[sig] = 0;
+	    raised = true;
+	    raise (sig);
+	    if (igc_busy_p () || igc_signals_pending)
+	      break;
+	  }
+      if (!raised)
+	break;
+    }
+}
+
 /* Warn if PTR looks like an MPS reference, which is most likely a
    bug.  */
 bool

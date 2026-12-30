@@ -21716,3 +21716,62 @@ exists; the MPS lockix abort of section 522 remains unresolved.
 
 Files: src/buffer.h, src/buffer.c, src/insdel.c, src/lisp.h,
 src/pdumper.c, src/igc.c.
+
+### 557. MPS lockix abort rooted in signal-handler reentry (2026-12-31)
+
+Section 522's `../mps/code/lockix.c:127` assertion is explained.
+The lock is not corrupted: the arena lock is non-recursive
+(PTHREAD_MUTEX_ERRORCHECK), and a fatal signal handler re-enters MPS
+on the thread that already holds it.  The chain from an instrumented
+`igc_assert_fail` backtrace is:
+
+  mps_ap_fill -> ... -> igc_make_cons -> Fmake_list (arena lock held)
+  SIGTERM handler -> terminate_due_to_signal -> Fkill_emacs ->
+  shut_down_emacs -> Fdo_auto_save -> record_unwind_protect_ptr ->
+  igc_assert_not_an_mps_object -> mps_addr_object -> ArenaEnterLock ->
+  LockClaim -> pthread_mutex_lock returns EDEADLK -> AVER(res == 0)
+
+A deterministic reproducer (`repro522_weak2.el`, weak-table churn)
+under `timeout 2` or `timeout 5` sent SIGTERM into MPS allocation work
+and always hit the same assertion, without waiting 45 hours.  The
+45.8 h soak abort in section 522 is consistent with a fatal external
+signal arriving while an MPS operation held the lock; `mps_arena_busy`
+was true at that moment.  There is still no 72 h verdict.
+
+Fix: defer signals whose handlers can call Lisp or touch MPS memory
+while `igc_busy_p()` is true.  `gc_signal_handler_can_run` is called
+from `deliver_process_signal` and `deliver_thread_signal`; it records
+such signals in `igc_pending_signals` as `volatile sig_atomic_t` and
+returns false.  Synchronous faults (SIGSEGV, SIGBUS, SIGILL, SIGFPE,
+SIGTRAP, SIGSYS, SIGEMT) and handlers that only set flags or touch
+non-MPS data (SIGCHLD, SIGPROF, SIGIO/SIGPOLL, SIGUSR1/2) are never
+deferred.  The inline `gc_maybe_quit` in `maybe_quit` checks the global
+pending flag and `gc_process_pending_signals` re-raises deferred
+signals one by one at a safe point where MPS is idle.  Signals are not
+blocked or mask-restored, avoiding the old mask/smoothness problems.
+
+Validation found a second trap on this path: a fatal handler runs with
+`sa_mask` full, so a shutdown hook touching a cons cell behind an MPS
+protection barrier faulted SIGSEGV with the MPS handler blocked.
+`process_fatal_action` and `thread_fatal_action` now leave SIGSEGV
+unblocked under HAVE_MPS, so MPS clears the barrier and resumes.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) and
+/home/chenjiefeng/emacs-worker-chkc (classic Checking) builds are
+green; translation-unit checks for igc.c, sysdep.c (MPS/classic),
+lisp.h (MPS/classic), buffer.c/insdel.c/pdumper.c pass with no new
+warnings; struct checks pass 3 of 3.  The weak2 reproducer under
+timeout 2/5 now exits cleanly with no lockix stderr; 20 SIGTERM-during-
+GC-loop runs all ran kill-emacs-hook and exited 15, fail=0; SIGTERM
+during GC exits 15 in 4 ms with the hook written, SIGINT exits 0,
+SIGHUP exits 1, SIGABRT dies with its backtrace and no lockix abort.
+probe556 is bad=0 on both builds; probes 551 and 550 are unchanged.
+The 12-suite batch is 12 of 12 green; the 49-suite sweep has only the
+documented external fns-tests-weak-key-removal and process fd-setsize
+timeout (standalone process-tests 41 tests, 0 unexpected).  bench528
+is 15 of 15 and bench529 7 of 7; gc540 is 200 decodes bad=0; the 30 s
+soak reports 67103 operations bad=0; the custom pdump restores 80006
+chars, point 12345, prefix aPREFIXaaaa.  The 72 h soak must still be
+rerun after this fix.
+
+Files: src/igc.c, src/lisp.h, src/sysdep.c.

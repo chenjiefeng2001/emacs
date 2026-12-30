@@ -1729,6 +1729,8 @@ static pthread_t main_thread_id;
 void
 deliver_process_signal (int sig, signal_handler_t handler)
 {
+  if (!gc_signal_handler_can_run (sig))
+    return;
   /* Preserve errno, to avoid race conditions with signal handlers that
      might change errno.  Races can occur even in single-threaded hosts.  */
   int old_errno = errno;
@@ -1764,6 +1766,8 @@ static int thread_backtrace_npointers;
 static void
 deliver_thread_signal (int sig, signal_handler_t handler)
 {
+  if (!gc_signal_handler_can_run (sig))
+    return;
   int old_errno = errno;
 
 #ifdef FORWARD_SIGNAL_TO_MAIN_THREAD
@@ -2035,6 +2039,15 @@ init_signals (void)
   sigfillset (&thread_fatal_action.sa_mask);
   thread_fatal_action.sa_handler = deliver_fatal_thread_signal;
   thread_fatal_action.sa_flags = process_fatal_action.sa_flags;
+
+#if defined HAVE_MPS && defined SIGSEGV
+  /* A fatal signal handler can run Lisp while objects are behind an
+     MPS protection barrier.  Keep SIGSEGV unblocked so MPS can clear
+     the barrier instead of the process dying on the trapped write
+     (section 522).  */
+  sigdelset (&process_fatal_action.sa_mask, SIGSEGV);
+  sigdelset (&thread_fatal_action.sa_mask, SIGSEGV);
+#endif
 
   /* SIGINT may need special treatment on MS-Windows.  See
      https://lists.gnu.org/r/emacs-devel/2010-09/msg01062.html
