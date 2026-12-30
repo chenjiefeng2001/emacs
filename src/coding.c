@@ -7225,9 +7225,11 @@ produce_chars (struct coding_system *coding, Lisp_Object translation_table,
 	 starting where this call began writing; a buffer destination
 	 is always staged.  */
       eassert (coding->dst_scratch);
-      insert_from_gap_source (produced_chars, produced,
-			      coding->destination + coding->produced,
-			      coding->insert_before_markers);
+      insert_from_source_at (coding->dst_pos + coding->produced_char,
+			     coding->dst_pos_byte + coding->produced,
+			     produced_chars, produced,
+			     coding->destination + coding->produced,
+			     coding->insert_before_markers);
     }
   coding->produced += produced;
   coding->produced_char += produced_chars;
@@ -7389,18 +7391,10 @@ decode_coding (struct coding_system *coding)
 
   USE_SAFE_ALLOCA;
 
-  if (BUFFERP (coding->src_object)
-      && coding->src_pos > 0
-      && coding->src_pos < GPT
-      && coding->src_pos + coding->src_chars > GPT)
-    move_gap_both (coding->src_pos, coding->src_pos_byte);
-
   undo_list = Qt;
   if (BUFFERP (coding->dst_object))
     {
       set_buffer_internal (XBUFFER (coding->dst_object));
-      if (GPT != PT)
-	move_gap_both (PT, PT_BYTE);
 
       /* We must disable undo_list in order to record the whole insert
 	 transaction via record_insert at the end.  But doing so also
@@ -7899,9 +7893,11 @@ encode_coding (struct coding_system *coding)
 	ptrdiff_t chars = coding->produced_char - chars_before;
 
 	if (chars > 0)
-	  insert_from_gap_source (chars, coding->produced,
-				  coding->destination,
-				  coding->insert_before_markers);
+	  insert_from_source_at (coding->dst_pos + chars_before,
+				 coding->dst_pos_byte + bytes_done,
+				 chars, coding->produced,
+				 coding->destination,
+				 coding->insert_before_markers);
 	bytes_done += coding->produced;
 	coding->produced = 0;
       }
@@ -7911,13 +7907,8 @@ encode_coding (struct coding_system *coding)
     {
       /* Charge one modification count for the whole output, as one
 	 final commit would have (modiff_incr is logarithmic in the
-	 length).  Nothing can run Lisp inside the loop, so the only
-	 increments undone here are this section's commits.  Do not
-	 restamp the mirror: the gap commits above do not themselves
-	 splice the rope, so the mirror still holds the pre-encode text
-	 and may even have the same size (a single-byte encoding).  The
-	 after-change signal drops it, as before this section, and the
-	 next reader rebuilds from the gap.  */
+	 length).  The mirror is already current from the splices above;
+	 adopt the rolled-back stamp so the next reader sees it.  */
       MODIFF = saved_modiff;
       CHARS_MODIFF = saved_chars_modiff;
       if (coding->produced_char > 0)
@@ -7925,6 +7916,7 @@ encode_coding (struct coding_system *coding)
 	  modiff_incr (&MODIFF, coding->produced_char);
 	  CHARS_MODIFF = MODIFF;
 	}
+      buffer_rope_restamp (current_buffer);
       /* Restore the totals the callers read and let the unwind handler
 	 release the span.  */
       coding->dst_scratch = 0;
@@ -8060,9 +8052,7 @@ decode_coding_string_to_buffer (struct coding_system *coding,
 
   code_conversion_save (0, 0);
   coding->mode |= CODING_MODE_LAST_BLOCK;
-  current_buffer->text->inhibit_shrinking = 1;
   decode_coding (coding);
-  current_buffer->text->inhibit_shrinking = 0;
 
   if (! NILP (CODING_ATTR_POST_READ (attrs)))
     {
@@ -8152,8 +8142,6 @@ decode_coding_object (struct coding_system *coding,
   else if (BUFFERP (src_object))
     {
       set_buffer_internal (XBUFFER (src_object));
-      if (from != GPT)
-	move_gap_both (from, from_byte);
       if (BASE_EQ (src_object, dst_object))
 	{
 	  DO_MARKERS (current_buffer, tail)
@@ -8165,7 +8153,6 @@ decode_coding_object (struct coding_system *coding,
 	  END_DO_MARKERS;
 	  saved_pt = PT, saved_pt_byte = PT_BYTE;
 	  TEMP_SET_PT_BOTH (from, from_byte);
-	  current_buffer->text->inhibit_shrinking = true;
 	  prepare_to_modify_buffer (from, to, NULL);
 	  /* Section 498: mirror the encode path -- the deleted text is the
 	     source object, so the decoder never borrows gap addresses for
@@ -8279,7 +8266,6 @@ decode_coding_object (struct coding_system *coding,
 	 As we have moved PT while replacing the original buffer
 	 contents, we must recover it now.  */
       set_buffer_internal (XBUFFER (src_object));
-      current_buffer->text->inhibit_shrinking = 0;
       if (saved_pt < from)
 	TEMP_SET_PT_BOTH (saved_pt, saved_pt_byte);
       else if (saved_pt < from + chars)
@@ -8416,8 +8402,6 @@ encode_coding_object (struct coding_system *coding,
       if (XBUFFER (coding->src_object) != current_buffer)
 	kill_src_buffer = 1;
       coding->src_object = Fcurrent_buffer ();
-      if (BEG != GPT)
-	move_gap_both (BEG, BEG_BYTE);
       coding->src_chars = Z - BEG;
       coding->src_bytes = Z_BYTE - BEG_BYTE;
       coding->src_pos = BEG;
@@ -8448,8 +8432,6 @@ encode_coding_object (struct coding_system *coding,
 	}
       else
 	{
-	  if (from < GPT && to >= GPT)
-	    move_gap_both (from, from_byte);
 	  coding->src_pos = from;
 	  coding->src_pos_byte = from_byte;
 	}
@@ -8477,7 +8459,6 @@ encode_coding_object (struct coding_system *coding,
 	  prepare_to_modify_buffer (PT, PT, NULL);
 	  coding->dst_pos = PT;
 	  coding->dst_pos_byte = PT_BYTE;
-	  move_gap_both (coding->dst_pos, coding->dst_pos_byte);
 	  set_buffer_internal (current);
 	}
       coding->dst_multibyte
@@ -9081,20 +9062,17 @@ highest priority.  */)
   from_byte = CHAR_TO_BYTE (from);
   to_byte = CHAR_TO_BYTE (to);
 
-  if (from < GPT && to >= GPT)
-    move_gap_both (to, to_byte);
-
-	  /* Section 338 (M1 wiring): analyze a rope copy-out
-	     instead of the gap span.  */
-	  Lisp_Object src = buffer_rope_substring_bytes (current_buffer,
-						       from_byte - BEG_BYTE,
-						       to_byte - BEG_BYTE);
-	  return detect_coding_system (SDATA (src),
-				       to - from, SBYTES (src),
-				       !NILP (highest),
-				       !NILP (BVAR (current_buffer
-						      , enable_multibyte_characters)),
-				       Qnil);
+  /* Section 338/S4.2 (M1 wiring): analyze a rope copy-out instead of
+     the gap span.  */
+  Lisp_Object src = buffer_rope_substring_bytes (current_buffer,
+						 from_byte - BEG_BYTE,
+						 to_byte - BEG_BYTE);
+  return detect_coding_system (SDATA (src),
+			       to - from, SBYTES (src),
+			       !NILP (highest),
+			       !NILP (BVAR (current_buffer,
+					    enable_multibyte_characters)),
+			       Qnil);
 }
 
 DEFUN ("detect-coding-string", Fdetect_coding_string, Sdetect_coding_string,
@@ -9182,14 +9160,6 @@ DEFUN ("find-coding-systems-region-internal",
       end_byte = CHAR_TO_BYTE (e);
       if (e - s == end_byte - start_byte)
 	return Qt;
-
-      if (s < GPT && GPT < e)
-	{
-	  if (GPT - s < e - GPT)
-	    move_gap_both (s, start_byte);
-	  else
-	    move_gap_both (e, end_byte);
-	}
     }
 
   coding_attrs_list = Qnil;
@@ -9445,14 +9415,6 @@ is nil.  */)
       end_byte = CHAR_TO_BYTE (e);
       if (e - s == end_byte - start_byte)
 	return Qnil;
-
-      if (s < GPT && GPT < e)
-	{
-	  if (GPT - s < e - GPT)
-	    move_gap_both (s, start_byte);
-	  else
-	    move_gap_both (e, end_byte);
-	}
       pos = s;
     }
 
@@ -10034,17 +9996,13 @@ encode_string_utf_8 (Lisp_Object string, Lisp_Object buffer,
       struct buffer *buf = XBUFFER (buffer);
       struct buffer *oldb = current_buffer;
 
-      /* Section 546: the staged span is outside the buffer, so the
-	 gap is aligned to point and grown only for the one commit.
-	 A zero-byte result keeps the old insert_from_gap bookkeeping
-	 (modiff_incr treats a zero-length change as one step).  */
+      /* Section 546/S4.2: the staged span is outside the buffer; commit
+	 it at point.  A zero-byte result still runs the modification
+	 bookkeeping (modiff_incr treats a zero-length change as one
+	 step).  */
       current_buffer = buf;
-      if (BUF_GPT (buf) != BUF_PT (buf))
-	move_gap_both (PT, PT_BYTE);
-      if (outbytes > 0)
-	insert_from_gap_source (outbytes, outbytes, staged, false);
-      else
-	insert_from_gap (0, 0, false, false);
+      insert_from_source_at (PT, PT_BYTE, outbytes, outbytes,
+			     staged, false);
       current_buffer = oldb;
     }
   SAFE_FREE ();
@@ -10357,17 +10315,13 @@ decode_string_utf_8 (Lisp_Object string, const char *str, ptrdiff_t str_len,
       struct buffer *buf = XBUFFER (buffer);
       struct buffer *oldb = current_buffer;
 
-      /* Section 546: the staged span is outside the buffer, so the
-	 gap is aligned to point and grown only for the one commit.
-	 A zero-byte result keeps the old insert_from_gap bookkeeping
-	 (modiff_incr treats a zero-length change as one step).  */
+      /* Section 546/S4.2: the staged span is outside the buffer; commit
+	 it at point.  A zero-byte result still runs the modification
+	 bookkeeping (modiff_incr treats a zero-length change as one
+	 step).  */
       current_buffer = buf;
-      if (BUF_GPT (buf) != BUF_PT (buf))
-	move_gap_both (PT, PT_BYTE);
-      if (outbytes > 0)
-	insert_from_gap_source (outchars, outbytes, staged, false);
-      else
-	insert_from_gap (0, 0, false, false);
+      insert_from_source_at (PT, PT_BYTE, outchars, outbytes,
+			     staged, false);
       current_buffer = oldb;
     }
   SAFE_FREE ();

@@ -17086,10 +17086,6 @@ text_outside_line_unchanged_p (struct window *w,
   /* If text or overlays have changed, see where.  */
   if (window_outdated (w))
     {
-      /* Gap in the line?  */
-      if (GPT < start || Z - GPT < end)
-	unchanged_p = false;
-
       /* Changes start in front of the line, or end after it?  */
       if (unchanged_p
 	  && (BEG_UNCHANGED < start - 1
@@ -17101,7 +17097,7 @@ text_outside_line_unchanged_p (struct window *w,
       if (unchanged_p
 	  && FIXNUMP (BVAR (current_buffer, selective_display))
 	  && XFIXNUM (BVAR (current_buffer, selective_display)) > 0
-	  && (BEG_UNCHANGED < start || GPT <= start))
+	  && BEG_UNCHANGED < start)
 	unchanged_p = false;
 
       /* If there are overlays at the start or end of the line, these
@@ -18399,8 +18395,8 @@ mark_window_display_accurate_1 (struct window *w, bool accurate_p)
 
       BUF_UNCHANGED_MODIFIED (b) = BUF_MODIFF (b);
       BUF_OVERLAY_UNCHANGED_MODIFIED (b) = BUF_OVERLAY_MODIFF (b);
-      BUF_BEG_UNCHANGED (b) = BUF_GPT (b) - BUF_BEG (b);
-      BUF_END_UNCHANGED (b) = BUF_Z (b) - BUF_GPT (b);
+      BUF_BEG_UNCHANGED (b) = BUF_Z (b) - BUF_BEG (b);
+      BUF_END_UNCHANGED (b) = BUF_Z (b) - BUF_BEG (b);
 
       w->current_matrix->buffer = b;
       w->current_matrix->begv = BUF_BEGV (b);
@@ -22795,18 +22791,16 @@ try_window_id (struct window *w)
   if (composition_break_at_point)
     GIVE_UP (27);
 
-  /* Make sure beg_unchanged and end_unchanged are up to date.  Do it
-     only if buffer has really changed.  The reason is that the gap is
-     initially at Z for freshly visited files.  The code below would
-     set end_unchanged to 0 in that case.  */
+  /* Make sure beg_unchanged and end_unchanged are up to date.  */
   if (MODIFF > SAVE_MODIFF
       /* This seems to happen sometimes after saving a buffer.  */
-      || BEG_UNCHANGED + END_UNCHANGED > Z_BYTE)
+      || BEG_UNCHANGED + END_UNCHANGED > Z - BEG)
     {
-      if (GPT - BEG < BEG_UNCHANGED)
-	BEG_UNCHANGED = GPT - BEG;
-      if (Z - GPT < END_UNCHANGED)
-	END_UNCHANGED = Z - GPT;
+      ptrdiff_t span = Z - BEG;
+      if (span < BEG_UNCHANGED)
+	BEG_UNCHANGED = span;
+      if (span < END_UNCHANGED)
+	END_UNCHANGED = span;
     }
 
   /* The position of the first and last character that has been changed.  */

@@ -1361,23 +1361,15 @@ in the text it is swapped with will not interfere with auto-saving.
 @section The Buffer Gap
 @cindex buffer gap
 
-  Emacs buffers are implemented using an invisible @dfn{gap} to make
-insertion and deletion faster.  Insertion works by filling in part of
-the gap, and deletion adds to the gap.  Of course, this means that the
-gap must first be moved to the locus of the insertion or deletion.
-Emacs moves the gap only when you try to insert or delete.  This is why
-your first editing command in one part of a large buffer, after
-previously editing in another far-away part, sometimes involves a
-noticeable delay.
-
-  This mechanism works invisibly, and Lisp code should never be affected
-by the gap's current location, but these functions are available for
-getting information about the gap status.
+  Emacs buffers store their text in persistent rope trees rather than
+  in a contiguous gap buffer; the editor-specific gap representation
+  was retired by the worker-VM modernization.  These two functions are
+  retained for compatibility.
 
 @defun gap-position
-This function returns the current gap position in the current buffer.
+This function returns point in the current buffer.
 @end defun
 
 @defun gap-size
-This function returns the current gap size of the current buffer.
+This function always returns 0.
 @end defun

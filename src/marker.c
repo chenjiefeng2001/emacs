@@ -81,7 +81,7 @@ clear_charpos_cache (struct buffer *b)
 /* Converting between character positions and byte positions.  */
 
 /* There are several places in the buffer where we know
-   the correspondence: BEG, BEGV, PT, GPT, ZV and Z,
+   the correspondence: BEG, BEGV, PT, ZV and Z,
    and everywhere there is a marker.  So we find the one of these places
    that is closest to the specified position, and scan from there.  */
 
@@ -196,7 +196,6 @@ buf_charpos_to_bytepos (struct buffer *b, ptrdiff_t charpos)
      we interpolate the result immediately.  */
 
   CONSIDER (BUF_PT (b), BUF_PT_BYTE (b));
-  CONSIDER (BUF_GPT (b), BUF_GPT_BYTE (b));
   CONSIDER (BUF_BEGV (b), BUF_BEGV_BYTE (b));
   CONSIDER (BUF_ZV (b), BUF_ZV_BYTE (b));
 
@@ -358,7 +357,6 @@ buf_bytepos_to_charpos (struct buffer *b, ptrdiff_t bytepos)
   best_below_byte = BEG_BYTE;
 
   CONSIDER (BUF_PT_BYTE (b), BUF_PT (b));
-  CONSIDER (BUF_GPT_BYTE (b), BUF_GPT (b));
   CONSIDER (BUF_BEGV_BYTE (b), BUF_BEGV (b));
   CONSIDER (BUF_ZV_BYTE (b), BUF_ZV (b));
 

@@ -46,10 +46,6 @@ enum { BEG = 1, BEG_BYTE = BEG };
 #define PT (current_buffer->pt + 0)
 #define PT_BYTE (current_buffer->pt_byte + 0)
 
-/* Position of gap in buffer.  */
-#define GPT (current_buffer->text->gpt)
-#define GPT_BYTE (current_buffer->text->gpt_byte)
-
 /* Position of end of accessible range of buffer.  */
 #define ZV (current_buffer->zv)
 #define ZV_BYTE (current_buffer->zv_byte)
@@ -57,40 +53,6 @@ enum { BEG = 1, BEG_BYTE = BEG };
 /* Position of end of buffer.  */
 #define Z (current_buffer->text->z)
 #define Z_BYTE (current_buffer->text->z_byte)
-
-/* Macros for the addresses of places in the buffer.  */
-
-/* WARNING: Use the 'char *' pointers to buffer text with care in code
-   that could GC: GC can relocate buffer text, invalidating such
-   pointers.  It is best to use character or byte position instead,
-   delaying the access through BYTE_POS_ADDR etc. pointers to the
-   latest possible moment.  If you must use the 'char *' pointers
-   (e.g., for speed), be sure to adjust them after any call that could
-   potentially GC.  */
-
-/* Address of beginning of buffer.  */
-#define BEG_ADDR (current_buffer->text->beg)
-
-/* Address of beginning of accessible range of buffer.  */
-#define BEGV_ADDR (BYTE_POS_ADDR (current_buffer->begv_byte))
-
-/* Address of point in buffer.  */
-#define PT_ADDR (BYTE_POS_ADDR (current_buffer->pt_byte))
-
-/* Address of beginning of gap in buffer.  */
-#define GPT_ADDR (current_buffer->text->beg + current_buffer->text->gpt_byte - current_buffer->text->win_start_byte)
-
-/* Address of end of gap in buffer.  */
-#define GAP_END_ADDR (GPT_ADDR + current_buffer->text->gap_size)
-
-/* Address of end of the materialized text window plus the NUL anchor.  */
-#define Z_ADDR (current_buffer->text->beg + (current_buffer->text->win_end_byte - current_buffer->text->win_start_byte) + current_buffer->text->gap_size)
-
-/* Address of end of accessible range of buffer.  */
-#define ZV_ADDR (BYTE_POS_ADDR (current_buffer->zv_byte))
-
-/* Size of gap.  */
-#define GAP_SIZE (current_buffer->text->gap_size)
 
 /* Modification count.  */
 #define MODIFF (current_buffer->text->modiff)
@@ -105,30 +67,9 @@ enum { BEG = 1, BEG_BYTE = BEG };
 #define SAVE_MODIFF (current_buffer->text->save_modiff)
 
 
-/* Position of gap in buffer.  */
-#define BUF_GPT(buf) ((buf)->text->gpt)
-#define BUF_GPT_BYTE(buf) ((buf)->text->gpt_byte)
-
 /* Position of end of buffer.  */
 #define BUF_Z(buf) ((buf)->text->z)
 #define BUF_Z_BYTE(buf) ((buf)->text->z_byte)
-
-/* Address of beginning of buffer.  */
-#define BUF_BEG_ADDR(buf) ((buf)->text->beg)
-
-/* Size of gap.  */
-#define BUF_GAP_SIZE(buf) ((buf)->text->gap_size)
-
-/* Worker-VM S3 (sections 523/556): the window of text that BEG
-   materializes contiguously around the gap, expressed as a byte range
-   of the buffer text in the same coordinates as GPT_BYTE and Z_BYTE.
-   BEG holds [WIN_START, GPT) before the gap and [GPT, WIN_END) after
-   it; bytes outside the window exist only in the rope.  The window is
-   bounded by BUF_WIN_MAX_BYTES plus the gap reserve and is refilled
-   from the rope on demand.  buffer_check_window asserts the geometry
-   and I1 at every committed write in a --enable-checking build.  */
-#define BUF_WIN_START_BYTE(buf) ((buf)->text->win_start_byte)
-#define BUF_WIN_END_BYTE(buf) ((buf)->text->win_end_byte)
 
 /* Modification count.  */
 #define BUF_MODIFF(buf) ((buf)->text->modiff)
@@ -175,7 +116,6 @@ extern void set_point_both (ptrdiff_t, ptrdiff_t);
 extern void temp_set_point_both (struct buffer *,
 				 ptrdiff_t, ptrdiff_t);
 extern void set_point_from_marker (Lisp_Object);
-extern void enlarge_buffer_text (struct buffer *, ptrdiff_t);
 
 INLINE void
 SET_PT (ptrdiff_t position)
@@ -210,25 +150,6 @@ BUF_TEMP_SET_PT (struct buffer *buffer, ptrdiff_t position)
 #define BUF_BYTES_MAX \
   (ptrdiff_t) min (MOST_POSITIVE_FIXNUM - 1, min (SIZE_MAX, PTRDIFF_MAX))
 
-/* Maximum gap size after compact_buffer, in bytes.  Also
-   used in make_gap_larger to get some extra reserved space.  */
-
-enum { GAP_BYTES_DFL = 2000 };
-
-/* Minimum gap size after compact_buffer, in bytes.  Also
-   used in make_gap_smaller to avoid too small gap size.  */
-
-enum { GAP_BYTES_MIN = 20 };
-
-/* Section 556: the text window materialized in BEG is bounded.  A
-   refilled window targets at most BUF_WIN_MAX_BYTES text bytes and a
-   gap reserve of BUF_WIN_GAP_TARGET bytes; local edits may move the
-   reserve into the window, so the total allocation is bounded by
-   BUF_WIN_MAX_BYTES + BUF_WIN_GAP_TARGET bytes plus char-boundary
-   rounding.  The rope remains the sole text authority.  */
-enum { BUF_WIN_MAX_BYTES = 32768 };
-enum { BUF_WIN_GAP_TARGET = GAP_BYTES_DFL };
-
 /* For those very rare cases where you may have a "random" pointer into
    the middle of a multibyte char, this moves to the next boundary.  */
 extern ptrdiff_t advance_to_char_boundary (ptrdiff_t byte_pos);
@@ -259,25 +180,8 @@ struct ts_linecol
 
 struct buffer_text
   {
-    /* Actual address of buffer contents.  If REL_ALLOC is defined,
-       this address might change when blocks are relocated which can
-       e.g. happen when malloc is called.  So, don't pass a pointer
-       into a buffer's text to functions that malloc.  */
-    unsigned char *beg;
-
-    ptrdiff_t gpt;		/* Char pos of gap in buffer.  */
     ptrdiff_t z;		/* Char pos of end of buffer.  */
-    ptrdiff_t gpt_byte;		/* Byte pos of gap in buffer.  */
     ptrdiff_t z_byte;		/* Byte pos of end of buffer.  */
-    ptrdiff_t gap_size;		/* Size of buffer's gap.  */
-    /* Section 556: the text window materialized in BEG.  BEG holds
-       [win_start_byte, gpt_byte) before the gap and [gpt_byte,
-       win_end_byte) after it, with the allocation sized
-       (win_end_byte - win_start_byte) + gap_size + 1.  The rope remains
-       the sole text authority; bytes outside this window live only in
-       the rope and are refilled on demand.  */
-    ptrdiff_t win_start_byte;
-    ptrdiff_t win_end_byte;
     modiff_count modiff;	/* This counts buffer-modification events
 				   for this buffer.  It is increased
 				   logarithmically to the extent of the
@@ -295,10 +199,10 @@ struct buffer_text
     modiff_count compact;	/* Set to modiff each time when compact_buffer
 				   is called for this buffer.  */
 
-    /* Minimum value of GPT - BEG since last redisplay that finished.  */
+    /* Minimum value of PT - BEG since last redisplay that finished.  */
     ptrdiff_t beg_unchanged;
 
-    /* Minimum value of Z - GPT since last redisplay that finished.  */
+    /* Minimum value of Z - PT since last redisplay that finished.  */
     ptrdiff_t end_unchanged;
 
     /* MODIFF as of last redisplay that finished; if it matches MODIFF,
@@ -326,11 +230,6 @@ struct buffer_text
     struct Lisp_Marker *markers;
 # endif
 
-    /* Usually false.  Temporarily true while decoding in place from the
-       gap to prevent Fgarbage_collect from shrinking the gap and losing
-       not-yet-decoded bytes.  */
-    bool_bf inhibit_shrinking : 1;
-
     /* True if it needs to be redisplayed.  */
     bool_bf redisplay : 1;
 
@@ -338,9 +237,8 @@ struct buffer_text
        immutable AVL tree of Lisp strings (see buffer.c); it is nil for
        an empty buffer.  ROPE_VALID is true when ROPE corresponds to
        ROPE_MODIFF, which in turn is the CHARS_MODIFF value at the last
-       successful sync.  A change that cannot be applied incrementally
-       (because it bypassed the before/after change hooks) clears
-       ROPE_VALID, and the next snapshot rebuilds from the gap buffer.
+       successful sync.  The rope is the sole text authority; a length
+       mirror mismatch aborts unless the checking repair path runs.
        ROPE_PRE_MODIFF and ROPE_BEFORE_VALID record that
        signal_before_change ran for the change about to complete, so
        signal_after_change can update the rope only when it was in sync
@@ -398,14 +296,6 @@ extern bool buffer_rope_splice_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,
 				      Lisp_Object *);
 extern void buffer_rope_splice_commit (struct buffer *, Lisp_Object,
 				       Lisp_Object, Lisp_Object, ptrdiff_t);
-/* Section 435: gap-read census (M2.3), compiled only when checking
-   is enabled.  While `crdt-gap-trap' is on and the rope mirror is
-   current, BYTE_POS_ADDR notes its caller; reads inside the mirror
-   builder are exempt via CRDT_GAP_TRAP_EXEMPT.  */
-#ifdef ENABLE_CHECKING
-extern ptrdiff_t crdt_gap_trap_exempt;
-extern void crdt_gap_note (ptrdiff_t);
-#endif
 extern int rope_char_at_byte (Lisp_Object, ptrdiff_t);
 extern int rope_char_at_byte_and_len (Lisp_Object, ptrdiff_t, int *);
 extern int rope_byte_at (Lisp_Object, ptrdiff_t);
@@ -425,7 +315,6 @@ extern void buffer_rope_copy_range (Lisp_Object, ptrdiff_t, ptrdiff_t,
 /* Section 541: raw-byte form of buffer_rope_copy_range for ROOT.  */
 extern void buffer_rope_copy_byte_range (Lisp_Object, ptrdiff_t, ptrdiff_t,
 					 unsigned char *);
-extern void buffer_rope_fill_text (struct buffer *);
 /* Section 518: O(log N) newline count over a synced-rope byte range;
    section 527 made it sync a stale mirror instead of returning -1.  */
 extern ptrdiff_t buffer_rope_count_lines (struct buffer *,
@@ -1228,23 +1117,6 @@ bset_text_conversion_style (struct buffer *b, Lisp_Object val)
   b->text_conversion_style_ = val;
 }
 
-/* BUFFER_CEILING_OF (resp. BUFFER_FLOOR_OF), when applied to n, return
-   the max (resp. min) p such that
-
-   BYTE_POS_ADDR (p) - BYTE_POS_ADDR (n) == p - n       */
-
-INLINE ptrdiff_t
-BUFFER_CEILING_OF (ptrdiff_t bytepos)
-{
-  return (bytepos < GPT_BYTE && GPT < ZV ? GPT_BYTE : ZV_BYTE) - 1;
-}
-
-INLINE ptrdiff_t
-BUFFER_FLOOR_OF (ptrdiff_t bytepos)
-{
-  return BEGV <= GPT && GPT_BYTE <= bytepos ? GPT_BYTE : BEGV_BYTE;
-}
-
 /* The BUF_BEGV[_BYTE], BUF_ZV[_BYTE], and BUF_PT[_BYTE] functions cannot
    be used for assignment; use SET_BUF_* functions below for that.  */
 
@@ -1314,28 +1186,6 @@ BUF_BEG_BYTE (struct buffer *buf)
   return BEG_BYTE;
 }
 
-/* Address of beginning of gap of buffer.  */
-INLINE unsigned char *
-BUF_GPT_ADDR (struct buffer *buf)
-{
-  return buf->text->beg + buf->text->gpt_byte - buf->text->win_start_byte;
-}
-
-/* Address of end of buffer.  */
-INLINE unsigned char *
-BUF_Z_ADDR (struct buffer *buf)
-{
-  return buf->text->beg + (buf->text->win_end_byte - buf->text->win_start_byte)
-    + buf->text->gap_size;
-}
-
-/* Address of end of gap in buffer.  */
-INLINE unsigned char *
-BUF_GAP_END_ADDR (struct buffer *buf)
-{
-  return BUF_GPT_ADDR (buf) + buf->text->gap_size;
-}
-
 /* Compute how many characters at the top and bottom of BUF are
    unchanged when the range START..END is modified.  This computation
    must be done each time BUF is modified.  */
@@ -1403,33 +1253,7 @@ SET_BUF_PT_BOTH (struct buffer *buf, ptrdiff_t charpos, ptrdiff_t byte)
 }
 
 /* Functions to access a character or byte in the current buffer,
-   or convert between a byte position and an address.
-   These functions do not check that the position is in range.  */
-
-/* See the important WARNING above about using the 'char *' pointers
-   returned by these functions.  */
-
-/* Return the address of byte position N in current buffer.  */
-
-INLINE unsigned char *
-BYTE_POS_ADDR (ptrdiff_t n)
-{
-#ifdef ENABLE_CHECKING
-  if (crdt_gap_trap)
-    crdt_gap_note (n);
-#endif
-  return ((n < GPT_BYTE ? 0 : GAP_SIZE)
-	  + (n - current_buffer->text->win_start_byte)
-	  + BEG_ADDR);
-}
-
-/* Return the address of char position N.  */
-
-INLINE unsigned char *
-CHAR_POS_ADDR (ptrdiff_t n)
-{
-  return BYTE_POS_ADDR (buf_charpos_to_bytepos (current_buffer, n));
-}
+   or convert between a byte position and an address.  */
 
 /* Convert a character position to a byte position.  */
 
@@ -1768,31 +1592,6 @@ CHAR_AT_BYTEPOS (ptrdiff_t n)
     return 0;
   return rope_char_at_byte (buffer_rope_sync (current_buffer),
 			    n - BEG_BYTE);
-}
-
-/* Return the address of character at byte position POS in buffer BUF.
-   Note that both arguments can be computed more than once.  */
-
-INLINE unsigned char *
-BUF_BYTE_ADDRESS (struct buffer *buf, ptrdiff_t pos)
-{
-#ifdef ENABLE_CHECKING
-  /* Section 485: census the buffer-parameterized gap accessor too (the
-     same table as BYTE_POS_ADDR; only the current buffer counts).  */
-  if (crdt_gap_trap_buf && buf == current_buffer)
-    crdt_gap_note (pos);
-#endif
-  return (buf->text->beg + (pos - buf->text->win_start_byte)
-	  + (pos < buf->text->gpt_byte ? 0 : buf->text->gap_size));
-}
-
-/* Return the address of character at char position POS in buffer BUF.
-   Note that both arguments can be computed more than once.  */
-
-INLINE unsigned char *
-BUF_CHAR_ADDRESS (struct buffer *buf, ptrdiff_t pos)
-{
-  return BUF_BYTE_ADDRESS (buf, buf_charpos_to_bytepos (buf, pos));
 }
 
 /* Return the byte at byte position N in buffer BUF.   */

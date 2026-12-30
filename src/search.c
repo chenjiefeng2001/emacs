@@ -2482,8 +2482,6 @@ since only regular expressions have distinguished subexpressions.  */)
 	    {
 	      begbyte = CHAR_TO_BYTE (search_regs.start[idx]);
 	      add_len = CHAR_TO_BYTE (search_regs.end[idx]) - begbyte;
-	      if (search_regs.start[idx] < GPT && GPT < search_regs.end[idx])
-		move_gap_both (search_regs.start[idx], begbyte);
 	    }
 
 
@@ -2497,11 +2495,9 @@ since only regular expressions have distinguished subexpressions.  */)
 	  /* Now the stuff we want to add to SUBSTED.  */
 	  if (idx >= 0)
 	    {
-	      /* Section 342 (M1 wiring): copy the matched span
+	      /* Section 342/S4.2 (M1 wiring): copy the matched span
 		 out of the rope mirror into SUBSTED (malloc
-		 storage, immune to relocation during the copy).
-		 The move_gap_both above is retained, harmless
-		 as in section 338.  */
+		 storage, immune to relocation during the copy).  */
 	      buffer_rope_copy_bytes (current_buffer,
 				      begbyte - BEG_BYTE,
 				      begbyte - BEG_BYTE + add_len,

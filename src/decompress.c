@@ -267,10 +267,8 @@ This function can be called only in unibyte buffers.  */)
   istart = XFIXNUM (start);
   iend = XFIXNUM (end);
 
-  /* Do the following before manipulating the gap.  */
+  /* Do the following before reading the text.  */
   modify_text (istart, iend);
-
-  move_gap_both (iend, iend);
 
   stream.zalloc = Z_NULL;
   stream.zfree = Z_NULL;
@@ -291,11 +289,10 @@ This function can be called only in unibyte buffers.  */)
   unwind_data.input_copy = NULL;
   record_unwind_protect_ptr (unwind_decompress, &unwind_data);
 
-  /* Section 334 (M1 wiring): copy the compressed span out of
-     the rope mirror up front; the inflate loop then reads
-     from stable malloc storage (insert_from_gap below moves
-     the gap, and sync may have relocated things).  Freed by
-     unwind_decompress on success, error, and quit alike.  */
+  /* Section 334/S4.2 (M1 wiring): copy the compressed span out of
+     the rope mirror up front; the inflate loop then reads from
+     stable malloc storage (insert_1_both below splices the rope).
+     Freed by unwind_decompress on success, error, and quit alike.  */
   unwind_data.input_copy = xmalloc (iend - istart > 0 ? iend - istart : 1);
   buffer_rope_copy_bytes (current_buffer, istart - BEG_BYTE,
 			  iend - BEG_BYTE, unwind_data.input_copy);
@@ -322,15 +319,13 @@ This function can be called only in unibyte buffers.  */)
       inflate_status = inflate (&stream, Z_NO_FLUSH);
       pos_byte += avail_in - stream.avail_in;
       decompressed = avail_out - stream.avail_out;
-      /* Section 538: inflate into stack storage, then insert the bytes
-	 through the rope-primary primitive instead of inflating into
-	 the gap and committing with insert_from_gap.  The insertion
-	 position walks forward with the gap and point, and the
-	 point-max clamp in unwind_decompress still decides the final
-	 point.  INHERIT is false, as insert_from_gap grafted no
-	 intervals; the cache invalidation at the old GPT site is
-	 kept.  */
-      invalidate_buffer_caches (current_buffer, GPT, GPT);
+      /* Section 538/S4.2: inflate into stack storage, then insert the
+	 bytes through the rope-primary primitive.  The insertion
+	 position walks forward with point, and the point-max clamp in
+	 unwind_decompress still decides the final point.  INHERIT is
+	 false, as the staged insertion grafted no intervals; the cache
+	 invalidation at the edit site is kept.  */
+      invalidate_buffer_caches (current_buffer, PT, PT);
       insert_1_both ((const char *) chunk, decompressed, decompressed,
 		     false, false, false);
       unwind_data.nbytes += decompressed;

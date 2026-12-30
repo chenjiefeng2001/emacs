@@ -913,23 +913,21 @@ is in effect, in which case it is less.  */)
 }
 
 DEFUN ("gap-position", Fgap_position, Sgap_position, 0, 0, 0,
-       doc: /* Return the position of the gap, in the current buffer.
-See also `gap-size'.  */)
+       doc: /* Return the current insertion position in the current buffer.
+The gap buffer is retired (WORKER_VM section 560); this is retained as
+a compatibility accessor and returns point.  See also `gap-size'.  */)
   (void)
 {
-  Lisp_Object temp;
-  XSETFASTINT (temp, GPT);
-  return temp;
+  return make_fixnum (PT);
 }
 
 DEFUN ("gap-size", Fgap_size, Sgap_size, 0, 0, 0,
-       doc: /* Return the size of the current buffer's gap.
-See also `gap-position'.  */)
+       doc: /* Return the current buffer's gap size.
+The gap buffer is retired (WORKER_VM section 560); this is retained as
+a compatibility accessor and always returns 0.  See also `gap-position'.  */)
   (void)
 {
-  Lisp_Object temp;
-  XSETFASTINT (temp, GAP_SIZE);
-  return temp;
+  return make_fixnum (0);
 }
 
 DEFUN ("position-bytes", Fposition_bytes, Sposition_bytes, 1, 1, 0,
@@ -2307,7 +2305,7 @@ and don't mark the buffer as really changed.
 Both characters must have the same length of multi-byte form.  */)
   (Lisp_Object start, Lisp_Object end, Lisp_Object fromchar, Lisp_Object tochar, Lisp_Object noundo)
 {
-  register ptrdiff_t pos, pos_byte, stop, i, len, end_byte;
+  register ptrdiff_t pos, pos_byte, stop, len, end_byte;
   /* Keep track of the first change in the buffer:
      if 0 we haven't found it yet.
      if < 0 we've found it and we've run the before-change-function.
@@ -2380,8 +2378,6 @@ Both characters must have the same length of multi-byte form.  */)
       bset_filename (current_buffer, Qnil);
     }
 
-  if (pos_byte < GPT_BYTE)
-    stop = min (stop, GPT_BYTE);
   while (1)
     {
       ptrdiff_t pos_byte_next = pos_byte;
@@ -4558,13 +4554,8 @@ transpose_markers (ptrdiff_t start1, ptrdiff_t end1,
     TEMP_SET_PT_BOTH (PT - (start2 - start1),
 		      PT_BYTE - (start2_byte - start1_byte));
 
-  /* We used to adjust the endpoints here to account for the gap, but that
-     isn't good enough.  Even if we assume the caller has tried to move the
-     gap out of our way, it might still be at start1 exactly, for example;
-     and that places it `inside' the interval, for our purposes.  The amount
-     of adjustment is nontrivial if there's a `denormalized' marker whose
-     position is between GPT and GPT + GAP_SIZE, so it's simpler to leave
-     the dirty work to Fmarker_position, below.  */
+  /* The removed gap buffer used to adjust endpoints here; explicit
+     marker conversion is handled by Fmarker_position below.  */
 
   /* The difference between the region's lengths */
   diff = (end2 - start2) - (end1 - start1);
@@ -4634,7 +4625,7 @@ ring.  */)
 {
   register ptrdiff_t start1, end1, start2, end2;
   ptrdiff_t start1_byte, end1_byte, start2_byte, end2_byte;
-  ptrdiff_t gap, len1, len_mid, len2;
+  ptrdiff_t len1, len_mid, len2;
   ptrdiff_t len1_byte, len_mid_byte, len2_byte;
   unsigned char *temp;
 
@@ -4652,7 +4643,6 @@ ring.  */)
   end1 = XFIXNAT (endr1);
   start2 = XFIXNAT (startr2);
   end2 = XFIXNAT (endr2);
-  gap = GPT;
 
   /* Swap the regions if they're reversed.  We do not swap the
      corresponding Lisp objects as well, since we reference these only
@@ -4688,34 +4678,8 @@ ring.  */)
 			     BUF_TS_LINECOL_POINT (current_buffer));
 #endif
 
-  /* Run the before-change-functions *before* we move the gap.  */
+  /* Run the before-change-functions before reading the text.  */
   modify_text (start1, end2);
-
-  /* It must be pointed out that the really studly thing to do would
-     be not to move the gap at all, but to leave it in place and work
-     around it if necessary.  This would be extremely efficient,
-     especially considering that people are likely to do
-     transpositions near where they are working interactively, which
-     is exactly where the gap would be found.  However, such code
-     would be much harder to write and to read.  So, if you are
-     reading this comment and are feeling squirrely, by all means have
-     a go!  I just didn't feel like doing it, so I will simply move
-     the gap the minimum distance to get it out of the way, and then
-     deal with an unbroken array.  */
-
-  /* Hmmm... how about checking to see if the gap is large
-     enough to use as the temporary storage?  That would avoid an
-     allocation... interesting.  Later, don't fool with it now.  */
-
-  /* Make sure the gap won't interfere, by moving it out of the text
-     we will operate on.  */
-  if (start1 < gap && gap < end2)
-    {
-      if (gap - start1 < end2 - gap)
-	move_gap_both (start1, start1_byte);
-      else
-	move_gap_both (end2, end2_byte);
-    }
 
   start2_byte = CHAR_TO_BYTE (start2);
   end1_byte = CHAR_TO_BYTE (end1);
@@ -4819,12 +4783,11 @@ ring.  */)
 	set_text_properties_1 (startr1, endr2, Qnil, buf, tmp_interval3);
     }
 
-  /* Section 452: the text move is an engine splice, not an in-place
-     byte shuffle: R2 M R1 is assembled in scratch and the whole span
-     replaced in one go.  The gap was moved out of the span above, so
-     each piece is a contiguous read.  Undo records, interval grafting
-     and the marker permutation (done before the splice) are
-     unchanged.  */
+  /* Section 452/S4.2: the text move is an engine splice, not an
+     in-place byte shuffle: R2 M R1 is assembled in scratch and the
+     whole span replaced in one go from the rope.  Undo records,
+     interval grafting and the marker permutation (done before the
+     splice) are unchanged.  */
   if (NILP (leave_markers))
     {
       /* FIXME: Since the undo info doesn't record the transposition as its own

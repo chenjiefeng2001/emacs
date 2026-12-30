@@ -21887,3 +21887,63 @@ aPREFIXaaaa.  No 72 h soak verdict exists yet.
 
 Files: src/insdel.c, src/buffer.c, src/buffer.h, src/lisp.h,
 bench/worker_vm/egwalk_mirrorgate.el.
+
+### 560. S4.2: remove gap storage and migrate every reader (2026-12-31)
+
+The gap buffer is physically gone.  struct buffer_text no longer has
+beg, gpt, gpt_byte, gap_size, win_start_byte or win_end_byte, nor
+inhibit_shrinking.  buffer.h drops the GPT/BUF_GPT pairs, the
+BEG_ADDR/GAP_SIZE/window macros, BYTE_POS_ADDR/CHAR_POS_ADDR,
+BUF_BYTE_ADDRESS/BUF_CHAR_ADDRESS and the BUF_*_ADDR helpers,
+BUFFER_CEILING_OF/BUFFER_FLOOR_OF, GAP_BYTES_*/BUF_WIN_* enums and
+enlarge_buffer_text.  buffer.c deletes alloc/free_buffer_text, the mmap
+buffer allocator, buffer_rope_fill_text, the gap-read census hooks and
+the Lisp crdt-gap-trap variables.  Buffer creation no longer allocates
+text scratch, kill-buffer frees no text array, swap-text has no ralloc
+reset, and set-buffer-multibyte has no GPT cursor.  pdumper stops
+dumping/restoring the removed fields and only queues RELOC_BUFFER for
+the MPS marker resurrection; the buffer_text struct pin is now
+HASH_buffer_text_0DE2AB4E5F (igc.c and pdumper.c).  Doc/lispref buffer
+and internals descriptions now describe the rope.
+
+insdel.c removes move_gap_both and the compatibility GPT updates.
+insert_from_gap_source/insert_from_gap are replaced by
+insert_from_source_at(charpos, bytepos, nchars, nbytes, src,
+before_markers), which splices the rope at explicit positions and keeps
+undo, marker, interval, point and zero-length bookkeeping.  coding.c
+passes dst_pos/dst_pos_byte and produced offsets, removing every
+gap-alignment move, the inhibit_shrinking save/restore and its
+decode/encode target guesses.  fileio.c uses BYTE_TO_CHAR after
+deletion instead of reading GPT; editfns.c, fns.c, process.c, search.c,
+xml.c, decompress.c and regex-emacs.c drop all gap moves and
+gap-pointer assumptions; nsterm.m copies accessibility text through
+buffer_rope_copy_bytes.  editfns.c keeps gap-position/gap-size as
+compatibility accessors returning point and 0.
+
+Unchanged-text tracking no longer uses a gap position: insert and delete
+paths call BUF_COMPUTE_UNCHANGED on the actual edit range, xdisp.c
+drops the gap-in-line test, and an accurate redisplay resets both spans
+to the full buffer length so the next edit narrows them exactly from
+both ends.
+
+Verified with MPS Checking /home/chenjiefeng/emacs-s3 and classic
+Checking /home/chenjiefeng/emacs-worker-chkc builds green.  TU checks
+for all 14 modified C files pass under MPS and classic, igc.c passes
+under MPS, buffer.c and insdel.c pass with BYTE_COMBINING_DEBUG, and
+buffer/insdel/pdumper/igc pass with -DCHECK_STRUCTS against the
+regenerated dmpstruct.h (only pre-existing pdumper and igc enum/const
+warnings).  Probes 550/551/556 are bad=0 on MPS; probe560 (gap
+accessors, edits, large insert, snapshot) is bad=0 on both builds.  The
+12-suite batch is 12 of 12 green.  The 49-suite sweep has only the
+documented fns-tests-weak-key-removal and the known flaky
+process-tests fd-setsize timeout.  bench528 is 15 of 15 (mirrorgate
+included) and bench529 7 of 7; gc540 is 200 decodes bad=0; the 30 s
+soak reports 66013 operations bad=0; the custom classic pdump
+restores 80006 chars, point 12345 and prefix aPREFIXaaaa.  No 72 h soak
+verdict exists yet.
+
+Files: src/buffer.c, src/buffer.h, src/insdel.c, src/lisp.h, src/coding.c,
+src/editfns.c, src/fileio.c, src/regex-emacs.c, src/xdisp.c,
+src/marker.c, src/process.c, src/search.c, src/xml.c, src/fns.c,
+src/decompress.c, src/nsterm.m, src/pdumper.c, src/igc.c,
+doc/lispref/buffers.texi, doc/lispref/internals.texi.

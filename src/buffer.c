@@ -45,10 +45,6 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "pdumper.h"
 #include "igc.h"
 
-#ifdef WINDOWSNT
-#include "w32heap.h"		/* for mmap_* */
-#endif
-
 #ifdef HAVE_TREE_SITTER
 #include "treesit.h"
 #endif
@@ -125,8 +121,6 @@ Lisp_Object Vbuffer_alist;
 
 static Lisp_Object QSFundamental;	/* A string "Fundamental".  */
 
-static void alloc_buffer_text (struct buffer *, ptrdiff_t);
-static void free_buffer_text (struct buffer *b);
 static void copy_overlays (struct buffer *, struct buffer *);
 static void modify_overlay (struct buffer *, ptrdiff_t, ptrdiff_t);
 static Lisp_Object buffer_lisp_local_variables (struct buffer *, bool);
@@ -621,26 +615,12 @@ even if it is dead.  The return value is never nil.  */)
 
   memset (&b->local_flags, 0, sizeof (b->local_flags));
 
-  BUF_GAP_SIZE (b) = 20;
-  BUF_WIN_START_BYTE (b) = BEG_BYTE;
-  BUF_WIN_END_BYTE (b) = BEG_BYTE;
-  block_input ();
-  /* We allocate extra 1-byte at the tail and keep it always '\0' for
-     anchoring a search.  */
-  alloc_buffer_text (b, BUF_GAP_SIZE (b) + 1);
-  unblock_input ();
-  if (! BUF_BEG_ADDR (b))
-    buffer_memory_full (BUF_GAP_SIZE (b) + 1);
-
   b->pt = BEG;
   b->begv = BEG;
   b->zv = BEG;
   b->pt_byte = BEG_BYTE;
   b->begv_byte = BEG_BYTE;
   b->zv_byte = BEG_BYTE;
-
-  BUF_GPT (b) = BEG;
-  BUF_GPT_BYTE (b) = BEG_BYTE;
 
   BUF_Z (b) = BEG;
   BUF_Z_BYTE (b) = BEG_BYTE;
@@ -655,8 +635,6 @@ even if it is dead.  The return value is never nil.  */)
   BUF_OVERLAY_UNCHANGED_MODIFIED (b) = 1;
   BUF_END_UNCHANGED (b) = 0;
   BUF_BEG_UNCHANGED (b) = 0;
-  *(BUF_GPT_ADDR (b)) = *(BUF_Z_ADDR (b)) = 0; /* Put an anchor '\0'.  */
-  b->text->inhibit_shrinking = false;
   b->text->redisplay = false;
 
   b->newline_cache = 0;
@@ -1703,20 +1681,13 @@ buffer as BUFFER.  */)
   return modiff_to_integer (BUF_CHARS_MODIFF (decode_buffer (buffer)));
 }
 
-/* Worker-VM v2.0: persistent chunked text.
-   The buffer keeps its gap buffer as the editing representation, but
-   snapshots do not copy it.  Instead a rope -- an immutable AVL tree of
-   immutable Lisp strings -- is maintained alongside the gap buffer.
-   A snapshot stores the current rope root, so taking a snapshot is O(1)
-   once the rope exists.  Every edit replaces the affected path with a
-   fresh root; old roots, and the strings they hold, stay valid and are
-   reclaimed by GC when no snapshot refers to them.
-
-   The rope is built lazily on the first snapshot.  From then on
-   signal_before_change/signal_after_change update it in place.  A
-   change that bypasses those hooks (or arrives in a shape we cannot
-   verify) clears the rope; the next snapshot rebuilds it from the gap
-   buffer, so a missed hook costs time, never correctness.  */
+/* Worker-VM v2.0/S4.2: persistent chunked text.
+   The buffer text is an immutable AVL rope of immutable Lisp strings.
+   A snapshot stores the current rope root, so taking a snapshot is
+   O(1).  Every edit replaces the affected path with a fresh root; old
+   roots, and the strings they hold, stay valid and are reclaimed by GC
+   when no snapshot refers to them.  The rope is the sole text
+   authority: writes splice it directly and no gap buffer exists.  */
 
 #define ROPE_NODE_SIZE 6
 
@@ -2147,8 +2118,7 @@ rope_from_bytes (const unsigned char *bytes, ptrdiff_t nbytes, bool mb)
 }
 
 /* Diagnostic counter: how many times a snapshot had to rebuild the
-   rope from the gap buffer instead of reusing an incrementally updated
-   one.  Kept for the snapshot probes; with the rope authoritative there
+   rope.  Kept for the snapshot probes; with the rope authoritative there
    is no rebuild path, so it stays zero.  */
 static unsigned int rope_rebuild_count;
 
@@ -2230,45 +2200,7 @@ crdt_event_seq_next (void)
   return __atomic_add_fetch (&replay_seq, 1, __ATOMIC_RELAXED);
 }
 
-/* Section 435: gap-read census (checking builds only).  CRDT_GAP_TRAP
-   is the Lisp switch (DEFVAR_BOOL below); hits are collected per caller
-   return address so one run yields the whole list of still-active gap
-   readers.  */
-#ifdef ENABLE_CHECKING
-ptrdiff_t crdt_gap_trap_exempt;
-
-struct gap_hit
-{
-  const void *ra;
-  ptrdiff_t count;
-};
-
-static struct gap_hit gap_hits[256];
-static ptrdiff_t gap_hit_count;
-
-void
-crdt_gap_note (ptrdiff_t pos)
-{
-  if (crdt_gap_trap_exempt > 0
-      || !buffer_rope_is_current (current_buffer))
-    return;
-  const void *ra = __builtin_return_address (0);
-  for (ptrdiff_t i = 0; i < gap_hit_count; i++)
-    if (gap_hits[i].ra == ra)
-      {
-	gap_hits[i].count++;
-	return;
-      }
-  if (gap_hit_count < 256)
-    {
-      gap_hits[gap_hit_count].ra = ra;
-      gap_hits[gap_hit_count].count = 1;
-      gap_hit_count++;
-    }
-}
-#endif /* ENABLE_CHECKING */
-
-/* Record that the gap buffer is about to change.  Called by
+/* Record that the buffer text is about to change.  Called by
    signal_before_change after the user's before-change hooks ran.  */
 void
 buffer_rope_before_change (struct buffer *b)
@@ -2452,19 +2384,20 @@ buffer_rope_after_change (struct buffer *b, ptrdiff_t charpos,
       return;
     }
 
-  /* Section 521: a change that reaches here did not commit its rope
-     (rope-first writes are deduped above, and the bridge counter
-     read 0 across the suites and soak).  Without the gap there is
-     no span to read, so the mirror is dropped and rebuilt by the
-     next sync; the counter now names writers that bypass the rope.  */
+  /* Section 521/S4.2: a change that reaches here did not commit its
+     rope (rope-first writes are deduped above, and the bridge counter
+     read 0 across the suites and soak).  There is no gap/window text to
+     rebuild from, so drop is a hard failure; the counter names writers
+     that bypass the rope.  */
   __atomic_add_fetch (&rope_bridge_count, 1, __ATOMIC_RELAXED);
   buffer_rope_drop (b);
 }
 
-/* Section 472: rope-primary write.  The durable rope is spliced from the
-   inserted bytes first; the gap update follows in the caller.  Return
-   true when the rope was updated, with the deleted and inserted roots for
-   buffer_rope_splice_commit.  Requires the rope to be current.  */
+/* Section 472/S4.2: rope-primary write.  The durable rope is spliced
+   from the inserted bytes; the caller then updates the text counters
+   and commits the splice.  Return true when the rope was updated, with
+   the deleted and inserted roots for buffer_rope_splice_commit.
+   Requires the rope to be current.  */
 bool
 buffer_rope_splice_bytes (struct buffer *b, ptrdiff_t charpos,
 			  ptrdiff_t lendel, const char *ins,
@@ -2491,27 +2424,25 @@ buffer_rope_splice_bytes (struct buffer *b, ptrdiff_t charpos,
     return false;
   Lisp_Object joined = rope_join (left, rope_join (inserted, right));
 
-  /* Section 516: the rope is spliced before the gap counters move
+  /* Section 516/S4.2: the rope is spliced before the counters move
      (rope-primary), so the invariant is checked against the caller's
-     post-change totals, not the stale BUF_Z.  */
+     post-change totals, not stale BUF_Z.  */
   if (rope_chars (joined) != out_chars
       || rope_bytes (joined) != out_bytes)
     return false;
 
-  /* Section 516: the rope itself is only assigned by the commit.  A
-     reader between splice and commit (the undo record of a delete,
-     for example) must see the pre-change rope, which still matches
-     the pre-change gap counters; assigning here would make the
-     mirror look non-current and a sync would rebuild from the stale
-     gap, clobbering the splice.  Section 524 publishes the spliced
-     rope later, once the gap holds the new text.  */
+  /* Section 516/S4.2: the rope itself is only assigned by the commit.
+     A reader between splice and commit (the undo record of a delete,
+     for example) must see the pre-change rope, which still matches the
+     pre-change counters.  Section 524 publishes the spliced rope at the
+     commit, after the counters reflect the new text.  */
   *joined_ret = joined;
   *middle_ret = middle;
   *inserted_ret = inserted;
   return true;
 }
 
-/* Section 472: finish a rope-primary write: the gap and the modification
+/* Section 472/S4.2: finish a rope-primary write: the modification
    counters are already updated, so the mirror is current by definition;
    cross-check it and record the replay entry.  */
 void
@@ -2538,9 +2469,8 @@ buffer_rope_splice_commit (struct buffer *b, Lisp_Object joined,
   if (b->text->rope_edit_count >= rope_leaf_check_interval (b))
     {
       if (rope_leaf_count (b->text->rope) > rope_leaf_limit (b))
-	/* Section 521: fragmentation recovery works from the rope alone
-	   -- canonical leaves of rope_leaf_chars() characters -- so the
-	   gap is no longer needed to rebuild an over-limit mirror.  */
+	/* Section 521/S4.2: fragmentation recovery works from the rope
+	   alone -- canonical leaves of rope_leaf_chars() characters.  */
 	b->text->rope = rope_compact (b->text->rope,
 				      !NILP (BVAR (b,
 						   enable_multibyte_characters)));
@@ -2971,25 +2901,6 @@ buffer_rope_substring_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to)
   bool mb = !NILP (BVAR (b, enable_multibyte_characters));
   return rope_substring (root, rope_byte_to_char (root, from),
 			 rope_byte_to_char (root, to), mb);
-}
-
-/* Section 509/S4.1: pdumper restore still needs a non-NULL scratch
-   allocation, but the rope is the sole text authority and no reader
-   uses the old window bytes.  Park the legacy geometry on an empty
-   anchor; S4.2 removes the allocation and fields altogether.  */
-void
-buffer_rope_fill_text (struct buffer *b)
-{
-  if (!buffer_rope_is_current (b))
-    emacs_abort ();
-  struct buffer_text *t = b->text;
-  eassert (t->beg != NULL);
-  t->win_start_byte = BEG_BYTE;
-  t->win_end_byte = BEG_BYTE;
-  t->gap_size = 0;
-  t->gpt = BEG;
-  t->gpt_byte = BEG_BYTE;
-  t->beg[0] = '\0';
 }
 
 /* Section 332 (M1 wiring): copy bytes [FROM,TO) of B's synced
@@ -7095,33 +7006,6 @@ DEFUN ("crdt--replay-inserted-text", Freplay_inserted_text,
   return replay_record_text (rec, 5);
 }
 
-#ifdef ENABLE_CHECKING
-DEFUN ("crdt--gap-census", Fcrdt_gap_census, Scrdt_gap_census, 0, 0, 0,
-       doc: /* Return the gap-read census as a list of (CALLER . COUNT).
-CALLER is a caller return address (resolve with addr2line).  Filled while
-`crdt-gap-trap' is on and the rope mirror is current.  */)
-  (void)
-{
-  Lisp_Object res = Qnil;
-
-  for (ptrdiff_t i = gap_hit_count - 1; i >= 0; i--)
-    res = Fcons (Fcons (make_uint ((uintptr_t) gap_hits[i].ra),
-		       make_fixnum (gap_hits[i].count)),
-		 res);
-  return res;
-}
-
-DEFUN ("crdt--gap-census-reset", Fcrdt_gap_census_reset,
-       Scrdt_gap_census_reset, 0, 0, 0,
-       doc: /* Clear the gap-read census.  */)
-  (void)
-{
-  gap_hit_count = 0;
-  return Qnil;
-}
-
-#endif /* ENABLE_CHECKING */
-
 DEFUN ("crdt--mirror-corrupt", Fmirror_corrupt, Smirror_corrupt, 0, 0, 0,
        doc: /* Test hook: inflate the current buffer's length counters
 without changing the authoritative rope, to prove `crdt-mirror-check'
@@ -7475,7 +7359,7 @@ No argument or nil as argument means do this for the current buffer.  */)
   return Qnil;
 }
 
-/* Truncate undo list and shrink the gap of BUFFER.  */
+/* Truncate undo list of BUFFER.  */
 
 void
 compact_buffer (struct buffer *buffer)
@@ -7789,8 +7673,6 @@ cleaning up all windows currently displaying the buffer to be killed. */)
     {
       /* Make sure that no one shows us.  */
       eassert (b->window_count == 0);
-      /* No one shares our buffer text, can free it.  */
-      free_buffer_text (b);
     }
 
   if (b->newline_cache)
@@ -7951,11 +7833,6 @@ DEFUN ("current-buffer", Fcurrent_buffer, Scurrent_buffer, 0, 0, 0,
 void
 set_buffer_internal_1 (register struct buffer *b)
 {
-#ifdef USE_MMAP_FOR_BUFFERS
-  if (b->text->beg == NULL)
-    enlarge_buffer_text (b, 0);
-#endif /* USE_MMAP_FOR_BUFFERS */
-
   if (current_buffer == b)
     return;
 
@@ -8231,12 +8108,6 @@ results, see Info node `(elisp)Swapping Text'.  */)
   swapfield (own_text, struct buffer_text);
   eassert (current_buffer->text == &current_buffer->own_text);
   eassert (other_buffer->text == &other_buffer->own_text);
-#ifdef REL_ALLOC
-  r_alloc_reset_variable ((void **) &current_buffer->own_text.beg,
-			  (void **) &other_buffer->own_text.beg);
-  r_alloc_reset_variable ((void **) &other_buffer->own_text.beg,
-			  (void **) &current_buffer->own_text.beg);
-#endif /* REL_ALLOC */
 
   swapfield (pt, ptrdiff_t);
   swapfield (pt_byte, ptrdiff_t);
@@ -8290,10 +8161,10 @@ results, see Info node `(elisp)Swapping Text'.  */)
   buffer_rope_restamp (other_buffer);
   modiff_incr (&current_buffer->text->overlay_modiff, 1);
   modiff_incr (&other_buffer->text->overlay_modiff, 1);
-  current_buffer->text->beg_unchanged = current_buffer->text->gpt;
-  current_buffer->text->end_unchanged = current_buffer->text->gpt;
-  other_buffer->text->beg_unchanged = other_buffer->text->gpt;
-  other_buffer->text->end_unchanged = other_buffer->text->gpt;
+  current_buffer->text->beg_unchanged = 0;
+  current_buffer->text->end_unchanged = 0;
+  other_buffer->text->beg_unchanged = 0;
+  other_buffer->text->end_unchanged = 0;
   swap_buffer_overlays (current_buffer, other_buffer);
   {
     DO_MARKERS (current_buffer, m)
@@ -8533,7 +8404,6 @@ current buffer is cleared.  */)
       Z = Z_BYTE;
       BEGV = BEGV_BYTE;
       ZV = ZV_BYTE;
-      GPT = GPT_BYTE;
       TEMP_SET_PT_BOTH (PT_BYTE, PT_BYTE);
 
       DO_MARKERS (current_buffer, tail)
@@ -8623,8 +8493,8 @@ current buffer is cleared.  */)
 	      TEMP_SET_PT_BOTH (pos + 1, pos + 1);
 	      bytes--;
 	      insert_1_both ((char *) tmp + 1, bytes, bytes, 1, 0, 0);
-	      /* Now the gap is after the just inserted data.  */
-	      pos = GPT;
+	      /* Point is after the just inserted data.  */
+	      pos = PT;
 	      i++;
 	      if (pos <= pt)
 		pt += bytes;
@@ -8650,9 +8520,6 @@ current buffer is cleared.  */)
       current_buffer->text->rope_valid = true;
       current_buffer->text->rope_before_valid = false;
       current_buffer->text->rope_live = false;
-
-      GPT_BYTE = advance_to_char_boundary (GPT_BYTE);
-      GPT = BEG + rope_byte_to_char (newroot, GPT_BYTE - BEG_BYTE);
 
       BEGV_BYTE = advance_to_char_boundary (BEGV_BYTE);
       BEGV = BEG + rope_byte_to_char (newroot, BEGV_BYTE - BEG_BYTE);
@@ -10022,463 +9889,6 @@ call_overlay_mod_hooks (Lisp_Object list, Lisp_Object overlay, bool after,
     }
 }
 
-/***********************************************************************
-			 Allocation with mmap
- ***********************************************************************/
-
-/* Note: WINDOWSNT implements this stuff on w32heap.c.  */
-#if defined USE_MMAP_FOR_BUFFERS && !defined WINDOWSNT
-
-#include <sys/mman.h>
-
-#ifndef MAP_ANON
-#ifdef MAP_ANONYMOUS
-#define MAP_ANON MAP_ANONYMOUS
-#else
-#define MAP_ANON 0
-#endif
-#endif
-
-#ifndef MAP_FAILED
-#define MAP_FAILED ((void *) -1)
-#endif
-
-#if MAP_ANON == 0
-#include <fcntl.h>
-#endif
-
-
-/* Memory is allocated in regions which are mapped using mmap(2).
-   The current implementation lets the system select mapped
-   addresses;  we're not using MAP_FIXED in general, except when
-   trying to enlarge regions.
-
-   Each mapped region starts with a mmap_region structure, the user
-   area starts after that structure, aligned to MEM_ALIGN.
-
-	+-----------------------+
-	| struct mmap_info +	|
-	| padding		|
-	+-----------------------+
-	| user data		|
-	|			|
-	|			|
-	+-----------------------+  */
-
-struct mmap_region
-{
-  /* User-specified size.  */
-  size_t nbytes_specified;
-
-  /* Number of bytes mapped */
-  size_t nbytes_mapped;
-
-  /* Pointer to the location holding the address of the memory
-     allocated with the mmap'd block.  The variable actually points
-     after this structure.  */
-  void **var;
-
-  /* Next and previous in list of all mmap'd regions.  */
-  struct mmap_region *next, *prev;
-};
-
-/* Doubly-linked list of mmap'd regions.  */
-
-static struct mmap_region *mmap_regions;
-
-/* File descriptor for mmap.  If we don't have anonymous mapping,
-   /dev/zero will be opened on it.  */
-
-static int mmap_fd;
-
-/* Page size on this system.  */
-
-static int mmap_page_size;
-
-/* 1 means mmap has been initialized.  */
-
-static bool mmap_initialized_p;
-
-/* Value is X rounded up to the next multiple of N.  */
-
-#define ROUND(X, N)	(((X) + (N) - 1) / (N) * (N))
-
-/* Size of mmap_region structure plus padding.  */
-
-#define MMAP_REGION_STRUCT_SIZE	\
-     ROUND (sizeof (struct mmap_region), MEM_ALIGN)
-
-/* Given a pointer P to the start of the user-visible part of a mapped
-   region, return a pointer to the start of the region.  */
-
-#define MMAP_REGION(P) \
-     ((struct mmap_region *) ((char *) (P) - MMAP_REGION_STRUCT_SIZE))
-
-/* Given a pointer P to the start of a mapped region, return a pointer
-   to the start of the user-visible part of the region.  */
-
-#define MMAP_USER_AREA(P) \
-     ((void *) ((char *) (P) + MMAP_REGION_STRUCT_SIZE))
-
-#define MEM_ALIGN	sizeof (double)
-
-/* Predicate returning true if part of the address range [START .. END]
-   is currently mapped.  Used to prevent overwriting an existing
-   memory mapping.
-
-   Default is to conservatively assume the address range is occupied by
-   something else.  This can be overridden by system configuration
-   files if system-specific means to determine this exists.  */
-
-#ifndef MMAP_ALLOCATED_P
-#define MMAP_ALLOCATED_P(start, end) 1
-#endif
-
-/* Perform necessary initializations for the use of mmap.  */
-
-static void
-mmap_init (void)
-{
-#if MAP_ANON == 0
-  /* The value of mmap_fd is initially 0 in temacs, and -1
-     in a dumped Emacs.  */
-  if (mmap_fd <= 0)
-    {
-      /* No anonymous mmap -- we need the file descriptor.  */
-      mmap_fd = emacs_open_noquit ("/dev/zero", O_RDONLY, 0);
-      if (mmap_fd == -1)
-	fatal ("Cannot open /dev/zero: %s", emacs_strerror (errno));
-    }
-#endif /* MAP_ANON == 0 */
-
-  if (mmap_initialized_p)
-    return;
-  mmap_initialized_p = 1;
-
-#if MAP_ANON != 0
-  mmap_fd = -1;
-#endif
-
-  mmap_page_size = getpagesize ();
-}
-
-/* Unmap a region.  P is a pointer to the start of the user-araa of
-   the region.  */
-
-static void
-mmap_free_1 (struct mmap_region *r)
-{
-  if (r->next)
-    r->next->prev = r->prev;
-  if (r->prev)
-    r->prev->next = r->next;
-  else
-    mmap_regions = r->next;
-
-  if (munmap (r, r->nbytes_mapped) == -1)
-    fprintf (stderr, "munmap: %s\n", emacs_strerror (errno));
-}
-
-
-/* Enlarge region R by NPAGES pages.  NPAGES < 0 means shrink R.
-   Value is true if successful.  */
-
-static bool
-mmap_enlarge (struct mmap_region *r, int npages)
-{
-  char *region_end = (char *) r + r->nbytes_mapped;
-  size_t nbytes;
-  bool success = 0;
-
-  if (npages < 0)
-    {
-      /* Unmap pages at the end of the region.  */
-      nbytes = - npages * mmap_page_size;
-      if (munmap (region_end - nbytes, nbytes) == -1)
-	fprintf (stderr, "munmap: %s\n", emacs_strerror (errno));
-      else
-	{
-	  r->nbytes_mapped -= nbytes;
-	  success = 1;
-	}
-    }
-  else if (npages > 0)
-    {
-      nbytes = npages * mmap_page_size;
-
-      /* Try to map additional pages at the end of the region.  We
-	 cannot do this if the address range is already occupied by
-	 something else because mmap deletes any previous mapping.
-	 I'm not sure this is worth doing, let's see.  */
-      if (!MMAP_ALLOCATED_P (region_end, region_end + nbytes))
-	{
-	  void *p;
-
-	  p = mmap (region_end, nbytes, PROT_READ | PROT_WRITE,
-		    MAP_ANON | MAP_PRIVATE | MAP_FIXED, mmap_fd, 0);
-	  if (p == MAP_FAILED)
-	    ; /* fprintf (stderr, "mmap: %s\n", emacs_strerror (errno)); */
-	  else if (p != region_end)
-	    {
-	      /* Kernels are free to choose a different address.  In
-		 that case, unmap what we've mapped above; we have
-		 no use for it.  */
-	      if (munmap (p, nbytes) == -1)
-		fprintf (stderr, "munmap: %s\n", emacs_strerror (errno));
-	    }
-	  else
-	    {
-	      r->nbytes_mapped += nbytes;
-	      success = 1;
-	    }
-	}
-    }
-
-  return success;
-}
-
-
-/* Allocate a block of storage large enough to hold NBYTES bytes of
-   data.  A pointer to the data is returned in *VAR.  VAR is thus the
-   address of some variable which will use the data area.
-
-   The allocation of 0 bytes is valid.
-
-   If we can't allocate the necessary memory, set *VAR to null, and
-   return null.  */
-
-static void *
-mmap_alloc (void **var, size_t nbytes)
-{
-  void *p;
-  size_t map;
-
-  mmap_init ();
-
-  map = ROUND (nbytes + MMAP_REGION_STRUCT_SIZE, mmap_page_size);
-  p = mmap (NULL, map, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
-	    mmap_fd, 0);
-
-  if (p == MAP_FAILED)
-    {
-      if (errno != ENOMEM)
-	fprintf (stderr, "mmap: %s\n", emacs_strerror (errno));
-      p = NULL;
-    }
-  else
-    {
-      struct mmap_region *r = p;
-
-      r->nbytes_specified = nbytes;
-      r->nbytes_mapped = map;
-      r->var = var;
-      r->prev = NULL;
-      r->next = mmap_regions;
-      if (r->next)
-	r->next->prev = r;
-      mmap_regions = r;
-
-      p = MMAP_USER_AREA (p);
-    }
-
-  return *var = p;
-}
-
-
-/* Free a block of relocatable storage whose data is pointed to by
-   PTR.  Store 0 in *PTR to show there's no block allocated.  */
-
-static void
-mmap_free (void **var)
-{
-  mmap_init ();
-
-  if (*var)
-    {
-      mmap_free_1 (MMAP_REGION (*var));
-      *var = NULL;
-    }
-}
-
-
-/* Given a pointer at address VAR to data allocated with mmap_alloc,
-   resize it to size NBYTES.  Change *VAR to reflect the new block,
-   and return this value.  If more memory cannot be allocated, then
-   leave *VAR unchanged, and return null.  */
-
-static void *
-mmap_realloc (void **var, size_t nbytes)
-{
-  void *result;
-
-  mmap_init ();
-
-  if (*var == NULL)
-    result = mmap_alloc (var, nbytes);
-  else if (nbytes == 0)
-    {
-      mmap_free (var);
-      result = mmap_alloc (var, nbytes);
-    }
-  else
-    {
-      struct mmap_region *r = MMAP_REGION (*var);
-      size_t room = r->nbytes_mapped - MMAP_REGION_STRUCT_SIZE;
-
-      if (room < nbytes)
-	{
-	  /* Must enlarge.  */
-	  void *old_ptr = *var;
-
-	  /* Try to map additional pages at the end of the region.
-	     If that fails, allocate a new region,  copy data
-	     from the old region, then free it.  */
-	  if (mmap_enlarge (r, (ROUND (nbytes - room, mmap_page_size)
-				/ mmap_page_size)))
-	    {
-	      r->nbytes_specified = nbytes;
-	      *var = result = old_ptr;
-	    }
-	  else if (mmap_alloc (var, nbytes))
-	    {
-	      memcpy (*var, old_ptr, r->nbytes_specified);
-	      mmap_free_1 (MMAP_REGION (old_ptr));
-	      result = *var;
-	      r = MMAP_REGION (result);
-	      r->nbytes_specified = nbytes;
-	    }
-	  else
-	    {
-	      *var = old_ptr;
-	      result = NULL;
-	    }
-	}
-      else if (room - nbytes >= mmap_page_size)
-	{
-	  /* Shrinking by at least a page.  Let's give some
-	     memory back to the system.
-
-	     The extra parens are to make the division happens first,
-	     on positive values, so we know it will round towards
-	     zero.  */
-	  mmap_enlarge (r, - ((room - nbytes) / mmap_page_size));
-	  result = *var;
-	  r->nbytes_specified = nbytes;
-	}
-      else
-	{
-	  /* Leave it alone.  */
-	  result = *var;
-	  r->nbytes_specified = nbytes;
-	}
-    }
-
-  return result;
-}
-
-
-#endif /* USE_MMAP_FOR_BUFFERS */
-
-
-
-/***********************************************************************
-			    Buffer-text Allocation
- ***********************************************************************/
-
-/* Allocate NBYTES bytes for buffer B's text buffer.  */
-
-static void
-alloc_buffer_text (struct buffer *b, ptrdiff_t nbytes)
-{
-  void *p;
-
-  block_input ();
-#if defined USE_MMAP_FOR_BUFFERS
-  p = mmap_alloc ((void **) &b->text->beg, nbytes);
-#elif defined REL_ALLOC
-  p = r_alloc ((void **) &b->text->beg, nbytes);
-#else
-  p = xmalloc (nbytes);
-#endif
-
-  if (p == NULL)
-    {
-      unblock_input ();
-      memory_full (nbytes);
-    }
-
-  b->text->beg = p;
-  unblock_input ();
-}
-
-/* Enlarge buffer B's text buffer by DELTA bytes.  DELTA < 0 means
-   shrink it.  */
-
-void
-enlarge_buffer_text (struct buffer *b, ptrdiff_t delta)
-{
-  block_input ();
-  void *p;
-  unsigned char *old_beg = b->text->beg;
-  ptrdiff_t old_nbytes =
-    (BUF_WIN_END_BYTE (b) - BUF_WIN_START_BYTE (b))
-    + BUF_GAP_SIZE (b) + 1;
-  ptrdiff_t new_nbytes = old_nbytes + delta;
-
-  if (pdumper_object_p (old_beg))
-    b->text->beg = NULL;
-  else
-    old_beg = NULL;
-
-#if defined USE_MMAP_FOR_BUFFERS
-  p = mmap_realloc ((void **) &b->text->beg, new_nbytes);
-#elif defined REL_ALLOC
-  p = r_re_alloc ((void **) &b->text->beg, new_nbytes);
-#else
-  p = xrealloc (b->text->beg, new_nbytes);
-#endif
-  __lsan_ignore_object (p);
-
-  if (p == NULL)
-    {
-      if (old_beg)
-        b->text->beg = old_beg;
-      unblock_input ();
-      memory_full (new_nbytes);
-    }
-
-  if (old_beg)
-    memcpy (p, old_beg, min (old_nbytes, new_nbytes));
-
-  BUF_BEG_ADDR (b) = p;
-  unblock_input ();
-}
-
-
-/* Free buffer B's text buffer.  */
-
-static void
-free_buffer_text (struct buffer *b)
-{
-  block_input ();
-
-  if (!pdumper_object_p (b->text->beg))
-    {
-#if defined USE_MMAP_FOR_BUFFERS
-      mmap_free ((void **) &b->text->beg);
-#elif defined REL_ALLOC
-      r_alloc_free ((void **) &b->text->beg);
-#else
-      xfree (b->text->beg);
-#endif
-    }
-
-  BUF_BEG_ADDR (b) = NULL;
-  unblock_input ();
-}
-
-
-
 /***********************************************************************
 			    Initialization
  ***********************************************************************/
@@ -11924,10 +11334,6 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Sreplay_clear);
   defsubr (&Sapply_snapshot);
   defsubr (&Smirror_corrupt);
-#ifdef ENABLE_CHECKING
-  defsubr (&Scrdt_gap_census);
-  defsubr (&Scrdt_gap_census_reset);
-#endif
   defsubr (&Smirror_repairs);
   defsubr (&Sreplay_seq);
   defsubr (&Sreplay_buffer);
@@ -11962,17 +11368,6 @@ recording.  */);
 	       doc: /* If non-nil, check the rope length counters after every
 successful incremental splice (aborts on mismatch).  Debugging aid; off
 by default.  */);
-#ifdef ENABLE_CHECKING
-  DEFVAR_BOOL ("crdt-gap-trap", crdt_gap_trap,
-	       doc: /* If non-nil, census direct gap reads (BYTE_POS_ADDR)
-while the rope mirror is current; see `crdt--gap-census'.  Debugging aid
-for the M2 migration; off by default.  */);
-  DEFVAR_BOOL ("crdt-gap-trap-buf", crdt_gap_trap_buf,
-	       doc: /* If non-nil, census BUF_BYTE_ADDRESS reads of the
-current buffer (the buffer-parameterized gap accessor) into the same
-table as `crdt-gap-trap'.  Debugging aid for the M2 migration; off by
-default.  */);
-#endif
   DEFVAR_BOOL ("crdt-mirror-repair", mirror_repair,
 	       doc: /* If non-nil with `crdt-mirror-check', repair mismatched
 length counters from the authoritative rope and count it

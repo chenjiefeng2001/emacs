@@ -4938,7 +4938,6 @@ extern void enca_glue_pump (void);
 extern void enca_glue_shutdown (void);
 
 /* Defined in insdel.c.  */
-extern void move_gap_both (ptrdiff_t, ptrdiff_t);
 extern AVOID buffer_overflow (void);
 extern ptrdiff_t copy_text (const unsigned char *, unsigned char *,
 			    ptrdiff_t, bool, bool);
@@ -4950,9 +4949,9 @@ extern void insert (const char *, ptrdiff_t);
 extern void insert_and_inherit (const char *, ptrdiff_t);
 extern void insert_1_both (const char *, ptrdiff_t, ptrdiff_t,
 			   bool, bool, bool);
-extern void insert_from_gap (ptrdiff_t, ptrdiff_t, bool, bool);
-extern void insert_from_gap_source (ptrdiff_t, ptrdiff_t,
-				    const unsigned char *, bool);
+extern void insert_from_source_at (ptrdiff_t, ptrdiff_t,
+				   ptrdiff_t, ptrdiff_t,
+				   const unsigned char *, bool);
 extern void set_buffer_byte (ptrdiff_t, unsigned char);
 extern void insert_from_string (Lisp_Object, ptrdiff_t, ptrdiff_t,
 				ptrdiff_t, ptrdiff_t, bool);

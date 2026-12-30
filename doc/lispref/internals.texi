@@ -2269,21 +2269,13 @@ reference the same @code{buffer_text} structure.
 Here are some of the fields in @code{struct buffer_text}:
 
 @table @code
-@item beg
-The address of the buffer contents.  The buffer contents is a linear C
-array of @code{char}, with the gap somewhere in its midst.
-
-@item gpt
-@itemx gpt_byte
-The character and byte positions of the buffer gap.  @xref{Buffer
-Gap}.
-
 @item z
 @itemx z_byte
 The character and byte positions of the end of the buffer text.
 
-@item gap_size
-The size of buffer's gap.  @xref{Buffer Gap}.
+@item rope
+The persistent rope tree holding the buffer text.  It is the sole
+text authority; there is no contiguous gap buffer.
 
 @item modiff
 @itemx save_modiff

@@ -100,20 +100,6 @@ check_markers (void)
 
 #endif /* MARKER_DEBUG */
 
-/* Keep GPT/GPT_BYTE in step with the caller's insertion point.  The
-   rope is the sole text authority, so there is no gap or window to
-   move; the fields remain until section S4.2 removes them.  */
-
-void
-move_gap_both (ptrdiff_t charpos, ptrdiff_t bytepos)
-{
-  eassert (charpos == BYTE_TO_CHAR (bytepos)
-	   && bytepos == CHAR_TO_BYTE (charpos));
-  GPT = charpos;
-  GPT_BYTE = bytepos;
-}
-
-
 /* If the selected window's old pointm is adjacent or covered by the
    region from FROM to TO, unsuspend auto hscroll in that window.  */
 
@@ -135,10 +121,7 @@ adjust_suspend_auto_hscroll (ptrdiff_t from, ptrdiff_t to)
 
 /* Adjust all markers for a deletion
    whose range in bytes is FROM_BYTE to TO_BYTE.
-   The range in charpos is FROM to TO.
-
-   This function assumes that the gap is adjacent to
-   or inside of the range being deleted.  */
+   The range in charpos is FROM to TO.  */
 
 void
 adjust_markers_for_delete (ptrdiff_t from, ptrdiff_t from_byte,
@@ -663,8 +646,7 @@ count_combining_after (const unsigned char *string,
   if (i < 0)
     {
       /* All characters in STRING are not character head.  We must
-	 check also preceding bytes at POS.  We are sure that the gap
-	 is at POS.  */
+	 check also preceding bytes at POS.  */
       ptrdiff_t abs_head;
       ptrdiff_t off = pos_byte - 1 - BEG_BYTE;
 
@@ -697,19 +679,18 @@ count_combining_after (const unsigned char *string,
 
 
 /* Account for an insertion of NCHARS/NBYTES at INS_CHARPOS/INS_BYTEPOS.
-   The rope splice is authoritative; only the text counters and the
-   compatibility GPT cursor move.  */
+   The rope splice is authoritative; only the text counters move.  */
 
 static void
 account_insert_positions (ptrdiff_t nchars, ptrdiff_t nbytes,
 			  ptrdiff_t ins_charpos, ptrdiff_t ins_bytepos)
 {
-  GPT = ins_charpos + nchars;
-  GPT_BYTE = ins_bytepos + nbytes;
   ZV += nchars;
   Z += nchars;
   ZV_BYTE += nbytes;
   Z_BYTE += nbytes;
+  BUF_COMPUTE_UNCHANGED (current_buffer, ins_charpos,
+			 ins_charpos + nchars);
 }
 
 /* Insert a sequence of NCHARS chars which occupy NBYTES bytes
@@ -789,10 +770,6 @@ insert_1_both (const char *string,
 
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, ins_charpos);
-
-  /* The insert may have been in the unchanged region, so check again.  */
-  if (Z - GPT < END_UNCHANGED)
-    END_UNCHANGED = Z - GPT;
 
   adjust_markers_for_insert (ins_charpos, ins_bytepos,
 			     ins_charpos + nchars, ins_bytepos + nbytes,
@@ -949,10 +926,6 @@ insert_from_string_1 (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, ins_charpos);
 
-  /* The insert may have been in the unchanged region, so check again.  */
-  if (Z - GPT < END_UNCHANGED)
-    END_UNCHANGED = Z - GPT;
-
   adjust_markers_for_insert (ins_charpos, ins_bytepos,
 			     ins_charpos + nchars,
 			     ins_bytepos + outgoing_nbytes,
@@ -983,15 +956,14 @@ insert_from_string_1 (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
 }
 
 
-/* Section 542/556/S4.1: commit NCHARS/NBYTES of staged source bytes at
-   the current insertion position through the rope.  Keeps the undo,
-   marker, interval and point bookkeeping of insert_from_gap.  */
+/* Section 542/556/S4.2: commit NCHARS/NBYTES of staged source bytes at
+   INS_CHARPOS/INS_BYTEPOS through the rope.  Keeps the undo, marker,
+   interval and point bookkeeping of the old staged insertion.  */
 static void
-insert_gap_source_internal (ptrdiff_t nchars, ptrdiff_t nbytes,
-			    const unsigned char *src, bool before_markers)
+insert_source_at_internal (ptrdiff_t ins_charpos, ptrdiff_t ins_bytepos,
+			   ptrdiff_t nchars, ptrdiff_t nbytes,
+			   const unsigned char *src, bool before_markers)
 {
-  ptrdiff_t ins_charpos = GPT, ins_bytepos = GPT_BYTE;
-
   if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
     nchars = nbytes;
 
@@ -1015,7 +987,7 @@ insert_gap_source_internal (ptrdiff_t nchars, ptrdiff_t nbytes,
      from places that replace some region with a different text, so
      prepare_to_modify_buffer was already called by the deletion part
      of this dance.  */
-  invalidate_buffer_caches (current_buffer, GPT, GPT);
+  invalidate_buffer_caches (current_buffer, ins_charpos, ins_charpos);
   record_insert (ins_charpos, nchars);
   modiff_incr (&MODIFF, nchars);
   CHARS_MODIFF = MODIFF;
@@ -1043,37 +1015,19 @@ insert_gap_source_internal (ptrdiff_t nchars, ptrdiff_t nbytes,
   check_markers ();
 }
 
-/* Insert a zero-length bookkeeping commit at the current insertion
-   point (compatibility entry point).
-
-  If BEFORE_MARKERS is true, insert before markers.  */
-
+/* Section 542/556/S4.2: insert NCHARS characters / NBYTES bytes staged
+   at SRC at INS_CHARPOS/INS_BYTEPOS in the current buffer, with the
+   same undoing, point, marker and interval behaviour as the old staged
+   insert.  The source span is coding-owned and stable; the rope splice
+   is authoritative.  Zero-length calls keep the modification
+   bookkeeping.  */
 void
-insert_from_gap (ptrdiff_t nchars, ptrdiff_t nbytes, bool text_at_gap_tail,
-		 bool before_markers)
+insert_from_source_at (ptrdiff_t ins_charpos, ptrdiff_t ins_bytepos,
+		       ptrdiff_t nchars, ptrdiff_t nbytes,
+		       const unsigned char *src, bool before_markers)
 {
-  /* Section 556: all positive staged batches now come through
-     insert_from_gap_source, which carries the source pointer.  Only
-     the zero-length bookkeeping commit remains on this entry point.  */
-  (void) text_at_gap_tail;
-  if (nbytes != 0)
-    emacs_abort ();
-  insert_gap_source_internal (0, 0, (const unsigned char *) "",
-			      before_markers);
-}
-
-/* Section 542/556/S4.1: insert NCHARS characters / NBYTES bytes staged
-   at SRC into the current buffer at its insertion position, with the
-   same undoing, point, marker and interval behaviour as
-   insert_from_gap.  The source span is coding-owned and stable; the
-   rope splice is authoritative.  */
-void
-insert_from_gap_source (ptrdiff_t nchars, ptrdiff_t nbytes,
-			const unsigned char *src, bool before_markers)
-{
-  if (nchars <= 0)
-    return;
-  insert_gap_source_internal (nchars, nbytes, src, before_markers);
+  insert_source_at_internal (ins_charpos, ins_bytepos, nchars, nbytes,
+			     src, before_markers);
 }
 
 /* Section 550/S4.1: overwrite the byte at BYTEPOS of the current
@@ -1164,9 +1118,8 @@ insert_from_buffer_1 (struct buffer *buf,
        the gap.  */
     outgoing_nbytes = rope_size_as_multibyte (buf, from_byte, to_byte);
 
-  /* Do this before moving and increasing the gap,
-     because the before-change hooks might move the gap
-     or make it smaller.  */
+  /* Do this before committing the edit, because the before-change
+     hooks might modify the buffer.  */
   prepare_to_modify_buffer (PT, PT, NULL);
 
   ptrdiff_t ins_charpos = PT, ins_bytepos = PT_BYTE;
@@ -1226,10 +1179,6 @@ insert_from_buffer_1 (struct buffer *buf,
 
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, ins_charpos);
-
-  /* The insert may have been in the unchanged region, so check again.  */
-  if (Z - GPT < END_UNCHANGED)
-    END_UNCHANGED = Z - GPT;
 
   adjust_markers_for_insert (ins_charpos, ins_bytepos,
 			     ins_charpos + nchars,
@@ -1450,23 +1399,14 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
   Z -= nchars_del;
   ZV_BYTE -= nbytes_del;
   Z_BYTE -= nbytes_del;
-  GPT = from;
-  GPT_BYTE = from_byte;
-  if (GPT - BEG < BEG_UNCHANGED)
-    BEG_UNCHANGED = GPT - BEG;
-  if (Z - GPT < END_UNCHANGED)
-    END_UNCHANGED = Z - GPT;
-  GPT += inschars;
   ZV += inschars;
   Z += inschars;
-  GPT_BYTE += outgoing_insbytes;
   ZV_BYTE += outgoing_insbytes;
   Z_BYTE += outgoing_insbytes;
+  BUF_COMPUTE_UNCHANGED (current_buffer, from, from + inschars);
   current_buffer->text->rope = rope_joined;
   if (staged_heap)
     xfree (staged_ins);
-
-  eassert (GPT <= GPT_BYTE);
 
   /* Adjust markers for the deletion and the insertion.  */
   adjust_markers_for_replace (from, from_byte, nchars_del, nbytes_del,
@@ -1513,8 +1453,8 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
 
   if (run_mod_hooks)
     {
-      signal_after_change (from, nchars_del, GPT - from);
-      update_compositions (from, GPT, CHECK_BORDER);
+      signal_after_change (from, nchars_del, from + inschars - from);
+      update_compositions (from, from + inschars, CHECK_BORDER);
     }
 }
 
@@ -1590,22 +1530,13 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   Z -= nchars_del;
   ZV_BYTE -= nbytes_del;
   Z_BYTE -= nbytes_del;
-  GPT = from;
-  GPT_BYTE = from_byte;
-  if (GPT - BEG < BEG_UNCHANGED)
-    BEG_UNCHANGED = GPT - BEG;
-  if (Z - GPT < END_UNCHANGED)
-    END_UNCHANGED = Z - GPT;
-  GPT += inschars;
   ZV += inschars;
   Z += inschars;
-  GPT_BYTE += insbytes;
   ZV_BYTE += insbytes;
   Z_BYTE += insbytes;
+  BUF_COMPUTE_UNCHANGED (current_buffer, from, from + inschars);
   if (staged_heap)
     xfree (staged_ins);
-
-  eassert (GPT <= GPT_BYTE);
 
   /* Publish the spliced rope before the marker walk reads it.  */
   current_buffer->text->rope = rope_joined;
@@ -1902,19 +1833,12 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   Z -= nchars_del;
   ZV_BYTE -= nbytes_del;
   Z_BYTE -= nbytes_del;
-  GPT = from;
-  GPT_BYTE = from_byte;
 
-  eassert (GPT <= GPT_BYTE);
+  BUF_COMPUTE_UNCHANGED (current_buffer, from, from);
 
   current_buffer->text->rope = rope_joined;
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, from);
-
-  if (GPT - BEG < BEG_UNCHANGED)
-    BEG_UNCHANGED = GPT - BEG;
-  if (Z - GPT < END_UNCHANGED)
-    END_UNCHANGED = Z - GPT;
 
   check_markers ();
 
@@ -1990,15 +1914,7 @@ prepare_to_modify_buffer_1 (ptrdiff_t start, ptrdiff_t end,
   if (!NILP (BVAR (current_buffer, read_only)))
     Fbarf_if_buffer_read_only (temp);
 
-  /* If we're about to modify a buffer the contents of which come from
-     a dump file, copy the contents to private storage first so we
-     don't take a COW fault on the buffer text and keep it around
-     forever.  */
-  if (pdumper_object_p (BEG_ADDR))
-    enlarge_buffer_text (current_buffer, 0);
-  eassert (!pdumper_object_p (BEG_ADDR));
-
-  run_undoable_change();
+  run_undoable_change ();
 
   bset_redisplay (current_buffer);
 
@@ -2237,7 +2153,7 @@ signal_before_change (ptrdiff_t start_int, ptrdiff_t end_int,
 
   unbind_to (count, Qnil);
 
-  /* Worker-VM v2.0: the gap buffer is about to change; record that the
+  /* Worker-VM v2.0: the buffer text is about to change; record that the
      rope was up to date so signal_after_change can update it.  This
      runs after the user's before-change hooks, so a hook that itself
      modifies the buffer has already been accounted for.  */

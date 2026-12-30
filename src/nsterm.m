@@ -10194,7 +10194,8 @@ nswindow_orderedIndex_sort (id w1, id w2, void *c)
             str = make_uninit_string (range);
           /* To check: This returns emacs-utf-8, which is a superset of utf-8.
              Is this a problem?  */
-          memcpy (SDATA (str), BYTE_POS_ADDR (start_byte), byte_range);
+          buffer_rope_copy_bytes (curbuf, start_byte,
+                                  start_byte + byte_range, SDATA (str));
         }
     }
 

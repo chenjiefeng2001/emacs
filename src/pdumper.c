@@ -3003,7 +3003,7 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
 #if CHECK_STRUCTS && !defined HASH_buffer_BB3548F357
 # error "buffer changed. See CHECK_STRUCTS comment in config.h."
 #endif
-#if CHECK_STRUCTS && !defined HASH_buffer_text_B1BAEC5B62
+#if CHECK_STRUCTS && !defined HASH_buffer_text_0DE2AB4E5F
 # error "buffer_text changed. See CHECK_STRUCTS comment in config.h."
 #endif
 
@@ -3051,22 +3051,16 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
 
       if (BUFFER_LIVE_P (buffer))
         {
-          /* Section 509: serialize the rope, not the raw window.
-             The text allocation is rebuilt from the rope at restore.  */
+          /* Section 509/S4.2: the rope is serialized below; there is
+             no separate text window to relocate, but MPS still needs
+             to resurrect markers that point into the restored text.  */
           dump_push (&ctx->dump_relocs[LATE_RELOCS],
 		     list2 (make_fixnum (RELOC_BUFFER),
 			    dump_off_to_lisp (ctx->obj_offset)));
         }
-      else
-        eassert (buffer->own_text.beg == NULL);
 
-      DUMP_FIELD_COPY (out, buffer, own_text.gpt);
       DUMP_FIELD_COPY (out, buffer, own_text.z);
-      DUMP_FIELD_COPY (out, buffer, own_text.gpt_byte);
       DUMP_FIELD_COPY (out, buffer, own_text.z_byte);
-      DUMP_FIELD_COPY (out, buffer, own_text.gap_size);
-      DUMP_FIELD_COPY (out, buffer, own_text.win_start_byte);
-      DUMP_FIELD_COPY (out, buffer, own_text.win_end_byte);
       DUMP_FIELD_COPY (out, buffer, own_text.modiff);
       DUMP_FIELD_COPY (out, buffer, own_text.chars_modiff);
       DUMP_FIELD_COPY (out, buffer, own_text.save_modiff);
@@ -3092,7 +3086,6 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
       DUMP_FIELD_COPY (out, buffer, own_text.rope_valid);
       DUMP_FIELD_COPY (out, buffer, own_text.rope_before_valid);
       DUMP_FIELD_COPY (out, buffer, own_text.rope_live);
-      DUMP_FIELD_COPY (out, buffer, own_text.inhibit_shrinking);
       DUMP_FIELD_COPY (out, buffer, own_text.redisplay);
     }
 
@@ -6014,14 +6007,13 @@ dump_do_dump_relocation (const uintptr_t dump_base,
 #endif
     case RELOC_BUFFER:
       {
-        /* Section 509: rebuild the text window from the rope that was
-           serialized in the dump.  */
+        /* Section 509/S4.2: the rope was serialized in the dump and
+           needs no text-window rebuild.  */
         struct buffer *b = dump_ptr (dump_base, reloc_offset);
-        eassert (b->text->beg == NULL);
-        enlarge_buffer_text (b, 0);
-        buffer_rope_fill_text (b);
 #ifdef HAVE_MPS
         igc_resurrect_markers (b);
+#else
+        (void) b;
 #endif
       }
       break;

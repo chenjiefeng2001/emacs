@@ -3906,11 +3906,11 @@ decide_coding_unwind (Lisp_Object unwind_data)
   }
 
   /* Section 539: delete the text through the rope-primary delete
-     primitive instead of moving the bytes back into the gap.  The
+     primitive instead of moving the bytes back into a gap.  The
      bytes themselves are no longer needed: the caller decodes the
      captured string.  This removes the whole buffer text and leaves
-     Z, GPT and point at BEG, as the gap shuffle did.  The undo list is
-     temporarily Qt here, so record_delete records nothing.  */
+     Z and point at BEG.  The undo list is temporarily Qt here, so
+     record_delete records nothing.  */
   if (Z > BEG)
     del_range_2 (BEG, BEG_BYTE, Z, Z_BYTE, false);
   set_buffer_intervals (current_buffer, NULL);
@@ -4784,8 +4784,7 @@ by calling `format-decode', which see.  */)
 
       /* Compare the beginning of the converted string with the buffer
 	 text.  The converted text is read from its rope in bounded
-	 chunks, so the gap is never linearized or moved for this
-	 comparison.  */
+	 chunks.  */
 
       bufpos = 0;
       ptrdiff_t bufposlim = min (inserted, same_at_end - same_at_start);
@@ -4875,9 +4874,7 @@ by calling `format-decode', which see.  */)
       if (same_at_end != same_at_start)
 	{
 	  del_range_byte (same_at_start, same_at_end);
-	  temp = GPT;
-	  eassert (same_at_start == GPT_BYTE);
-	  same_at_start = GPT_BYTE;
+	  temp = BYTE_TO_CHAR (same_at_start);
 	}
       else
 	{
@@ -4939,8 +4936,6 @@ by calling `format-decode', which see.  */)
 
   if (BASE_EQ (replace, Qunbound))
     del_range (BEGV, ZV);
-
-  move_gap_both (PT, PT_BYTE);
 
   /* Stage the file bytes in a growing heap buffer instead of growing
      the buffer gap to the whole file size.  */
@@ -5017,8 +5012,8 @@ by calling `format-decode', which see.  */)
       }
   }
 
-  /* Now we have either read all the file data into the gap,
-     or stop reading on I/O error or quit.  If nothing was
+  /* Now we have either read all the file data into staged_buf,
+     or stopped reading on I/O error or quit.  If nothing was
      read, undo marking the buffer modified.  */
 
   if (inserted == 0)
@@ -5074,16 +5069,14 @@ by calling `format-decode', which see.  */)
 	  bset_enable_multibyte_characters (current_buffer, Qnil);
 	  bset_undo_list (current_buffer, Qt);
 
-          /* Section 539: make the text read part of the buffer through
-             the rope-primary insert primitive, then put point back at
-             its start: set-auto-coding expects the SIZE bytes to follow
-             point.  The staging pair used to copy the bytes into the
-             gap and bump the geometry with insert_from_gap_1, which
-             kept point in place and changed no counters.  The staging
-             insert is not part of the user's edit history either: roll
-             the counters back and restamp the mirror right away, so a
-             function reading buffer-modified-tick or buffer-modified-p
-             sees what the old gap shuffle showed it.  */
+          /* Section 539/S4.2: make the text read part of the buffer
+             through the rope-primary insert primitive, then put point
+             back at its start: set-auto-coding expects the SIZE bytes
+             to follow point.  The staging insert is not part of the
+             user's edit history: roll the counters back and restamp
+             the mirror right away, so a function reading
+             buffer-modified-tick or buffer-modified-p sees the staging
+             state.  */
           ptrdiff_t start = PT, start_byte = PT_BYTE;
 	  if (inserted > 0)
 	    {
@@ -5151,19 +5144,16 @@ by calling `format-decode', which see.  */)
 	}
     }
 
-  eassert (PT == GPT);
-
   coding.dst_multibyte
     = !NILP (BVAR (current_buffer, enable_multibyte_characters));
   if (CODING_MAY_REQUIRE_DECODING (&coding)
       && (inserted > 0 || CODING_REQUIRE_FLUSHING (&coding)))
     {
-      /* Section 501: decode the staged bytes as a string source into
-         the buffer, instead of moving them to the gap tail and decoding
-         in place.  The staged text costs one temporary copy.  Section
-         539: when set-auto-coding changed the text, decode the string
-         the unwind captured instead, which is what the old gap shuffle
-         decoded.  */
+      /* Section 501/S4.2: decode the staged bytes as a string source
+         into the buffer instead of decoding an in-place edit region.
+         The staged text costs one temporary copy.  Section 539: when
+         set-auto-coding changed the text, decode the string the unwind
+         captured instead.  */
       Lisp_Object staged
         = (NILP (replaced_staged)
            ? make_unibyte_string (staged_buf, inserted)
@@ -5179,16 +5169,14 @@ by calling `format-decode', which see.  */)
     {
       /* Make the text read part of the buffer.  */
       eassert (NILP (BVAR (current_buffer, enable_multibyte_characters)));
-      /* Section 537: insert through the rope-primary primitive instead
-	 of staging the bytes in the gap and calling insert_from_gap_1 +
-	 adjust_after_insert.  insert_1_both moves the gap, writes the
-	 bytes and commits the mirror from them, records undo and
-	 modiff, adjusts markers and intervals, and runs the treesit
-	 change recorder.  The text is already staged in staged_buf, so
-	 no bytes have to be read back out of the gap.  INHERIT is true
-	 so that the property run that offset_intervals stretches over
-	 the inserted text is not cleared: the staging pair left it in
-	 place, so this conversion changes no observable behavior.  */
+      /* Section 537/S4.2: insert through the rope-primary primitive
+	 from staged_buf instead of writing into a gap.
+	 insert_1_both splices the rope, records undo and modiff,
+	 adjusts markers and intervals, and runs the treesit change
+	 recorder.  INHERIT is true so that the property run that
+	 offset_intervals stretches over the inserted text is not
+	 cleared: the staging pair left it in place, so this conversion
+	 changes no observable behavior.  */
       ptrdiff_t start = PT, start_byte = PT_BYTE;
       /* Section 539: insert whatever text is now current: the staged
 	 bytes, or the string the unwind captured when set-auto-coding

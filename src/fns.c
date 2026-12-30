@@ -4123,7 +4123,6 @@ base64_encode_region_1 (Lisp_Object beg, Lisp_Object end, bool line_break,
 
   ibeg = CHAR_TO_BYTE (XFIXNAT (beg));
   iend = CHAR_TO_BYTE (XFIXNAT (end));
-  move_gap_both (XFIXNAT (beg), ibeg);
 
   /* We need to allocate enough room for encoding the text.
      We need 33 1/3% more space, plus a newline every 76
@@ -4133,11 +4132,11 @@ base64_encode_region_1 (Lisp_Object beg, Lisp_Object end, bool line_break,
   allength += allength / MIME_LINE_LENGTH + 1 + 6;
 
   encoded = SAFE_ALLOCA (allength);
-	  /* Section 330 (M1 wiring): copy the region out of
-	     the rope mirror instead of reading the gap.  */
-	  Lisp_Object src = buffer_rope_substring_bytes (current_buffer,
-						       ibeg - BEG_BYTE,
-						       iend - BEG_BYTE);
+  /* Section 330 (M1 wiring): copy the region out of the rope mirror
+     instead of reading the gap.  */
+  Lisp_Object src = buffer_rope_substring_bytes (current_buffer,
+						 ibeg - BEG_BYTE,
+						 iend - BEG_BYTE);
   encoded_length = base64_encode_1 ((char *) SDATA (src),
 				    encoded, length, line_break,
 				    pad, base64url,
@@ -4376,10 +4375,9 @@ are ignored instead of signaling an error.  */)
   allength = multibyte ? length * 2 : length;
   decoded = SAFE_ALLOCA (allength);
 
-  move_gap_both (XFIXNAT (beg), ibeg);
-	  Lisp_Object src = buffer_rope_substring_bytes (current_buffer,
-						       ibeg - BEG_BYTE,
-						       iend - BEG_BYTE);
+  Lisp_Object src = buffer_rope_substring_bytes (current_buffer,
+						 ibeg - BEG_BYTE,
+						 iend - BEG_BYTE);
   decoded_length = base64_decode_1 ((char *) SDATA (src),
 				    decoded, length, !NILP (base64url),
 				    multibyte, !NILP (ignore_invalid),

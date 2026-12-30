@@ -4518,13 +4518,6 @@ re_match_2_rope (struct re_pattern_buffer *bufp, ptrdiff_t pos,
   return re_match_2_internal (bufp, NULL, 0, NULL, 0, pos, regs, stop);
 }
 
-static void
-unwind_re_match (Lisp_Object obj)
-{
-  struct buffer *b = XBUFFER (obj);
-  b->text->inhibit_shrinking = 0;
-}
-
 /* This is a separate function so that we can force an alloca cleanup
    afterwards.  */
 static ptrdiff_t
@@ -4540,18 +4533,8 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
 
   if (rope_input)
     {
-      size1 = GPT_BYTE - BEGV_BYTE;
-      size2 = ZV_BYTE - GPT_BYTE;
-      if (size1 < 0)
-	{
-	  size1 = 0;
-	  size2 = ZV_BYTE - BEGV_BYTE;
-	}
-      if (size2 < 0)
-	{
-	  size2 = 0;
-	  size1 = ZV_BYTE - BEGV_BYTE;
-	}
+      size1 = ZV_BYTE - BEGV_BYTE;
+      size2 = 0;
     }
 
   eassume (0 <= size1);
@@ -4655,20 +4638,6 @@ re_match_2_internal (struct re_pattern_buffer *bufp,
   INIT_FAIL_STACK ();
 
   specpdl_ref count = SPECPDL_INDEX ();
-
-  /* Prevent shrinking and relocation of buffer text if GC happens
-     while we are inside this function.  The calls to
-     UPDATE_SYNTAX_TABLE_* macros can call Lisp (via
-     `internal--syntax-propertize`); these calls are careful to defend against
-     buffer modifications, but even with no modifications, the buffer text may
-     be relocated during GC by `compact_buffer` which would invalidate
-     our C pointers to buffer text.  */
-  if (!current_buffer->text->inhibit_shrinking)
-    {
-      record_unwind_protect (unwind_re_match, make_lisp_ptr (current_buffer,
-							     Lisp_Vectorlike));
-      current_buffer->text->inhibit_shrinking = 1;
-    }
 
   /* Do not bother to initialize all the register variables if there are
      no groups in the pattern, as it takes a fair amount of time.  If
