@@ -2340,18 +2340,6 @@ buffer_rope_drop (struct buffer *b)
   b->text->rope_before_valid = false;
 }
 
-/* Section 357: drop the mirror without rebuilding.  In-place
-   writers (subst-char-in-region, casify) change bytes in the
-   gap without bumping chars_modiff past a mirror built
-   mid-loop by their rope reads, so after_change's dedupe
-   gate can leave a stale mirror marked current; those
-   writers call this after their final signal.  */
-void
-buffer_rope_invalidate (struct buffer *b)
-{
-  buffer_rope_drop (b);
-}
-
 /* Section 539: a caller temporarily changed the text and then rolled
    the modification counters back (the coding-decision staging insert
    and the unwind that discarded it).  When the stored mirror still

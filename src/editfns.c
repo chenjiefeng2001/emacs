@@ -2465,9 +2465,6 @@ Both characters must have the same length of multi-byte form.  */)
 #endif
       signal_after_change (changed,
 			   last_changed - changed, last_changed - changed);
-      /* Section 357: our in-place writes may have bypassed
-	 the mirror splice (see buffer_rope_invalidate).  */
-      buffer_rope_invalidate (current_buffer);
       update_compositions (changed, last_changed, CHECK_ALL);
     }
 
@@ -2745,10 +2742,6 @@ It returns the number of characters changed.  */)
       pos++;
     }
 
-  /* Sections 357/450: drop the mirror accumulated across the
-     mid-loop engine splices (see buffer_rope_invalidate).  */
-  if (characters_changed)
-    buffer_rope_invalidate (current_buffer);
   return make_fixnum (characters_changed);
 }
 

@@ -21400,3 +21400,51 @@ allocation sites and prose).  set-buffer-multibyte no longer reads or
 writes the gap window.
 
 Files: src/buffer.c, src/insdel.c, src/lisp.h.
+
+### 551. Bulk in-place writers keep the rope mirror (2026-12-30)
+
+replace_range_2 became rope-primary in section 472, but three bulk
+writers still ended by dropping the mirror under the section 357
+assumption that their in-place byte writes bypassed the splice:
+casify_region (upcase-region, downcase-region and capitalize-region),
+subst-char-in-region and translate-region all called
+buffer_rope_invalidate after their final signal.  Since every
+write now goes through replace_range_2 and splices the current mirror,
+those calls only discarded a valid rope: the next snapshot or rope
+reader had to rebuild it from the gap window in O(n).  The three calls
+are removed, along with buffer_rope_invalidate and its prototype,
+which had no other callers; buffer_rope_drop now remains only for
+buffer_rope_after_change's gate and bridge paths.  When the mirror was
+current before one of these operations it now stays current; when it
+was not current it stays invalid exactly as before.
+
+Differential: one build tree at HEAD (section 550) against the working
+tree (section 551).  probe551.el prints 21 states: subst-char-in-region
+on ASCII, multibyte, unibyte, no-undo and mid-buffer point; translate-
+region with a string table, a unibyte string, a char-table and a
+multibyte char-table; upcase/downcase/capitalize-region on ASCII,
+multibyte and unibyte text; and a sequence of four operations plus an
+edit.  Each buffer carries markers at every position, an insertion-type
+marker, overlays and text properties, and the state records text hash,
+point, snapshot chars/bytes/text, markers, overlays, properties and
+undo.  In the old build all 21 states show rb=1 (the snapshot forced
+one mirror rebuild); in the new build all show rb=0.  Masking the rb
+field, the two runs are identical with 0 differences; probe550.el
+(127 lines) is also unchanged with 0 differences; both write no
+stderr.  The working build was restored.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green with
+no new warnings; buffer.c, casefiddle.c and editfns.c compile under
+MPS, the classic-GC config.h and -DBYTE_COMBINING_DEBUG, 9 of 9 (the
+only warning is the pre-existing unused variable i at editfns.c:2310);
+the struct checks pass 3 of 3 with no pin changes (coding_system
+4573DFA08C, buffer_text CE4B75FBAB); ERT fileio 19 of 23 expected with
+0 unexpected and 4 skipped, coding 9 of 9, json 28 of 28, thread 58 of
+58; the extra Lisp suites are simple 51 of 54 with three skipped, subr
+86 of 87 and emacs-lisp syntax 27 of 27; the section 525 batch 12 of
+12 including casefiddle 11 of 12 with one skipped and editfns 33 of
+33; a 30 s soak reports 38723 operations, bad=0; bench 528 15 of 15
+and bench 529 7 of 7, bad=0; the section 540 GC decode stress passes
+200 decodes, bad=0; the gap census stays at 68.
+
+Files: src/casefiddle.c, src/editfns.c, src/buffer.c, src/buffer.h.
