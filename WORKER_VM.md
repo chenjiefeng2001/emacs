@@ -21011,3 +21011,70 @@ GC decode stress passes 200 decodes, bad=0; the gap census drops from
 101 to 97 (fileio.c one line, search.c one, composite.c two).
 
 Files: src/fileio.c, src/search.c, src/composite.c.
+
+### 545. Coding source and destination without gap arms (2026-12-30)
+
+coding_set_source still had two arms that reached into the gap.
+A negative src_pos read BUF_GAP_END_ADDR plus the byte offset, and a
+source buffer whose mirror was not current read BUF_BYTE_ADDRESS,
+because at that time the text buffer was the authority and the copy
+would have needed a rebuild.  Neither arm is reachable now.  Section
+498 hands an in-place conversion's source over as the deleted-text
+string, and every src_pos assignment is a buffer position, BEG or 0,
+never an offset from the end of the gap.  The remaining direct arm is
+src_object == dst_object, where the source lies before the gap of the
+untouched buffer.  Every other buffer source calls
+coding_materialize_source, and its buffer_rope_copy_bytes syncs a
+stale mirror before copying, so a stale mirror is never read through
+the gap and the is-current guard is not needed.  The copy adds one
+rebuild only in the stale case, not on the common fresh path, which
+already materialized under section 496.
+
+coding_set_destination's special branch for a buffer source with a
+negative src_pos reserved the gap tail for source bytes that had not
+been consumed yet (dst_bytes = GAP_END_ADDR - (src_bytes - consumed)
+- destination).  With no negative buffer source left, the branch was
+dead; the destination always begins after dst_pos_byte and ends at the
+gap end.  This removes three gap-macro lines in all (the source arm
+and the special branch's two); coding.c keeps seven, the direct
+in-place source arm, the destination bounds, the write staging in
+coding_alloc_by_making_gap and get_buffer_gap_address, and two reader
+helpers (find-coding-systems-region and find-charset-region).
+
+Differential: /home/chenjiefeng/s539-new, which still carries the
+negative-source arms, against this build.  probe545.el runs 40
+conversions over three source states (a multibyte buffer built
+multibyte, the same text made unibyte with its bytes preserved, and
+an ASCII buffer toggled unibyte and back so its mirror is stale),
+three codings (utf-8, iso-latin-1, raw-text), encode and decode, with
+destination nil (in place) and a separate destination buffer, plus
+two stale 105 KB conversions and two string round trips.  The 96
+result lines (38 return values, 38 destinations, 18 in-place sources
+and 2 string round trips) are identical with 0 differences: the
+source hash, size and point after each in-place conversion, the
+destination hash, size and point, the return value, and the two
+string round trips.  Both runs end with DONE and print 135 lines; the
+only differences are among the 38 rebuild counts.  The out-of-place utf-8
+decodes of the unibyte-preserved, stale ASCII and big stale sources
+each go from 0 to 1 rope rebuild, which is the materialization itself;
+the in-place utf-8 counts fall from 2 to 1 and the other counts move
+with the section 542 and 543 staging the baseline predates.  No content
+differs.  The new binary writes no stderr; the baseline's 253 bytes
+are its install-path warnings.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green, with
+only the two pre-existing warnings (check_utf_8 unused and pbeg
+maybe-uninitialized, both present at HEAD); coding.c compiles under
+MPS, under the classic-GC config.h (HAVE_MPS undefined) and with
+-DBYTE_COMBINING_DEBUG, 3 of 3; the
+struct checks pass 3 of 3 against the working-tree headers with no pin
+changes (coding_system 4573DFA08C, buffer_text CE4B75FBAB); fileio
+tests 19 of 23 expected with 0 unexpected and 4 skipped, coding 9 of
+9, json 28 of 28, thread 58 of 58; the extra Lisp suites are simple
+51 of 54 with three skipped, subr 86 of 87 and emacs-lisp syntax 27 of
+27; the section 525 batch 12 of 12; a 30 s soak reports 38736
+operations, bad=0; bench 528 15 of 15 and bench 529 7 of 7, bad=0;
+the section 540 GC decode stress passes 200 decodes, bad=0; the gap
+census drops from 97 to 94 (coding.c three lines).
+
+Files: src/coding.c.

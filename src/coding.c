@@ -948,11 +948,12 @@ coding_set_source (struct coding_system *coding)
     {
       struct buffer *buf = XBUFFER (coding->src_object);
 
-      if (coding->src_pos < 0)
-	coding->source = BUF_GAP_END_ADDR (buf) + coding->src_pos_byte;
-      else if (EQ (coding->src_object, coding->dst_object)
-	       || !buffer_rope_is_current (buf)
-	       || !coding_materialize_source (coding, buf))
+      /* Section 545: src_pos is never negative (section 498 hands the
+	 in-place source over as the deleted text), so no gap arm is
+	 left; a stale mirror is synced by coding_materialize_source
+	 instead of read through the gap.  */
+      if (EQ (coding->src_object, coding->dst_object)
+	  || !coding_materialize_source (coding, buf))
 	coding->source = BUF_BYTE_ADDRESS (buf, coding->src_pos_byte);
     }
   else if (STRINGP (coding->src_object))
@@ -991,22 +992,12 @@ coding_set_destination (struct coding_system *coding)
 
   if (BUFFERP (coding->dst_object))
     {
-      if (BUFFERP (coding->src_object) && coding->src_pos < 0)
-	{
-	  coding->destination = BEG_ADDR + coding->dst_pos_byte - BEG_BYTE;
-	  coding->dst_bytes = (GAP_END_ADDR
-			       - (coding->src_bytes - coding->consumed)
-			       - coding->destination);
-	}
-      else
-	{
-	  /* We are sure that coding->dst_pos_byte is before the gap
-	     of the buffer. */
-	  coding->destination = (BUF_BEG_ADDR (XBUFFER (coding->dst_object))
-				 + coding->dst_pos_byte - BEG_BYTE);
-	  coding->dst_bytes = (BUF_GAP_END_ADDR (XBUFFER (coding->dst_object))
-			       - coding->destination);
-	}
+      /* We are sure that coding->dst_pos_byte is before the gap
+	 of the buffer. */
+      coding->destination = (BUF_BEG_ADDR (XBUFFER (coding->dst_object))
+			     + coding->dst_pos_byte - BEG_BYTE);
+      coding->dst_bytes = (BUF_GAP_END_ADDR (XBUFFER (coding->dst_object))
+			   - coding->destination);
     }
   else
     {
@@ -7432,17 +7423,12 @@ produce_annotation (struct coding_system *coding, ptrdiff_t pos)
    CODING->src_object is a buffer, a string, or nil.
    CODING->dst_object is a buffer.
 
-   If CODING->src_object is a buffer, it must be the current buffer.
-   In this case, if CODING->src_pos is positive, it is a position of
-   the source text in the buffer, otherwise, the source text is in the
-   gap area of the buffer, and CODING->src_pos specifies the offset of
-   the text from the end of the gap (and GPT must be equal to PT).
-
-   When the text is taken from the gap, it can't be at the beginning
-   of the gap because the new decoded text is progressively accumulated
-   at the beginning of the gap before it gets inserted at PT (this way,
-   as the output grows, the input shrinks, so we only need to allocate
-   enough space for `max(IN, OUT)` instead of `IN + OUT`).
+   If CODING->src_object is a buffer, it must be the current buffer,
+   and CODING->src_pos is the position of the source text in it.  An
+   in-place conversion hands the source over as the deleted-text string
+   (section 498), so a buffer source never has a negative position,
+   and its bytes are materialized from the rope when the buffer is not
+   the destination.
 
    If CODING->src_object is a string, CODING->src_pos is an index to
    that string.
@@ -7898,13 +7884,12 @@ consume_chars (struct coding_system *coding, Lisp_Object translation_table,
    CODING->src_object is a buffer or a string.
    CODING->dst_object is a buffer or nil.
 
-   If CODING->src_object is a buffer, it must be the current buffer.
-   In this case, if CODING->src_pos is positive, it is a position of
-   the source text in the buffer, otherwise. the source text is in the
-   gap area of the buffer, and coding->src_pos specifies the offset of
-   the text from GPT (which must be the same as PT).  If this is the
-   same buffer as CODING->dst_object, CODING->src_pos must be
-   negative and CODING should not have `pre-write-conversion'.
+   If CODING->src_object is a buffer, it must be the current buffer,
+   and CODING->src_pos is the position of the source text in it.  An
+   in-place encode hands the source over as the deleted-text string
+   (section 498), so a buffer source never has a negative position,
+   and its bytes are materialized from the rope when the buffer is not
+   the destination.
 
    If CODING->src_object is a string, CODING should not have
    `pre-write-conversion'.
