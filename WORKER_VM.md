@@ -21203,3 +21203,61 @@ reader paths left for the S3 reader task: coding_set_source's fallback
 at 934, decode_eol at 6738 and find-charset-region at 9335.
 
 Files: src/coding.c.
+
+### 548. decode_eol scans the destination through the rope (2026-12-30)
+
+decode_eol formed a raw pointer into the destination buffer for its
+eol-type detection scan, pbeg = BYTE_POS_ADDR (dst_pos_byte), and ran
+the CR/LF scan over pbeg through pbeg + produced.  That scan runs only
+while the coding's eol-type is still a vector, so the specific EOL is
+decided from the decoded bytes and the coding is then adjusted to a
+concrete variant; the mac and dos rewrites below it already read and
+wrote through the rope.  The pointer is now formed only for a C-string
+destination (the Qnil dst_object path), while a buffer destination
+scans the decoded bytes in the mirror, one synced root and rope_byte_at
+per byte, with the same CRLF lookahead.  The detection rules, including
+the mixed CRLF-plus-CR stream without LF that resolves to CRLF and the
+fallback to LF, are unchanged, and the mac and dos branches are
+untouched.
+
+decode_eol runs after the staged output has been committed by
+insert_from_gap_source (sections 542/547), which synced the mirror, so
+the rope holds exactly the bytes the raw pointer would have addressed.
+The scan is read-only, so one synced root serves the whole scan.  pbeg
+and pend stay NULL for a buffer destination, so no raw address into the
+buffer is formed at all; the assert-free C-string path keeps its
+existing in-place rewrites.
+
+Differential: one build tree at HEAD (section 547) against the working
+tree (section 548).  probe548.el decodes 5 EOL texts (dos, mac, unix,
+CRLF plus CR resolving to LF, and CRLF plus CR without LF resolving to
+CRLF) with 15 codings whose eol-type is a vector (iso-latin-1, utf-8,
+utf-8-auto, utf-7, shift_jis, euc-jp, iso-2022-jp, big5,
+chinese-gb18030, chinese-hz, us-ascii, raw-text, undecided, utf-16le,
+utf-16be), each into the same buffer, a separate buffer, a string and a
+C string, plus 4 fixed variants (utf-8-dos/mac and
+iso-latin-1-dos/mac) over the same texts.  Both runs print 456 lines
+(285 buffer states, 95 source states, 75 C strings), every line is
+identical, 0 differences, and both write no stderr.  probe547.el
+repeats the section 547 matrix: 155 lines, identical except its
+rope-rebuild diagnostic, which counts the one extra sync each vector
+scan now performs (0 differences once that field is masked).  The
+working build was restored afterwards.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green, with
+only the two pre-existing warnings (check_utf_8 unused at 6208 and the
+unencodable-char-position pbeg at 9387); coding.c compiles under MPS,
+the classic-GC config.h and -DBYTE_COMBINING_DEBUG, 3 of 3; the struct
+checks pass 3 of 3 with no pin changes (coding_system 4573DFA08C,
+buffer_text CE4B75FBAB); fileio 19 of 23 expected with 0 unexpected and
+4 skipped, coding 9 of 9, json 28 of 28, thread 58 of 58; the extra
+Lisp suites are simple 51 of 54 with three skipped, subr 86 of 87 and
+emacs-lisp syntax 27 of 27; the section 525 batch 12 of 12; a 30 s
+soak reports 58087 operations, bad=0; bench 528 15 of 15 and bench
+529 7 of 7, bad=0; the section 540 GC decode stress passes 200
+decodes, bad=0; the gap census falls from 90 to 89 (coding.c 3 to 2).
+The two remaining coding.c uses are reader tasks: coding_set_source's
+in-place fallback at 934 and unencodable-char-position's GAP_END_ADDR
+at 9369.
+
+Files: src/coding.c.

@@ -6732,29 +6732,63 @@ decode_eol (struct coding_system *coding)
   if (EQ (eol_type, Qunix) || inhibit_eol_conversion)
     return;
 
+  /* Section 548: a buffer destination is read through the rope mirror,
+     where the staged output was committed; the raw pointer is formed
+     only for a C-string destination.  */
   if (NILP (coding->dst_object))
-    pbeg = coding->destination;
+    {
+      pbeg = coding->destination;
+      pend = pbeg + coding->produced;
+    }
   else
-    pbeg = BYTE_POS_ADDR (coding->dst_pos_byte);
-  pend = pbeg + coding->produced;
+    pbeg = pend = NULL;
 
   if (VECTORP (eol_type))
     {
       int eol_seen = EOL_SEEN_NONE;
 
-      for (p = pbeg; p < pend; p++)
+      if (pbeg)
+	for (p = pbeg; p < pend; p++)
+	  {
+	    if (*p == '\n')
+	      eol_seen |= EOL_SEEN_LF;
+	    else if (*p == '\r')
+	      {
+		if (p + 1 < pend && *(p + 1) == '\n')
+		  {
+		    eol_seen |= EOL_SEEN_CRLF;
+		    p++;
+		  }
+		else
+		  eol_seen |= EOL_SEEN_CR;
+	      }
+	  }
+      else
 	{
-	  if (*p == '\n')
-	    eol_seen |= EOL_SEEN_LF;
-	  else if (*p == '\r')
+	  /* Section 548: scan the decoded bytes in the mirror.  The
+	     bytes are never rewritten here, so one synced root serves
+	     the whole scan.  */
+	  Lisp_Object root = buffer_rope_sync (current_buffer);
+	  ptrdiff_t base = coding->dst_pos_byte - BEG_BYTE;
+	  ptrdiff_t i, n = coding->produced;
+
+	  for (i = 0; i < n; i++)
 	    {
-	      if (p + 1 < pend && *(p + 1) == '\n')
+	      int b = rope_byte_at (root, base + i);
+
+	      if (b == '\n')
+		eol_seen |= EOL_SEEN_LF;
+	      else if (b == '\r')
 		{
-		  eol_seen |= EOL_SEEN_CRLF;
-		  p++;
+		  if (i + 1 < n
+		      && rope_byte_at (root, base + i + 1) == '\n')
+		    {
+		      eol_seen |= EOL_SEEN_CRLF;
+		      i++;
+		    }
+		  else
+		    eol_seen |= EOL_SEEN_CR;
 		}
-	      else
-		eol_seen |= EOL_SEEN_CR;
 	    }
 	}
       /* Handle DOS-style EOLs in a file with stray ^M characters.  */
