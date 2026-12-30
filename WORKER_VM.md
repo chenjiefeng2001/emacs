@@ -21139,3 +21139,67 @@ and bench 529 7 of 7, bad=0; the section 540 GC decode stress passes
 deleted helper).
 
 Files: src/coding.c.
+
+### 547. Coding buffer destinations are always staged (2026-12-30)
+
+coding_set_destination recomputed the destination from the buffer gap
+before each consumer chunk, and coding_change_destination recomputed it
+after a charset map was loaded, returning how far dst and dst_end moved.
+coding_alloc_by_making_gap grew the gap, and for a same-buffer conversion
+it temporarily collapsed the gap so a partly consumed source tail was not
+overwritten.  All three served the non-staged buffer arm only.  Every
+buffer destination is now staged, so they are gone: alloc_destination
+asserts that a buffer destination is staged and grows the span by realloc
+alone; coding_set_destination and its five call sites are deleted; the
+three encoder macros (CODING_ENCODE_CHAR, CODING_CHAR_CHARSET and
+CODING_CHAR_CHARSET_P), the ISO-2022 designation block and the CCL
+encode loop no longer track a destination move after
+DECODE_CHAR/ENCODE_CHAR; decode_coding loses its stage_output parameter
+and both call sites pass no flag.  produce_chars and encode_coding now
+assert that a buffer destination is staged instead of keeping an
+insert_from_gap arm for an unstaged buffer.
+
+Proof basis: an in-place conversion replaces the source by the deleted
+text string (section 498) before destination setup (decode_coding_object
+at 8104/8141, encode_coding_object at 8522), so src_object and
+dst_object differ whenever the destination is a buffer.  A Qnil
+destination with a post-read converter decodes into the temporary
+buffer that code_conversion_save returns (decode_coding_object at 8157),
+and a temporary buffer is staged like any other distinct buffer; code
+without a post-read converter keeps its C-string destination.  The
+`&& !EQ (src, dst)' guard stays in the dst_scratch test, so an
+unsupported same-buffer case aborts at the assert rather than committing
+staged garbage through insert_from_gap.  Section 542/543 staging and
+insert_from_gap_source remain the only buffer commit, and the span is
+still freed by the same unwind handler.
+
+Differential: one build tree at HEAD (section 546, gap destination
+helpers still present) against the working tree (section 547).
+probe547.el lists 19 codings and converts through 18 of them
+(chinese-gb2312 cannot encode its sample in a -Q batch run and both
+builds skip it): ISO-8859-1/15, cp1252, koi8-r, shift_jis, euc-jp,
+iso-2022-jp, big5, chinese-hz, utf-7, viqr, utf-8, utf-16le, raw-text
+and undecided, plus EOL rewrites and the post-read compound-text and
+ctext codings, each as an in-place region, a separate destination
+buffer and a string.  Both runs print 155 lines and every line is
+identical, 0 differences, and both write no stderr; probe545.el, the
+section 545 conversion matrix, prints 135 identical lines with 0
+differences.  The normal working build was restored afterwards.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green, with
+only the two pre-existing warnings (check_utf_8 unused and pbeg
+maybe-uninitialized); coding.c compiles under MPS, under the classic-GC
+config.h (HAVE_MPS undefined) and with -DBYTE_COMBINING_DEBUG, 3 of 3;
+the struct checks pass 3 of 3 with no pin changes (coding_system
+4573DFA08C, buffer_text CE4B75FBAB); fileio tests 19 of 23 expected with
+0 unexpected and 4 skipped, coding 9 of 9, json 28 of 28, thread 58 of
+58; the extra Lisp suites are simple 51 of 54 with three skipped, subr
+86 of 87 and emacs-lisp syntax 27 of 27; the section 525 batch 12 of
+12; a 30 s soak reports 56057 operations, bad=0; bench 528 15 of 15 and
+bench 529 7 of 7, bad=0; the section 540 GC decode stress passes 200
+decodes, bad=0; the gap census falls from 93 to 90 (coding.c 6 to 3,
+the removed helpers and arms).  The three remaining coding.c uses are
+reader paths left for the S3 reader task: coding_set_source's fallback
+at 934, decode_eol at 6738 and find-charset-region at 9335.
+
+Files: src/coding.c.

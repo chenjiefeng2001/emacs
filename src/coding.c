@@ -837,46 +837,23 @@ record_conversion_result (struct coding_system *coding,
       }									     \
   } while (0)
 
+/* Sections 542/547: the destination is either a staging span or a C
+   string, neither of which moves when a charset map is loaded, so a
+   loaded map never changes dst or dst_end.  */
+
 #define CODING_ENCODE_CHAR(coding, dst, dst_end, charset, c, code)	\
   do {									\
-    ptrdiff_t offset;							\
-									\
-    charset_map_loaded = 0;						\
     code = ENCODE_CHAR (charset, c);					\
-    if (charset_map_loaded						\
-	&& (offset = coding_change_destination (coding)))		\
-      {									\
-	dst += offset;							\
-	dst_end += offset;						\
-      }									\
   } while (0)
 
 #define CODING_CHAR_CHARSET(coding, dst, dst_end, c, charset_list, code_return, charset) \
   do {									\
-    ptrdiff_t offset;							\
-									\
-    charset_map_loaded = 0;						\
     charset = char_charset (c, charset_list, code_return);		\
-    if (charset_map_loaded						\
-	&& (offset = coding_change_destination (coding)))		\
-      {									\
-	dst += offset;							\
-	dst_end += offset;						\
-      }									\
   } while (0)
 
 #define CODING_CHAR_CHARSET_P(coding, dst, dst_end, c, charset, result)	\
   do {									\
-    ptrdiff_t offset;							\
-									\
-    charset_map_loaded = 0;						\
     result = CHAR_CHARSET_P (c, charset);				\
-    if (charset_map_loaded						\
-	&& (offset = coding_change_destination (coding)))		\
-      {									\
-	dst += offset;							\
-	dst_end += offset;						\
-      }									\
   } while (0)
 
 
@@ -980,45 +957,6 @@ coding_change_source (struct coding_system *coding)
 }
 
 
-/* Set coding->destination from coding->dst_object.  */
-
-static void
-coding_set_destination (struct coding_system *coding)
-{
-  if (coding->dst_scratch)
-    /* Sections 542/543: the staging span is the destination; it is
-       grown by alloc_destination/realloc, never by the buffer's gap.  */
-    return;
-
-  if (BUFFERP (coding->dst_object))
-    {
-      /* We are sure that coding->dst_pos_byte is before the gap
-	 of the buffer. */
-      coding->destination = (BUF_BEG_ADDR (XBUFFER (coding->dst_object))
-			     + coding->dst_pos_byte - BEG_BYTE);
-      coding->dst_bytes = (BUF_GAP_END_ADDR (XBUFFER (coding->dst_object))
-			   - coding->destination);
-    }
-  else
-    {
-      /* Otherwise, the destination is C string and is never relocated
-	 automatically.  Thus we don't have to update anything.  */
-    }
-}
-
-
-/* Set coding->destination from coding->dst_object, and return how
-   many bytes coding->destination was changed.  */
-
-static ptrdiff_t
-coding_change_destination (struct coding_system *coding)
-{
-  const unsigned char *orig = coding->destination;
-  coding_set_destination (coding);
-  return coding->destination - orig;
-}
-
-
 static void
 coding_alloc_by_realloc (struct coding_system *coding, ptrdiff_t bytes)
 {
@@ -1030,28 +968,6 @@ coding_alloc_by_realloc (struct coding_system *coding, ptrdiff_t bytes)
   coding->dst_bytes = newbytes;
 }
 
-static void
-coding_alloc_by_making_gap (struct coding_system *coding,
-			    ptrdiff_t gap_head_used, ptrdiff_t bytes)
-{
-  if (EQ (coding->src_object, coding->dst_object))
-    {
-      /* The gap may contain the produced data at the head and not-yet
-	 consumed data at the tail.  To preserve those data, we at
-	 first make the gap size to zero, then increase the gap
-	 size.  */
-      ptrdiff_t add = GAP_SIZE;
-
-      GPT += gap_head_used, GPT_BYTE += gap_head_used;
-      GAP_SIZE = 0; ZV += add; Z += add; ZV_BYTE += add; Z_BYTE += add;
-      make_gap (bytes);
-      GAP_SIZE += add; ZV -= add; Z -= add; ZV_BYTE -= add; Z_BYTE -= add;
-      GPT -= gap_head_used, GPT_BYTE -= gap_head_used;
-    }
-  else
-    make_gap_1 (XBUFFER (coding->dst_object), bytes);
-}
-
 
 static unsigned char *
 alloc_destination (struct coding_system *coding, ptrdiff_t nbytes,
@@ -1059,22 +975,11 @@ alloc_destination (struct coding_system *coding, ptrdiff_t nbytes,
 {
   ptrdiff_t offset = dst - coding->destination;
 
-  if (BUFFERP (coding->dst_object))
-    {
-      if (coding->dst_scratch)
-	/* Sections 542/543: grow the coding-owned staging span.  */
-	coding_alloc_by_realloc (coding, nbytes);
-      else
-	{
-	  struct buffer *buf = XBUFFER (coding->dst_object);
-
-	  coding_alloc_by_making_gap (coding, dst - BUF_GPT_ADDR (buf),
-				      nbytes);
-	}
-    }
-  else
-    coding_alloc_by_realloc (coding, nbytes);
-  coding_set_destination (coding);
+  /* Section 547: a buffer destination is always staged (sections
+     542/543), so every destination grows by realloc alone; no buffer
+     gap is involved and nothing can relocate the span behind our back.  */
+  eassert (! BUFFERP (coding->dst_object) || coding->dst_scratch);
+  coding_alloc_by_realloc (coding, nbytes);
   dst = coding->destination + offset;
   return dst;
 }
@@ -4462,17 +4367,9 @@ encode_coding_iso_2022 (struct coding_system *coding)
 	  /* We have to produce designation sequences if any now.  */
 	  unsigned char desig_buf[16];
 	  ptrdiff_t nbytes;
-	  ptrdiff_t offset;
 
-	  charset_map_loaded = 0;
 	  nbytes = encode_designation_at_bol (coding, charbuf, charbuf_end,
 					      desig_buf);
-	  if (charset_map_loaded
-	      && (offset = coding_change_destination (coding)))
-	    {
-	      dst += offset;
-	      dst_end += offset;
-	    }
 	  memcpy (dst, desig_buf, nbytes);
 	  dst += nbytes;
 	  /* We are sure that designation sequences are all ASCII bytes.  */
@@ -5265,15 +5162,11 @@ encode_coding_ccl (struct coding_system *coding)
 
   do
     {
-      ptrdiff_t offset;
-
-      /* As ccl_driver calls DECODE_CHAR, buffer may be relocated.  */
-      charset_map_loaded = 0;
+      /* As ccl_driver calls DECODE_CHAR, a charset map may be loaded;
+	 the staged destination never moves because of that (section
+	 547).  */
       ccl_driver (ccl, charbuf, destination_charbuf,
 		  charbuf_end - charbuf, 1024, charset_list);
-      if (charset_map_loaded
-	  && (offset = coding_change_destination (coding)))
-	dst += offset;
       if (multibytep)
 	{
 	  ASSURE_DESTINATION (ccl->produced * 2);
@@ -7296,15 +7189,13 @@ produce_chars (struct coding_system *coding, Lisp_Object translation_table,
   produced = dst - (coding->destination + coding->produced);
   if (BUFFERP (coding->dst_object) && produced_chars > 0)
     {
-      if (coding->dst_scratch)
-	/* Section 542: the new bytes are in the staging span, starting
-	   where this call began writing.  */
-	insert_from_gap_source (produced_chars, produced,
-				coding->destination + coding->produced,
-				coding->insert_before_markers);
-      else
-	insert_from_gap (produced_chars, produced, 0,
-			 coding->insert_before_markers);
+      /* Sections 542/547: the new bytes are in the staging span,
+	 starting where this call began writing; a buffer destination
+	 is always staged.  */
+      eassert (coding->dst_scratch);
+      insert_from_gap_source (produced_chars, produced,
+			      coding->destination + coding->produced,
+			      coding->insert_before_markers);
     }
   coding->produced += produced;
   coding->produced_char += produced_chars;
@@ -7454,7 +7345,7 @@ free_coding_scratch (void *p)
 }
 
 static void
-decode_coding (struct coding_system *coding, bool stage_output)
+decode_coding (struct coding_system *coding)
 {
   Lisp_Object attrs;
   Lisp_Object undo_list;
@@ -7499,15 +7390,14 @@ decode_coding (struct coding_system *coding, bool stage_output)
   coding->chars_at_source = 0;
   record_conversion_result (coding, CODING_RESULT_SUCCESS);
 
-  /* Section 542: stage buffer output in a coding-owned span.  The
+  /* Sections 542/547: stage buffer output in a coding-owned span.  The
      source and destination are never the same buffer at this point
-     (in-place conversion replaces the source by a string), so the
-     gap-overlap paths in produce_chars cannot apply.  STAGE_OUTPUT is
-     false only for the C-buffer result path (original dst_object Qnil),
-     which keeps its established destination handling.  The span starts
-     one byte long and grows by coding_alloc_by_realloc.  */
-  coding->dst_scratch = (stage_output
-			 && BUFFERP (coding->dst_object)
+     (in-place conversion replaces the source by a string, section 498),
+     so the gap-overlap paths in produce_chars cannot apply, and a
+     destination that is not a buffer keeps its established C-string
+     handling.  The span starts one byte long and grows by
+     coding_alloc_by_realloc.  */
+  coding->dst_scratch = (BUFFERP (coding->dst_object)
 			 && !EQ (coding->src_object, coding->dst_object));
   if (coding->dst_scratch)
     {
@@ -7538,7 +7428,6 @@ decode_coding (struct coding_system *coding, bool stage_output)
       coding->annotated = 0;
       coding->charbuf_used = carryover;
       (*(coding->decoder)) (coding);
-      coding_set_destination (coding);
       carryover = produce_chars (coding, translation_table, 0);
       if (coding->annotated)
 	produce_annotation (coding, pos);
@@ -7553,7 +7442,6 @@ decode_coding (struct coding_system *coding, bool stage_output)
 
   if (carryover > 0)
     {
-      coding_set_destination (coding);
       coding->charbuf_used = carryover;
       produce_chars (coding, translation_table, 1);
     }
@@ -7565,7 +7453,6 @@ decode_coding (struct coding_system *coding, bool stage_output)
       const unsigned char *src;
 
       coding_set_source (coding);
-      coding_set_destination (coding);
       src = coding->source + coding->consumed;
 
       if (coding->mode & CODING_MODE_LAST_BLOCK)
@@ -7963,7 +7850,6 @@ encode_coding (struct coding_system *coding)
   do {
     coding_set_source (coding);
     consume_chars (coding, translation_table, max_lookup);
-    coding_set_destination (coding);
     /* The CODING_MODE_LAST_BLOCK flag should be set only for the last
        iteration of the encoding.  */
     unsigned saved_mode = coding->mode;
@@ -8013,9 +7899,9 @@ encode_coding (struct coding_system *coding)
       coding->dst_bytes = 0;
       coding->produced = bytes_done;
     }
-  else if (BUFFERP (coding->dst_object) && coding->produced_char > 0)
-    insert_from_gap (coding->produced_char, coding->produced, 0,
-		     coding->insert_before_markers);
+  else
+    /* Section 547: a buffer destination is always staged above.  */
+    eassert (! BUFFERP (coding->dst_object));
 
   SAFE_FREE_UNBIND_TO (count, Qnil);
 }
@@ -8143,7 +8029,7 @@ decode_coding_string_to_buffer (struct coding_system *coding,
   code_conversion_save (0, 0);
   coding->mode |= CODING_MODE_LAST_BLOCK;
   current_buffer->text->inhibit_shrinking = 1;
-  decode_coding (coding, true);
+  decode_coding (coding);
   current_buffer->text->inhibit_shrinking = 0;
 
   if (! NILP (CODING_ATTR_POST_READ (attrs)))
@@ -8302,7 +8188,7 @@ decode_coding_object (struct coding_system *coding,
       coding->dst_multibyte = 1;
     }
 
-  decode_coding (coding, !NILP (dst_object));
+  decode_coding (coding);
 
   if (BUFFERP (coding->dst_object))
     {
