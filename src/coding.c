@@ -9822,27 +9822,6 @@ code_convert_string_norecord (Lisp_Object string, Lisp_Object coding_system,
 }
 
 
-/* Return the gap address of BUFFER.  If the gap size is less than
-   NBYTES, enlarge the gap in advance.  */
-
-static unsigned char *
-get_buffer_gap_address (Lisp_Object buffer, ptrdiff_t nbytes)
-{
-  struct buffer *buf = XBUFFER (buffer);
-
-  if (BUF_GPT (buf) != BUF_PT (buf))
-    {
-      struct buffer *oldb = current_buffer;
-
-      current_buffer = buf;
-      move_gap_both (PT, PT_BYTE);
-      current_buffer = oldb;
-    }
-  if (BUF_GAP_SIZE (buf) < nbytes)
-    make_gap_1 (buf, nbytes);
-  return BUF_GPT_ADDR (buf);
-}
-
 /* Return a pointer to the byte sequence for C, and its byte length in
    LEN.  This function is used to get a byte sequence for HANDLE_8_BIT
    and HANDLE_OVER_UNI arguments of encode_string_utf_8 and
@@ -9955,10 +9934,12 @@ encode_string_utf_8 (Lisp_Object string, Lisp_Object buffer,
   ptrdiff_t outbytes;	     /* number of bytes of decoding result */
   unsigned char *p = SDATA (string);
   unsigned char *pend = p + nbytes;
-  unsigned char *src = NULL, *dst = NULL;
+  unsigned char *src = NULL, *dst = NULL, *staged = NULL;
   unsigned char *replace_8_bit = NULL, *replace_over_uni = NULL;
   int replace_8_bit_len = 0, replace_over_uni_len = 0;
   Lisp_Object val;		/* the return value */
+
+  USE_SAFE_ALLOCA;
 
   /* Scan bytes in STRING twice.  The first scan is to count non-Unicode
      characters, and the second scan is to encode STRING.  If the
@@ -10117,7 +10098,7 @@ encode_string_utf_8 (Lisp_Object string, Lisp_Object buffer,
 	  if (BUFFERP (buffer))
 	    {
 	      val = make_fixnum (outbytes);
-	      dst = get_buffer_gap_address (buffer, nbytes);
+	      dst = staged = SAFE_ALLOCA (outbytes);
 	    }
 	  else
 	    {
@@ -10134,12 +10115,23 @@ encode_string_utf_8 (Lisp_Object string, Lisp_Object buffer,
     memcpy (dst, src, pend - src);
   if (BUFFERP (buffer))
     {
+      struct buffer *buf = XBUFFER (buffer);
       struct buffer *oldb = current_buffer;
 
-      current_buffer = XBUFFER (buffer);
-      insert_from_gap (outbytes, outbytes, false, false);
+      /* Section 546: the staged span is outside the buffer, so the
+	 gap is aligned to point and grown only for the one commit.
+	 A zero-byte result keeps the old insert_from_gap bookkeeping
+	 (modiff_incr treats a zero-length change as one step).  */
+      current_buffer = buf;
+      if (BUF_GPT (buf) != BUF_PT (buf))
+	move_gap_both (PT, PT_BYTE);
+      if (outbytes > 0)
+	insert_from_gap_source (outbytes, outbytes, staged, false);
+      else
+	insert_from_gap (0, 0, false, false);
       current_buffer = oldb;
     }
+  SAFE_FREE ();
   return val;
 }
 
@@ -10238,8 +10230,10 @@ decode_string_utf_8 (Lisp_Object string, const char *str, ptrdiff_t str_len,
   ptrdiff_t num_over_5 = 0;  /* number of invalid 5-byte sequences */
   ptrdiff_t outbytes = nbytes;	/* number of decoded bytes */
   ptrdiff_t outchars = 0;    /* number of decoded characters */
-  unsigned char *src = NULL, *dst = NULL;
+  unsigned char *src = NULL, *dst = NULL, *staged = NULL;
   bool change_byte_sequence = false;
+
+  USE_SAFE_ALLOCA;
 
   /* Scan input bytes twice.  The first scan is to count invalid
      sequences, and the second scan is to decode input.  If the
@@ -10365,7 +10359,7 @@ decode_string_utf_8 (Lisp_Object string, const char *str, ptrdiff_t str_len,
   if (BUFFERP (buffer))
     {
       val = make_fixnum (outchars);
-      dst = get_buffer_gap_address (buffer, outbytes);
+      dst = staged = SAFE_ALLOCA (outbytes);
     }
   else
     {
@@ -10444,12 +10438,23 @@ decode_string_utf_8 (Lisp_Object string, const char *str, ptrdiff_t str_len,
     memcpy (dst, src, pend - src);
   if (BUFFERP (buffer))
     {
+      struct buffer *buf = XBUFFER (buffer);
       struct buffer *oldb = current_buffer;
 
-      current_buffer = XBUFFER (buffer);
-      insert_from_gap (outchars, outbytes, false, false);
+      /* Section 546: the staged span is outside the buffer, so the
+	 gap is aligned to point and grown only for the one commit.
+	 A zero-byte result keeps the old insert_from_gap bookkeeping
+	 (modiff_incr treats a zero-length change as one step).  */
+      current_buffer = buf;
+      if (BUF_GPT (buf) != BUF_PT (buf))
+	move_gap_both (PT, PT_BYTE);
+      if (outbytes > 0)
+	insert_from_gap_source (outchars, outbytes, staged, false);
+      else
+	insert_from_gap (0, 0, false, false);
       current_buffer = oldb;
     }
+  SAFE_FREE ();
   return val;
 }
 

@@ -21078,3 +21078,64 @@ the section 540 GC decode stress passes 200 decodes, bad=0; the gap
 census drops from 97 to 94 (coding.c three lines).
 
 Files: src/coding.c.
+
+### 546. UTF-8 string converters stage outside the gap (2026-12-30)
+
+encode_string_utf_8 and decode_string_utf_8 still wrote their whole
+output into the gap: get_buffer_gap_address moved the gap to point,
+grew it to the requested size and returned BUF_GPT_ADDR, then
+insert_from_gap committed the batch.  The buffer destination was the
+only consumer of that helper; string destinations allocate a Lisp
+string and copy into its data.  Both now copy into a temporary span.
+After the counting scan they allocate SAFE_ALLOCA (outbytes) bytes,
+fill that span, and then, with the destination buffer current, move
+the gap to point only if it is not already there and commit once with
+insert_from_gap_source.  That helper reserves the whole batch in the
+buffer for its one commit, so the converter never writes into the gap;
+the batch copy stays inside the insert engine, as in section 542.
+When the result is empty (empty input, or every bad byte ignored) they
+call insert_from_gap (0, 0, false, false), which keeps the old
+bookkeeping: modiff_incr still counts a zero-length change as one step,
+and no staged pointer reaches a copy.  USE_SAFE_ALLOCA and SAFE_FREE
+wrap the span in both functions; the Qnil and nocopy returns all
+happen before the allocation.
+
+Both buffer branches are test-only paths.
+ENABLE_UTF_8_CONVERTER_TEST is commented out, so the internal encode
+and decode DEFUNs exist only in a build that turns it on.
+make_string_from_utf8 also calls decode_string_utf_8, but always with
+buffer Qnil.  encode requires a unibyte buffer and decode a multibyte
+one, which the internal DEFUNs check.  get_buffer_gap_address had no
+other caller and is deleted; the gap census falls from 94 to 93.
+
+Differential: one build tree, with the macro enabled, at HEAD
+(section 545, still writing into the gap) against the working tree
+(section 546).  probe546.el makes 35 calls, 19 encode and 16 decode,
+over plain ASCII, cafe with the copyright sign and an emoji, raw bytes
+0x80 and 0xBF, over-Unicode U+110000/U+110001 and
+U+200000/U+200001, a mix, empty input, a point in the middle of the
+prefix buffer, three repetitions of one call, and a 75000-byte,
+65000-character input.  Each call prints its return value, the
+chars-modified tick delta, the snapshot rope rebuild delta, point,
+point-max, size, byte position, multibyteness and a SHA-1 of the
+result.  Both runs print 71 lines and all 70 result lines are
+identical, 0 differences; both write no stderr.  The normal build was
+restored afterwards (macro off, internal DEFUNs absent, coding ERT 9
+of 9).
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green, with
+only the two pre-existing warnings (check_utf_8 unused and pbeg
+maybe-uninitialized, both at HEAD); coding.c compiles under MPS, under
+the classic-GC config.h (HAVE_MPS undefined) and with
+-DBYTE_COMBINING_DEBUG, 3 of 3; the struct checks pass 3 of 3 against
+the working-tree headers with no pin changes (coding_system
+4573DFA08C, buffer_text CE4B75FBAB); fileio tests 19 of 23 expected
+with 0 unexpected and 4 skipped, coding 9 of 9, json 28 of 28, thread
+58 of 58; the extra Lisp suites are simple 51 of 54 with three skipped,
+subr 86 of 87 and emacs-lisp syntax 27 of 27; the section 525 batch 12
+of 12; a 30 s soak reports 35812 operations, bad=0; bench 528 15 of 15
+and bench 529 7 of 7, bad=0; the section 540 GC decode stress passes
+200 decodes, bad=0; the gap census drops from 94 to 93 (coding.c, the
+deleted helper).
+
+Files: src/coding.c.
