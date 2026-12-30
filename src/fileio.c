@@ -3942,10 +3942,10 @@ union read_non_regular
     /* File descriptor to read from.  */
     emacs_fd fd;
 
-    /* If BUF is non-null, read into BUF; otherwise, read into
-       gap + INSERTED (done this way because the gap can relocate).  */
+    /* Section 544: the caller-owned staging span to read into.  It
+       cannot relocate, unlike the gap the pre-section-537 fallback
+       wrote through.  */
     char *buf;
-    ptrdiff_t inserted;
 
     /* Number of bytes to try to read.  */
     ptrdiff_t bufsize;
@@ -3959,11 +3959,7 @@ read_non_regular (Lisp_Object state)
 {
   union read_non_regular *data = XFIXNUMPTR (state);
   intmax_t nbytes
-    = emacs_fd_read (data->s.fd,
-		     (data->s.buf ? data->s.buf
-		      : ((char *) BEG_ADDR + PT_BYTE - BEG_BYTE
-			 + data->s.inserted)),
-		     data->s.bufsize);
+    = emacs_fd_read (data->s.fd, data->s.buf, data->s.bufsize);
   return make_int (nbytes < 0 ? -errno : nbytes);
 }
 
@@ -4989,7 +4985,7 @@ by calling `format-decode', which see.  */)
 	       to be signaled after decoding the text we read.
 	       This way, we do not lose any data read.  */
 	    union read_non_regular data
-	      = {{fd, buf, inserted, bufsize}};
+	      = {{fd, buf, bufsize}};
 	    nbytes = internal_condition_case_1
 	      (read_non_regular, make_pointer_integer (&data),
 	       Qerror, read_non_regular_quit);

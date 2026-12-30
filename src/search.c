@@ -387,8 +387,6 @@ static Lisp_Object
 looking_at_1 (Lisp_Object string, bool posix, bool modify_data)
 {
   Lisp_Object val;
-  unsigned char *p1, *p2;
-  ptrdiff_t s1, s2;
   register ptrdiff_t i;
 
   if (running_asynch_code)
@@ -427,43 +425,14 @@ looking_at_1 (Lisp_Object string, bool posix, bool modify_data)
     if (looking_at_window (&cache_entry->buf, modify_match_data,
 			   &window_result))
       i = window_result;
-    else if (buffer_rope_is_current (current_buffer))
-      /* Section 468: no gap staging -- the engine reads the mirror.
-	 Section 535: an empty region at ZV needs no special case either.
-	 Section 459 staged the last min (8, s1) bytes before the gap end
-	 plus the real second segment, because the engine starts at the
-	 very end and can only read backwards; the rope engine reads the
-	 same bytes backwards from the mirror, and AT_STRINGS_BEG still
-	 compares the start with the end of the accessible region.  */
+    else
+      /* Section 544: sync the mirror and let the rope engine read it.
+	 This was the last gap-segment stage in looking-at; a stale
+	 mirror is rebuilt rather than read from the gap as two
+	 segments, which could not survive a bounded window.  */
       i = re_match_2_rope (&cache_entry->buf, PT_BYTE - BEGV_BYTE,
 			   modify_match_data ? &search_regs : NULL,
 			   ZV_BYTE - BEGV_BYTE);
-    else
-      {
-	/* Get pointers and sizes of the two strings
-	   that make up the visible portion of the buffer. */
-
-	p1 = BEGV_ADDR;
-	s1 = GPT_BYTE - BEGV_BYTE;
-	p2 = GAP_END_ADDR;
-	s2 = ZV_BYTE - GPT_BYTE;
-	if (s1 < 0)
-	  {
-	    p2 = p1;
-	    s2 = ZV_BYTE - BEGV_BYTE;
-	    s1 = 0;
-	  }
-	if (s2 < 0)
-	  {
-	    s1 = ZV_BYTE - BEGV_BYTE;
-	    s2 = 0;
-	  }
-
-	i = re_match_2 (&cache_entry->buf, (char *) p1, s1, (char *) p2, s2,
-			PT_BYTE - BEGV_BYTE,
-			modify_match_data ? &search_regs : NULL,
-			ZV_BYTE - BEGV_BYTE);
-      }
   }
 
   if (i == -2)

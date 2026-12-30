@@ -1591,45 +1591,34 @@ struct position_record
 			(POSITION).pos_byte - BEG_BYTE))
 
 /* Update the members of POSITION to the next character boundary.  */
-#define FORWARD_CHAR(POSITION, STOP)					\
-  do {									\
-    (POSITION).pos++;							\
-    if (! NILP ((POSITION).root))					\
-      /* Rope: contiguous by construction, no gap stop.  */		\
-      (POSITION).pos_byte +=						\
-	BYTES_BY_CHAR_HEAD (POS_BYTE_AT (POSITION));			\
-    else								\
-      {									\
-	if ((POSITION).pos == (STOP))					\
-	  {								\
-	    (POSITION).p = GAP_END_ADDR;					\
-	    (POSITION).pos_byte = GPT_BYTE;				\
-	  }								\
-	else								\
-	  {								\
-	    (POSITION).pos_byte += BYTES_BY_CHAR_HEAD (*((POSITION).p));	\
-	    (POSITION).p += BYTES_BY_CHAR_HEAD (*((POSITION).p));	\
-	  }								\
-      }									\
+#define FORWARD_CHAR(POSITION)					\
+  do {								\
+    (POSITION).pos++;						\
+    if (! NILP ((POSITION).root))				\
+      /* Rope: contiguous by construction, no gap stop.  */	\
+      (POSITION).pos_byte +=					\
+	BYTES_BY_CHAR_HEAD (POS_BYTE_AT (POSITION));		\
+    else							\
+      {								\
+	/* String: contiguous bytes behind the pointer.  */	\
+	(POSITION).pos_byte += BYTES_BY_CHAR_HEAD (*((POSITION).p)); \
+	(POSITION).p += BYTES_BY_CHAR_HEAD (*((POSITION).p));	\
+      }								\
   } while (0)
 
 /* Update the members of POSITION to the previous character boundary.  */
-#define BACKWARD_CHAR(POSITION, STOP)			\
-  do {							\
+#define BACKWARD_CHAR(POSITION)			\
+  do {						\
     if (! NILP ((POSITION).root))			\
-      do {						\
-	(POSITION).pos_byte--;				\
+      do {					\
+	(POSITION).pos_byte--;			\
       } while (! CHAR_HEAD_P (POS_BYTE_AT (POSITION)));	\
-    else						\
-      {							\
-	if ((POSITION).pos == (STOP))			\
-	  (POSITION).p = GPT_ADDR;			\
-	do {						\
-	  (POSITION).pos_byte--;			\
-	  (POSITION).p--;				\
-	} while (! CHAR_HEAD_P (*((POSITION).p)));	\
-      }							\
-    (POSITION).pos--;					\
+    else					\
+      do {					\
+	(POSITION).pos_byte--;			\
+	(POSITION).p--;				\
+      } while (! CHAR_HEAD_P (*((POSITION).p)));	\
+    (POSITION).pos--;				\
   } while (0)
 
 /* Similar to find_composition, but find an automatic composition instead.
@@ -1693,7 +1682,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 			    ptrdiff_t *start, ptrdiff_t *end,
 			    Lisp_Object *gstring, Lisp_Object string)
 {
-  ptrdiff_t head, tail, stop;
+  ptrdiff_t head, tail;
   /* Forward limit position of checking a composition taking a
      looking-back count into account.  */
   ptrdiff_t fore_check_limit;
@@ -1727,14 +1716,13 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 	    head = begv;
 	}
       tail = ZV;
-      stop = GPT;
       cur.pos_byte = CHAR_TO_BYTE (cur.pos);
       cur.root = buffer_rope_sync (current_buffer);
       cur.p = NULL;
     }
   else
     {
-      head = max (backlim, 0), tail = SCHARS (string), stop = -1;
+      head = max (backlim, 0), tail = SCHARS (string);
       cur.pos_byte = string_char_to_byte (string, cur.pos);
       cur.p = SDATA (string) + cur.pos_byte;
       cur.root = Qnil;
@@ -1789,7 +1777,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 	      do {
 		if (cur.pos <= limit)
 		  return 0;
-		BACKWARD_CHAR (cur, stop);
+		BACKWARD_CHAR (cur);
 		c = POS_CHAR (cur);
 	      } while (! char_composable_p (c));
 	      fore_check_limit = cur.pos + 1;
@@ -1805,7 +1793,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
       while (head < cur.pos)
 	{
 	  prev = cur;
-	  BACKWARD_CHAR (cur, stop);
+	  BACKWARD_CHAR (cur);
 	  c = POS_CHAR (cur);
 	  if (! char_composable_p (c))
 	    {
@@ -1838,7 +1826,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 			  : limit <= check_pos))
 		    continue;
 		  for (check = cur; check_pos < check.pos; )
-		    BACKWARD_CHAR (check, stop);
+		    BACKWARD_CHAR (check);
 		  *gstring = autocmp_chars (elt, check.pos, check.pos_byte,
 					    tail, w, NULL, string, Qnil, c);
 		  need_adjustment = 1;
@@ -1878,7 +1866,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 	    }
 	  if (! CONSP (val))
 	    /* We found no composition here.  */
-	    FORWARD_CHAR (cur, stop);
+	    FORWARD_CHAR (cur);
 	}
 
       if (pos < limit)		/* case (2) and (4)*/
@@ -1895,7 +1883,7 @@ find_automatic_composition (ptrdiff_t pos, ptrdiff_t limit, ptrdiff_t backlim,
 	  else
 	    cur.p = SDATA (string) + cur.pos_byte;
 	}
-      BACKWARD_CHAR (cur, stop);
+      BACKWARD_CHAR (cur);
     }
 }
 

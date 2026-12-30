@@ -20928,3 +20928,86 @@ the gap census stays at 101; the section 540 GC decode stress passes
 200 decodes with bad=0; the undo probe 12 of 12 lines identical.
 
 Files: src/coding.c.
+
+### 544. Reader gap arms in fileio, search, composite are gone (2026-12-30)
+
+Three readers still had a gap alternative.  insert-file-contents read
+non-regular input through BEG_ADDR + inserted whenever its reader state
+carried a null buffer pointer; looking-at staged the two accessible
+segments before the gap when the mirror was not current; and
+composite's position_record FORWARD_CHAR/BACKWARD_CHAR macros moved to
+GAP_END_ADDR/GPT_ADDR once pos reached a stop position instead of
+walking the pointer.  All three arms are gone.  The file reader always
+passes the staging span of section 537: buf is staged_buf + inserted,
+and staged_buf is xrealloc'd to at least one read size before the first
+read, so the pointer cannot be null.  looking-at can rebuild a stale
+mirror, and the rope engine it already used for a current one syncs the
+mirror at its entry, so a stale mirror costs one rebuild and then
+reads the same text.  A buffer's position record always has a non-nil
+root: buffer_rope_sync returns the rope of the whole accessible range,
+and only an empty range returns nil, a state whose null pointer the
+loop's first POS_CHAR dereferenced anyway before this section.  A
+string record has a nil root, but its stop was -1 while pos never goes
+below 0, so the stop test could not hold.
+
+read_non_regular now takes {fd, buf, bufsize} and reads data->s.buf; the
+inserted member and its pointer arithmetic are gone.  looking_at_1
+drops p1/p2/s1/s2 and the is-current guard and always calls
+re_match_2_rope, which syncs the mirror itself (regex-emacs.c); the
+byte offsets stay BEGV-relative.  FORWARD_CHAR and BACKWARD_CHAR lose
+their STOP parameter and gap arms; the pointer arm that strings use
+advances pos_byte and p by the same character lengths as before, so the
+record lands on the same boundaries, and the stop variable disappears
+with the macros.  marker.c's debug byte and character counts are left
+alone on purpose: they would have to sync the mirror inside CHAR_TO_BYTE
+and BYTE_TO_CHAR during set-buffer-multibyte, which could publish a
+half-converted mirror in the middle of that conversion.
+
+Differential: /home/chenjiefeng/s539-new, the last build that carries
+all three gap paths, against this build.  probe544.el compares three
+mirror states (a multibyte buffer built multibyte, the same text
+toggled unibyte and back to multibyte, and a buffer built unibyte),
+five positions per state (point-min, the second character, the middle,
+three before point-max and point-max) and eight patterns (literal
+words, word boundaries, groups, a counted class, a single character,
+a negated-newline class ending in mno, and end of line),
+then 11 static-composition positions with their property digest and
+10 string lookups.  The 161 output lines (120 looking-at results plus
+15 continuation lines, one pattern being a real newline that %S
+prints literally, three state lines, 11 composition lines, one
+property line, 10 string lines and DONE) are identical, with 0
+differences and no error message from the new binary; the baseline's
+stderr holds only its install-path warnings.  Batch has no window, so
+looking_at_window always declines; the stale state then took the old
+binary's gap staging, while the fresh and unibyte states read the
+current mirror, and the new binary syncs in all three.  At point-max
+the window is empty, so a "$" match there reached the old fallback
+too; both binaries answer the same.  The composition callers also
+return the same answers; find_automatic_composition returns before the
+position record when there is no window, so batch cannot walk it, and
+the argument above plus the compile stand for the macro change.
+
+Non-regular read: probe544f.el takes one fresh 1.8 MB UTF-8 stream per
+case through a pipe, read via /dev/stdin, into a multibyte buffer, a
+unibyte buffer, and appended to a buffer that already holds text.  All
+six runs exit 0, and the 9 output lines per binary (path and returned
+characters, text hash, buffer size, point, marker before the insertion,
+modification tick) are identical with 0 differences: 1515870 characters
+in the multibyte buffer and 1835870 in the unibyte one, the same sizes
+and hashes as the baseline, and the marker stays at 2.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green, with
+only the pre-existing composite.c "p" may-be-uninitialized warning;
+fileio.c, search.c and composite.c compile for MPS, with HAVE_MPS
+undefined, and search.c with -DBYTE_COMBINING_DEBUG, 7 of 7; the struct
+checks pass 3 of 3 against the working-tree headers with no pin changes
+(coding_system 4573DFA08C, buffer_text CE4B75FBAB); fileio tests 19 of
+23 expected with 0 unexpected and 4 skipped, coding 9 of 9, json 28 of
+28, thread 58 of 58; the extra Lisp suites are simple 51 of 54 with
+three skipped, subr 86 of 87 and emacs-lisp syntax 27 of 27; the
+section 525 batch 12 of 12; a 30 s soak reports 60851 operations,
+bad=0; bench 528 15 of 15 and bench 529 7 of 7, bad=0; the section 540
+GC decode stress passes 200 decodes, bad=0; the gap census drops from
+101 to 97 (fileio.c one line, search.c one, composite.c two).
+
+Files: src/fileio.c, src/search.c, src/composite.c.
