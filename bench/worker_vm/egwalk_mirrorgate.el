@@ -1,21 +1,18 @@
 ;;; egwalk_mirrorgate.el --- mirror gate: detect, repair, abort -*- lexical-binding: t; -*-
 ;;
-;; WORKER_VM.md section 415 (M2.2 double-write
-;; reconciliation).  `crdt--mirror-corrupt' is a test
-;; hook that flips one byte of the current buffer's
-;; rope mirror in place (same length, so the splice
-;; size checks still pass).  Two modes are checked:
+;; WORKER_VM.md section 415, rope-primary form (section S4.1).
+;; `crdt--mirror-corrupt' inflates the current buffer's derived
+;; length counters (z/z_byte) without changing the authoritative
+;; rope.  Two modes are checked:
 ;;
 ;;   repair (in-process): with crdt-mirror-check and
-;;     crdt-mirror-repair both set, the next edit's
-;;     gate detects the mismatch, repairs the mirror
-;;     from the gap text and increments
-;;     crdt-mirror-repairs -- the buffer and the
-;;     mirror stay exactly equal afterwards;
-;;   abort (subprocess): with repair off, the same
-;;     sequence aborts Emacs (the gate must not be
-;;     silently defeatable), asserted via a nonzero
-;;     child exit.
+;;     crdt-mirror-repair both set, the next sync detects the
+;;     mismatch, repairs the counters from the rope and increments
+;;     crdt-mirror-repairs -- the buffer and the mirror stay exactly
+;;     equal afterwards;
+;;   abort (subprocess): with repair off, the same sequence aborts
+;;     Emacs (the gate must not be silently defeatable), asserted via
+;;     a nonzero child exit.
 
 (require 'cl-lib)
 

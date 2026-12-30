@@ -381,18 +381,14 @@ extern void buffer_rope_after_change (struct buffer *, ptrdiff_t, ptrdiff_t,
    buffer.c.  */
 extern Lisp_Object buffer_rope_sync (struct buffer *);
 extern bool buffer_rope_is_current (struct buffer *);
-/* Section 556: refill B's bounded text window from the rope around its
-   current gap position, and the on-demand legacy-address helper.  */
-extern void buffer_window_refill (struct buffer *);
-extern void buffer_window_ensure_byte (struct buffer *, ptrdiff_t);
 /* Section 539: adopt rolled-back modification counters for a mirror
    that still matches the current text, so temporary coding-decision
    changes do not force a rebuild.  */
 extern void buffer_rope_restamp (struct buffer *);
 #ifdef ENABLE_CHECKING
-/* Section 523: assert the S3 window geometry and I1 (rope and text
-   counters agree) at every committed write.  */
-extern void buffer_check_window (struct buffer *);
+/* Section S4.1: assert I1 (rope and text counters agree) at every
+   committed write.  */
+extern void buffer_check_rope (struct buffer *);
 #endif
 /* Section 472: rope-primary write used by replace_range_2.  */
 extern bool buffer_rope_splice_bytes (struct buffer *, ptrdiff_t, ptrdiff_t,
@@ -1422,9 +1418,6 @@ BYTE_POS_ADDR (ptrdiff_t n)
   if (crdt_gap_trap)
     crdt_gap_note (n);
 #endif
-  if (n < BUF_WIN_START_BYTE (current_buffer)
-      || n > BUF_WIN_END_BYTE (current_buffer))
-    buffer_window_ensure_byte (current_buffer, n);
   return ((n < GPT_BYTE ? 0 : GAP_SIZE)
 	  + (n - current_buffer->text->win_start_byte)
 	  + BEG_ADDR);
@@ -1789,8 +1782,6 @@ BUF_BYTE_ADDRESS (struct buffer *buf, ptrdiff_t pos)
   if (crdt_gap_trap_buf && buf == current_buffer)
     crdt_gap_note (pos);
 #endif
-  if (pos < BUF_WIN_START_BYTE (buf) || pos > BUF_WIN_END_BYTE (buf))
-    buffer_window_ensure_byte (buf, pos);
   return (buf->text->beg + (pos - buf->text->win_start_byte)
 	  + (pos < buf->text->gpt_byte ? 0 : buf->text->gap_size));
 }

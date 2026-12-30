@@ -2074,35 +2074,6 @@ rope_split (Lisp_Object root, ptrdiff_t k, Lisp_Object *left,
     }
 }
 
-/* Copy the bytes [BP,BE) of B's materialized text window to DST.
-   Section 556: the window is a bounded slice of the rope; BP..BE must
-   lie inside it.  */
-static void
-rope_copy_buffer_bytes (struct buffer *b, ptrdiff_t bp, ptrdiff_t be,
-			unsigned char *dst)
-{
-  struct buffer_text *t = b->text;
-  eassert (BUF_WIN_START_BYTE (b) <= bp && bp <= be
-	   && be <= BUF_WIN_END_BYTE (b));
-  while (bp < be)
-    {
-      if (bp < t->gpt_byte)
-	{
-	  ptrdiff_t n = min (be, t->gpt_byte) - bp;
-	  memcpy (dst, t->beg + (bp - t->win_start_byte), n);
-	  dst += n;
-	  bp += n;
-	}
-      else
-	{
-	  ptrdiff_t n = be - bp;
-	  memcpy (dst, t->beg + (bp - t->win_start_byte) + t->gap_size, n);
-	  dst += n;
-	  bp += n;
-	}
-    }
-}
-
 /* The leaf count is checked every this many incremental edits.  The
    check itself walks the tree, so it must not run on every keystroke;
    coalescing keeps the tree compact in between.  */
@@ -2175,165 +2146,10 @@ rope_from_bytes (const unsigned char *bytes, ptrdiff_t nbytes, bool mb)
   return root;
 }
 
-/* Section 556: rebuild a rope from the materialized window.  With a
-   bounded window this is only possible when the window covers the whole
-   text (small buffers); a stale mirror on a larger buffer is an
-   invariant violation, since the rope is the sole text authority.  */
-static Lisp_Object
-rope_from_buffer_bytes (struct buffer *b)
-{
-  ptrdiff_t nbytes = BUF_Z_BYTE (b) - BUF_BEG_BYTE (b);
-  if (BUF_WIN_START_BYTE (b) != BUF_BEG_BYTE (b)
-      || BUF_WIN_END_BYTE (b) != BUF_Z_BYTE (b))
-    emacs_abort ();
-  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
-  unsigned char *bytes = xmalloc (nbytes > 0 ? nbytes : 1);
-
-#ifdef ENABLE_CHECKING
-  /* Section 435: the mirror builder is the one gap reader M2 keeps.  */
-  crdt_gap_trap_exempt++;
-#endif
-  if (nbytes > 0)
-    rope_copy_buffer_bytes (b, BUF_BEG_BYTE (b), BUF_Z_BYTE (b), bytes);
-#ifdef ENABLE_CHECKING
-  crdt_gap_trap_exempt--;
-#endif
-  Lisp_Object root = rope_from_bytes (bytes, nbytes, mb);
-  xfree (bytes);
-  return root;
-}
-
-/* Section 556: align a byte offset in ROOT to a character boundary
-   (moving START backward, END forward).  Unibyte text has a boundary at
-   every byte.  */
-static ptrdiff_t
-rope_align_start (Lisp_Object root, ptrdiff_t off, bool mb)
-{
-  if (mb)
-    while (off > 0 && !CHAR_HEAD_P (rope_byte_at (root, off)))
-      off--;
-  return off;
-}
-
-static ptrdiff_t
-rope_align_end (Lisp_Object root, ptrdiff_t off, ptrdiff_t total, bool mb)
-{
-  if (mb)
-    while (off < total && !CHAR_HEAD_P (rope_byte_at (root, off)))
-      off++;
-  return off;
-}
-
-/* Section 556: materialize the bounded text window of B around its
-   current gap position (BUF_GPT_BYTE) from the authoritative rope.  The
-   window holds at most BUF_WIN_MAX_BYTES (plus char-boundary rounding)
-   text bytes and keeps BUF_WIN_GAP_TARGET gap bytes free.  The callers
-   have already updated BUF_GPT/GPT_BYTE and the text counters and have
-   installed the rope root to materialize.  */
-void
-buffer_window_refill (struct buffer *b)
-{
-  struct buffer_text *t = b->text;
-  Lisp_Object root = t->rope;
-  ptrdiff_t total = BUF_Z_BYTE (b) - BUF_BEG_BYTE (b);
-  ptrdiff_t gpt_off = BUF_GPT_BYTE (b) - BUF_BEG_BYTE (b);
-  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
-
-  eassert (0 <= total);
-  eassert (rope_bytes (root) == total);
-  eassert (0 <= gpt_off && gpt_off <= total);
-
-  ptrdiff_t win_len = min (total, (ptrdiff_t) BUF_WIN_MAX_BYTES);
-  ptrdiff_t start_off, end_off;
-  if (total <= BUF_WIN_MAX_BYTES)
-    start_off = 0, end_off = total;
-  else
-    {
-      start_off = max (0, gpt_off - win_len / 2);
-      if (start_off + win_len > total)
-	start_off = total - win_len;
-      end_off = start_off + win_len;
-      /* Keep the gap position inside the window even at the ends.  */
-      if (gpt_off < start_off)
-	start_off = gpt_off, end_off = min (total, gpt_off + win_len);
-      else if (gpt_off > end_off)
-	end_off = gpt_off, start_off = max (0, gpt_off - win_len);
-    }
-  start_off = rope_align_start (root, start_off, mb);
-  end_off = rope_align_end (root, end_off, total, mb);
-
-  ptrdiff_t win_start = BEG_BYTE + start_off;
-  ptrdiff_t win_end = BEG_BYTE + end_off;
-  ptrdiff_t win_bytes = win_end - win_start;
-  ptrdiff_t new_gap = BUF_WIN_GAP_TARGET;
-  ptrdiff_t new_alloc = win_bytes + new_gap + 1;
-  ptrdiff_t old_alloc = (t->win_end_byte - t->win_start_byte)
-    + t->gap_size + 1;
-
-  eassert (win_start <= BUF_GPT_BYTE (b) && BUF_GPT_BYTE (b) <= win_end);
-  if (new_alloc != old_alloc || t->beg == NULL
-      || pdumper_object_p (t->beg))
-    enlarge_buffer_text (b, new_alloc - old_alloc);
-
-  t->win_start_byte = win_start;
-  t->win_end_byte = win_end;
-  t->gap_size = new_gap;
-
-  ptrdiff_t gpt_byte = BUF_GPT_BYTE (b);
-  unsigned char *beg = t->beg;
-  ptrdiff_t prefix = gpt_byte - win_start;
-  ptrdiff_t suffix = win_end - gpt_byte;
-  if (prefix > 0)
-    buffer_rope_copy_byte_range (root, win_start - BEG_BYTE,
-				 gpt_byte - BEG_BYTE, beg);
-  if (suffix > 0)
-    buffer_rope_copy_byte_range (root, gpt_byte - BEG_BYTE,
-				 win_end - BEG_BYTE,
-				 beg + prefix + new_gap);
-  memset (beg + prefix, 0, new_gap);
-  beg[win_bytes + new_gap] = 0;
-}
-
-/* Section 556: on-demand refill for a legacy byte address that falls
-   outside the current window.  The gap is moved to the character
-   containing (or starting at) BYTEPOS and the window is refilled around
-   it.  No remaining C reader uses this path; it preserves the address
-   macro for any legacy caller.  */
-void
-buffer_window_ensure_byte (struct buffer *b, ptrdiff_t bytepos)
-{
-  if (BUF_WIN_START_BYTE (b) <= bytepos
-      && bytepos <= BUF_WIN_END_BYTE (b))
-    return;
-
-  if (bytepos < BUF_BEG_BYTE (b))
-    bytepos = BUF_BEG_BYTE (b);
-  if (bytepos > BUF_Z_BYTE (b))
-    bytepos = BUF_Z_BYTE (b);
-
-  Lisp_Object root = buffer_rope_sync (b);
-  ptrdiff_t total = BUF_Z_BYTE (b) - BUF_BEG_BYTE (b);
-  ptrdiff_t off = bytepos - BUF_BEG_BYTE (b);
-  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
-  if (off >= total)
-    {
-      BUF_GPT_BYTE (b) = BUF_Z_BYTE (b);
-      BUF_GPT (b) = BUF_Z (b);
-    }
-  else
-    {
-      off = rope_align_start (root, off, mb);
-      BUF_GPT_BYTE (b) = BUF_BEG_BYTE (b) + off;
-      BUF_GPT (b) = BUF_BEG (b) + rope_byte_to_char (root, off);
-    }
-  buffer_window_refill (b);
-}
-
 /* Diagnostic counter: how many times a snapshot had to rebuild the
    rope from the gap buffer instead of reusing an incrementally updated
-   one.  Exposed to Lisp so tests can prove the fast path is taken.
-   Rebuilds can run in different threads, so the counter is updated
-   atomically; it is diagnostic, and a relaxed order is enough.  */
+   one.  Kept for the snapshot probes; with the rope authoritative there
+   is no rebuild path, so it stays zero.  */
 static unsigned int rope_rebuild_count;
 
 /* Section 516: how many after-change applications built their
@@ -2362,26 +2178,39 @@ buffer_rope_is_current (struct buffer *b)
 	       == BUF_Z_BYTE (b) - BUF_BEG_BYTE (b));
 }
 
-/* Return the rope matching B's current text, rebuilding it if a change
-   was not applied incrementally.  Section 552: the mirror is valid
-   from buffer creation, so the first reader/snapshot publishes it for
-   replay without a rebuild.  Section 556: rope_from_buffer_bytes only
-   works when the bounded window covers the whole text.  */
+/* Section 415/S4.1: rope-to-counter repairs performed by
+   `crdt-mirror-check'/`crdt-mirror-repair'.  */
+static ptrdiff_t mirror_repairs;
+
+/* Repair the derived length counters from the authoritative rope.  */
+static void
+rope_repair_lengths (struct buffer *b)
+{
+  struct buffer_text *t = b->text;
+  t->z = BUF_BEG (b) + rope_chars (t->rope);
+  t->z_byte = BUF_BEG_BYTE (b) + rope_bytes (t->rope);
+}
+
+/* Return the rope matching B's current text.  The rope is the sole
+   text authority (section S4.1); the only derived mirror left is the
+   z/z_byte length pair.  A length mismatch is repaired from the rope
+   when mirror_repair is enabled, and aborts otherwise.  There is no
+   gap/window fallback rebuild any more.  */
 Lisp_Object
 buffer_rope_sync (struct buffer *b)
 {
-  b->text->rope_live = true;
+  struct buffer_text *t = b->text;
+  t->rope_live = true;
   if (buffer_rope_is_current (b))
-    return b->text->rope;
+    return t->rope;
 
-  __atomic_add_fetch (&rope_rebuild_count, 1, __ATOMIC_RELAXED);
-  Lisp_Object root = rope_from_buffer_bytes (b);
-  b->text->rope = root;
-  b->text->rope_modiff = b->text->chars_modiff;
-  b->text->rope_pre_modiff = 0;
-  b->text->rope_edit_count = 0;
-  b->text->rope_valid = true;
-  return root;
+  if (!t->rope_valid || t->rope_modiff != t->chars_modiff
+      || !(mirror_check && mirror_repair))
+    emacs_abort ();
+
+  mirror_repairs++;
+  rope_repair_lengths (b);
+  return t->rope;
 }
 
 /* Section 400: number of records currently in the replay ring
@@ -2400,10 +2229,6 @@ crdt_event_seq_next (void)
 {
   return __atomic_add_fetch (&replay_seq, 1, __ATOMIC_RELAXED);
 }
-
-/* Section 415: mirror repairs performed by the double-write
-   reconciliation loop (see `crdt-mirror-check').  */
-static ptrdiff_t mirror_repairs;
 
 /* Section 435: gap-read census (checking builds only).  CRDT_GAP_TRAP
    is the Lisp switch (DEFVAR_BOOL below); hits are collected per caller
@@ -2463,28 +2288,13 @@ buffer_rope_before_change (struct buffer *b)
     }
 }
 
-/* Section 556: the rope is the sole text authority, so it cannot be
-   dropped when the bounded window holds only part of the text.  For a
-   small buffer whose window still covers all text, recover the rope
-   from the window (the historical drop-and-rebuild path); otherwise an
-   uncommitted writer violated the rope-primary contract.  */
+/* Section 556/S4.1: the rope is the sole text authority.  There is no
+   window fallback to drop and rebuild from; a writer that bypassed the
+   rope splice is an invariant violation.  */
 static void
 buffer_rope_drop (struct buffer *b)
 {
-  if (BUF_WIN_START_BYTE (b) == BUF_BEG_BYTE (b)
-      && BUF_WIN_END_BYTE (b) == BUF_Z_BYTE (b))
-    {
-      __atomic_add_fetch (&rope_rebuild_count, 1, __ATOMIC_RELAXED);
-      Lisp_Object root = rope_from_buffer_bytes (b);
-      b->text->rope = root;
-      b->text->rope_modiff = b->text->chars_modiff;
-      b->text->rope_pre_modiff = 0;
-      b->text->rope_edit_count = 0;
-      b->text->rope_valid = true;
-      b->text->rope_before_valid = false;
-      b->text->rope_live = false;
-      return;
-    }
+  (void) b;
   emacs_abort ();
 }
 
@@ -2492,8 +2302,7 @@ buffer_rope_drop (struct buffer *b)
    the modification counters back (the coding-decision staging insert
    and the unwind that discarded it).  When the stored mirror still
    matches the current text size, adopt the rolled-back stamp instead
-   of forcing a rebuild on the next reader.  Otherwise leave the mirror
-   alone; the next sync can only recover a full-text window.  */
+   of forcing a rebuild on the next reader.  */
 void
 buffer_rope_restamp (struct buffer *b)
 {
@@ -2504,86 +2313,19 @@ buffer_rope_restamp (struct buffer *b)
     b->text->rope_modiff = b->text->chars_modiff;
 }
 
-/* Section 409 (M2.2 first slice): when `crdt-mirror-check' is on,
-   cross-check the maintained mirror against the materialized text
-   window after every successful splice.  Section 556: the window is a
-   bounded slice; the rope outside it is the sole authority.  Section
-   415: in repair mode restore the rope bytes for the window range from
-   the window cache and count the repair instead of aborting.  */
-static bool
-rope_node_matches_window (struct buffer *b, Lisp_Object node,
-			  ptrdiff_t base, ptrdiff_t wstart, ptrdiff_t wend)
-{
-  if (NILP (node))
-    return true;
-  if (base + rope_bytes (node) <= wstart || base >= wend)
-    return true;
-  if (STRINGP (node))
-    {
-      ptrdiff_t n = SBYTES (node);
-      ptrdiff_t lo = max (base, wstart);
-      ptrdiff_t hi = min (base + n, wend);
-      if (lo >= hi)
-	return true;
-      const unsigned char *s = SDATA (node) + (lo - base);
-      unsigned char tmp[4096];
-
-      while (lo < hi)
-	{
-	  ptrdiff_t chunk = min (hi - lo, (ptrdiff_t) sizeof tmp);
-	  rope_copy_buffer_bytes (b, BEG_BYTE + lo, BEG_BYTE + lo + chunk, tmp);
-	  if (memcmp (tmp, s, chunk) != 0)
-	    return false;
-	  s += chunk;
-	  lo += chunk;
-	}
-      return true;
-    }
-  Lisp_Object left = AREF (node, ROPE_LEFT);
-  return (rope_node_matches_window (b, left, base, wstart, wend)
-	  && rope_node_matches_window (b, AREF (node, ROPE_RIGHT),
-				       base + rope_bytes (left),
-				       wstart, wend));
-}
-
-static bool
-rope_matches_buffer (struct buffer *b, Lisp_Object root)
-{
-  ptrdiff_t nchars = BUF_Z (b) - BUF_BEG (b);
-  ptrdiff_t nbytes = BUF_Z_BYTE (b) - BUF_BEG_BYTE (b);
-  ptrdiff_t wstart = BUF_WIN_START_BYTE (b) - BEG_BYTE;
-  ptrdiff_t wend = BUF_WIN_END_BYTE (b) - BEG_BYTE;
-
-  if (rope_chars (root) != nchars || rope_bytes (root) != nbytes)
-    return false;
-  return rope_node_matches_window (b, root, 0, wstart, wend);
-}
-
-/* Section 523/556: pin the bounded window geometry and I1 at every
-   committed write.  */
+/* Section 409/415, rope-primary form: with `crdt-mirror-check' on, a
+   mismatch between the authoritative rope and the derived z/z_byte
+   length pair is repaired from the rope and counted in
+   `crdt-mirror-repairs' when `crdt-mirror-repair' is set, or aborts
+   otherwise.  The old gap/window direction is gone.  */
 
 #ifdef ENABLE_CHECKING
+/* Pin I1 at every committed write: the rope and the text counters
+   agree.  */
 void
-buffer_check_window (struct buffer *b)
+buffer_check_rope (struct buffer *b)
 {
   struct buffer_text *t = b->text;
-  ptrdiff_t start = BUF_WIN_START_BYTE (b);
-  ptrdiff_t end = BUF_WIN_END_BYTE (b);
-  ptrdiff_t win_bytes = end - start;
-
-  if (start < BEG_BYTE || end > t->z_byte || start > end
-      || start > t->gpt_byte || t->gpt_byte > end
-      || t->gap_size < 0
-      || win_bytes
-	   > BUF_WIN_MAX_BYTES + 2 * MAX_MULTIBYTE_LENGTH
-	       + BUF_WIN_GAP_TARGET
-      || win_bytes + t->gap_size
-	   > BUF_WIN_MAX_BYTES + 2 * MAX_MULTIBYTE_LENGTH
-	       + BUF_WIN_GAP_TARGET
-      || t->beg == NULL
-      || t->beg[win_bytes + t->gap_size] != 0)
-    emacs_abort ();
-  /* I1: at a safe point the rope and the text counters agree.  */
   if (t->rope_valid
       && (rope_chars (t->rope) != t->z - BEG
 	  || rope_bytes (t->rope) != t->z_byte - BEG_BYTE))
@@ -2591,57 +2333,26 @@ buffer_check_window (struct buffer *b)
 }
 #endif
 
-/* Cross-check the maintained mirror against the text window after every
-   successful splice (section 409), and pin the S3 window invariants
-   (sections 523/556).  */
+/* Section 409/415, rope-primary form: when `crdt-mirror-check' is on,
+   compare the authoritative rope with the derived text length after
+   every splice, repairing the length counters when `crdt-mirror-repair'
+   is set.  The old gap/window mirror is gone (section S4.1).  */
 static void
 rope_check_mirror (struct buffer *b)
 {
-#ifdef ENABLE_CHECKING
-  buffer_check_window (b);
-#endif
-  if (!mirror_check)
-    return;
-
-  if (!rope_matches_buffer (b, b->text->rope))
+  if (mirror_check && !buffer_rope_is_current (b))
     {
       if (!mirror_repair)
 	emacs_abort ();
+      if (!b->text->rope_valid
+	  || b->text->rope_modiff != b->text->chars_modiff)
+	emacs_abort ();
       mirror_repairs++;
-      Lisp_Object oldroot = b->text->rope;
-      ptrdiff_t ws = BUF_WIN_START_BYTE (b);
-      ptrdiff_t we = BUF_WIN_END_BYTE (b);
-      ptrdiff_t insbytes = we - ws;
-      unsigned char *buf = xmalloc (insbytes > 0 ? insbytes : 1);
-      if (insbytes > 0)
-	rope_copy_buffer_bytes (b, ws, we, buf);
-      if (insbytes == 0
-	  || (ws == BEG_BYTE && we == b->text->z_byte))
-	{
-	  b->text->rope = rope_from_bytes (buf, insbytes,
-					   !NILP (BVAR (b,
-						   enable_multibyte_characters)));
-	}
-      else
-	{
-	  ptrdiff_t cs = rope_byte_to_char (oldroot, ws - BEG_BYTE);
-	  ptrdiff_t ce = rope_byte_to_char (oldroot, we - BEG_BYTE);
-	  Lisp_Object joined = Qnil, middle = Qnil, inserted = Qnil;
-	  if (!buffer_rope_splice_bytes (b, BEG + cs, ce - cs,
-					 (const char *) buf, ce - cs,
-					 insbytes,
-					 b->text->z - BEG,
-					 b->text->z_byte - BEG_BYTE,
-					 &joined, &middle, &inserted))
-	    emacs_abort ();
-	  b->text->rope = joined;
-	}
-      xfree (buf);
-      b->text->rope_modiff = b->text->chars_modiff;
-      b->text->rope_pre_modiff = 0;
-      b->text->rope_edit_count = 0;
-      b->text->rope_valid = true;
+      rope_repair_lengths (b);
     }
+#ifdef ENABLE_CHECKING
+  buffer_check_rope (b);
+#endif
 }
 
 /* Section 400 (M1/86.1 C follow-up): record a successful splice in the
@@ -3262,40 +2973,23 @@ buffer_rope_substring_bytes (struct buffer *b, ptrdiff_t from, ptrdiff_t to)
 			 rope_byte_to_char (root, to), mb);
 }
 
-/* Section 509/556: fill B's already-allocated bounded text window from
-   the rope.  Used by pdumper restore to materialize the serialized
-   window geometry without serializing the raw text.  */
+/* Section 509/S4.1: pdumper restore still needs a non-NULL scratch
+   allocation, but the rope is the sole text authority and no reader
+   uses the old window bytes.  Park the legacy geometry on an empty
+   anchor; S4.2 removes the allocation and fields altogether.  */
 void
 buffer_rope_fill_text (struct buffer *b)
 {
   if (!buffer_rope_is_current (b))
     emacs_abort ();
-  Lisp_Object root = b->text->rope;
-  ptrdiff_t total_chars = rope_chars (root);
-  ptrdiff_t total_bytes = rope_bytes (root);
-  ptrdiff_t win_start = BUF_WIN_START_BYTE (b);
-  ptrdiff_t win_end = BUF_WIN_END_BYTE (b);
-  ptrdiff_t gpt_byte = BUF_GPT_BYTE (b);
-  ptrdiff_t gap_size = BUF_GAP_SIZE (b);
-  ptrdiff_t win_bytes = win_end - win_start;
-
-  eassert (total_chars == BUF_Z (b) - BUF_BEG (b));
-  eassert (total_bytes == BUF_Z_BYTE (b) - BUF_BEG_BYTE (b));
-  eassert (BEG_BYTE <= win_start && win_start <= gpt_byte
-	   && gpt_byte <= win_end && win_end <= BUF_Z_BYTE (b));
-  eassert (b->text->beg != NULL);
-  ptrdiff_t prefix = gpt_byte - win_start;
-  ptrdiff_t suffix = win_end - gpt_byte;
-  if (prefix > 0)
-    buffer_rope_copy_byte_range (root, win_start - BEG_BYTE,
-				 gpt_byte - BEG_BYTE, b->text->beg);
-  if (suffix > 0)
-    buffer_rope_copy_byte_range (root, gpt_byte - BEG_BYTE,
-				 win_end - BEG_BYTE,
-				 b->text->beg + prefix + gap_size);
-  if (gap_size > 0)
-    memset (b->text->beg + prefix, 0, gap_size);
-  b->text->beg[win_bytes + gap_size] = '\0';
+  struct buffer_text *t = b->text;
+  eassert (t->beg != NULL);
+  t->win_start_byte = BEG_BYTE;
+  t->win_end_byte = BEG_BYTE;
+  t->gap_size = 0;
+  t->gpt = BEG;
+  t->gpt_byte = BEG_BYTE;
+  t->beg[0] = '\0';
 }
 
 /* Section 332 (M1 wiring): copy bytes [FROM,TO) of B's synced
@@ -7429,20 +7123,13 @@ DEFUN ("crdt--gap-census-reset", Fcrdt_gap_census_reset,
 #endif /* ENABLE_CHECKING */
 
 DEFUN ("crdt--mirror-corrupt", Fmirror_corrupt, Smirror_corrupt, 0, 0, 0,
-       doc: /* Test hook: flip one byte of the current buffer's rope
-mirror in place (same length, so the splice size checks pass), to prove
-`crdt-mirror-check' detects corruption.  Corrupts the mirror's leaf
-strings, which may be shared with snapshots: test only.  */)
+       doc: /* Test hook: inflate the current buffer's length counters
+without changing the authoritative rope, to prove `crdt-mirror-check'
+detects the mismatch.  Test only.  */)
   (void)
 {
-  Lisp_Object leaf = current_buffer->text->rope;
-
-  while (!NILP (leaf) && !STRINGP (leaf))
-    leaf = AREF (leaf, ROPE_LEFT);
-  if (NILP (leaf) || SBYTES (leaf) == 0)
-    return Qnil;
-  unsigned char *p = SDATA (leaf);
-  p[0] = (p[0] == 'x') ? 'y' : 'x';
+  current_buffer->text->z += 2;
+  current_buffer->text->z_byte += 2;
   return Qt;
 }
 
@@ -7808,18 +7495,6 @@ compact_buffer (struct buffer *buffer)
       if (!EQ (BVAR(buffer, undo_list), Qt))
 	truncate_undo_list (buffer);
 
-      /* Shrink buffer gaps.  */
-      if (!buffer->text->inhibit_shrinking)
-	{
-	  /* If a buffer's gap size is more than 10% of the buffer
-	     size, or larger than GAP_BYTES_DFL bytes, then shrink it
-	     accordingly.  Keep a minimum size of GAP_BYTES_MIN bytes.  */
-	  ptrdiff_t size = clip_to_bounds (GAP_BYTES_MIN,
-					   BUF_Z_BYTE (buffer) / 10,
-					   GAP_BYTES_DFL);
-	  if (BUF_GAP_SIZE (buffer) > size)
-	    make_gap_1 (buffer, -(BUF_GAP_SIZE (buffer) - size));
-	}
       BUF_COMPACT (buffer) = BUF_MODIFF (buffer);
     }
 }
@@ -8609,6 +8284,10 @@ results, see Info node `(elisp)Swapping Text'.  */)
   modiff_incr (&other_buffer->text->modiff, 1);
   modiff_incr (&current_buffer->text->chars_modiff, 1);
   modiff_incr (&other_buffer->text->chars_modiff, 1);
+  /* The swapped ropes still match the swapped text; adopt the bumped
+     stamps so the mirror stays current while snapshots go stale.  */
+  buffer_rope_restamp (current_buffer);
+  buffer_rope_restamp (other_buffer);
   modiff_incr (&current_buffer->text->overlay_modiff, 1);
   modiff_incr (&other_buffer->text->overlay_modiff, 1);
   current_buffer->text->beg_unchanged = current_buffer->text->gpt;
@@ -8809,11 +8488,10 @@ current buffer is cleared.  */)
     = rope_from_bytes (newbytes, new_nbytes, new_multibyte);
   xfree (newbytes);
 
-  /* Section 556: the conversion loops below edit the text through
+  /* Section 556/S4.1: the conversion loops below edit the text through
      del_range_2/insert_1_both/set_buffer_byte.  Keep an authoritative
      intermediate unibyte rope over the original bytes so those edits
-     splice and refill the bounded window without ever dropping the
-     mirror.  */
+     splice without ever dropping the mirror.  */
   Lisp_Object old_unibyte_root
     = rope_from_bytes (oldbytes, old_nbytes, false);
 
@@ -8901,7 +8579,6 @@ current buffer is cleared.  */)
       current_buffer->text->rope_valid = true;
       current_buffer->text->rope_before_valid = false;
       current_buffer->text->rope_live = false;
-      buffer_window_refill (current_buffer);
     }
     else
     {
@@ -9030,7 +8707,6 @@ current buffer is cleared.  */)
          to adjust them?  AFAICT the result is not reliable anyway.  */
       set_intervals_multibyte (true);
       set_overlays_multibyte (true);
-      buffer_window_refill (current_buffer);
     }
 
   xfree (oldbytes);
@@ -12283,9 +11959,9 @@ alive by the ring.  See `crdt--replay-deleted-text' and
 recording.  */);
   replay_limit = 64;
   DEFVAR_BOOL ("crdt-mirror-check", mirror_check,
-	       doc: /* If non-nil, cross-check the rope mirror against the
-gap text after every successful incremental splice (aborts on mismatch).
-Debugging aid for the M2 migration; off by default.  */);
+	       doc: /* If non-nil, check the rope length counters after every
+successful incremental splice (aborts on mismatch).  Debugging aid; off
+by default.  */);
 #ifdef ENABLE_CHECKING
   DEFVAR_BOOL ("crdt-gap-trap", crdt_gap_trap,
 	       doc: /* If non-nil, census direct gap reads (BYTE_POS_ADDR)
@@ -12298,9 +11974,9 @@ table as `crdt-gap-trap'.  Debugging aid for the M2 migration; off by
 default.  */);
 #endif
   DEFVAR_BOOL ("crdt-mirror-repair", mirror_repair,
-	       doc: /* If non-nil with `crdt-mirror-check', repair a mismatched
-mirror from the gap text and count it (`crdt-mirror-repairs') instead of
-aborting.  */);
+	       doc: /* If non-nil with `crdt-mirror-check', repair mismatched
+length counters from the authoritative rope and count it
+\(`crdt-mirror-repairs') instead of aborting.  */);
   DEFVAR_BOOL ("crdt-replay-inhibit", replay_inhibit,
 	       doc: /* Non-nil suppresses replay-ring recording (set while
 replaying a package).  */);

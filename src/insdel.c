@@ -38,8 +38,6 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 static void insert_from_string_1 (Lisp_Object, ptrdiff_t, ptrdiff_t, ptrdiff_t,
 				  ptrdiff_t, bool, bool);
 static void insert_from_buffer_1 (struct buffer *, ptrdiff_t, ptrdiff_t, bool);
-static void gap_left (ptrdiff_t, ptrdiff_t, bool);
-static void gap_right (ptrdiff_t, ptrdiff_t);
 
 /* List of elements of the form (BEG-UNCHANGED END-UNCHANGED CHANGE-AMOUNT)
    describing changes which happened while combine_after_change_calls
@@ -102,87 +100,17 @@ check_markers (void)
 
 #endif /* MARKER_DEBUG */
 
-/* Move gap to byte position BYTEPOS, which is also char position CHARPOS.
-   Note that this can quit!  */
+/* Keep GPT/GPT_BYTE in step with the caller's insertion point.  The
+   rope is the sole text authority, so there is no gap or window to
+   move; the fields remain until section S4.2 removes them.  */
 
 void
 move_gap_both (ptrdiff_t charpos, ptrdiff_t bytepos)
 {
   eassert (charpos == BYTE_TO_CHAR (bytepos)
 	   && bytepos == CHAR_TO_BYTE (charpos));
-  if (bytepos < GPT_BYTE)
-    gap_left (charpos, bytepos, 0);
-  else if (bytepos > GPT_BYTE)
-    gap_right (charpos, bytepos);
-}
-
-/* Move the gap to a position less than the current GPT.
-   BYTEPOS describes the new position as a byte position,
-   and CHARPOS is the corresponding char position.
-   If NEWGAP, then don't update beg_unchanged and end_unchanged.  */
-
-static void
-gap_left (ptrdiff_t charpos, ptrdiff_t bytepos, bool newgap)
-{
-  if (!newgap)
-    BUF_COMPUTE_UNCHANGED (current_buffer, charpos, GPT);
-
-  if (bytepos < BUF_WIN_START_BYTE (current_buffer))
-    {
-      /* Section 556: the target lies outside the materialized window;
-	 refill the bounded window from the rope around the new gap.  */
-      GPT = charpos;
-      GPT_BYTE = bytepos;
-      buffer_window_refill (current_buffer);
-      eassert (GPT <= GPT_BYTE);
-      maybe_quit ();
-      return;
-    }
-
-  eassert (BUF_WIN_START_BYTE (current_buffer) <= bytepos
-	   && bytepos <= GPT_BYTE && GPT_BYTE <= BUF_WIN_END_BYTE (current_buffer));
-  ptrdiff_t n = GPT_BYTE - bytepos;
-  if (n > 0)
-    memmove (GAP_END_ADDR - n, GPT_ADDR - n, n);
-
-  GPT_BYTE = bytepos;
-  GPT = charpos;
-  eassert (charpos <= bytepos);
-  if (GAP_SIZE > 0) *(GPT_ADDR) = 0; /* Put an anchor.  */
-  maybe_quit ();
-}
-
-/* Move the gap to a position greater than the current GPT.
-   BYTEPOS describes the new position as a byte position,
-   and CHARPOS is the corresponding char position.  */
-
-static void
-gap_right (ptrdiff_t charpos, ptrdiff_t bytepos)
-{
-  BUF_COMPUTE_UNCHANGED (current_buffer, charpos, GPT);
-
-  if (bytepos > BUF_WIN_END_BYTE (current_buffer))
-    {
-      GPT = charpos;
-      GPT_BYTE = bytepos;
-      buffer_window_refill (current_buffer);
-      eassert (GPT <= GPT_BYTE);
-      maybe_quit ();
-      return;
-    }
-
-  eassert (BUF_WIN_START_BYTE (current_buffer) <= GPT_BYTE
-	   && GPT_BYTE <= bytepos
-	   && bytepos <= BUF_WIN_END_BYTE (current_buffer));
-  ptrdiff_t n = bytepos - GPT_BYTE;
-  if (n > 0)
-    memmove (GPT_ADDR, GAP_END_ADDR, n);
-
   GPT = charpos;
   GPT_BYTE = bytepos;
-  eassert (charpos <= bytepos);
-  if (GAP_SIZE > 0) *(GPT_ADDR) = 0; /* Put an anchor.  */
-  maybe_quit ();
 }
 
 
@@ -427,67 +355,6 @@ void
 buffer_overflow (void)
 {
   error ("Maximum buffer size exceeded");
-}
-
-/* Section 556: the gap is a bounded insertion reserve inside the
-   materialized text window.  make_gap still supports explicit callers
-   (compact_buffer shrinks the reserve); the write primitives refill the
-   window from the rope instead of growing this buffer unboundedly.  */
-
-void
-make_gap (ptrdiff_t nbytes_added)
-{
-  struct buffer_text *t = current_buffer->text;
-  if (nbytes_added > 0)
-    {
-      ptrdiff_t grow = nbytes_added;
-      ptrdiff_t current_size = t->z_byte - BEG_BYTE + t->gap_size;
-      if (BUF_BYTES_MAX - current_size < grow)
-	buffer_overflow ();
-      if (pdumper_object_p (t->beg))
-	enlarge_buffer_text (current_buffer, 0);
-      enlarge_buffer_text (current_buffer, grow);
-      ptrdiff_t suffix = t->win_end_byte - t->gpt_byte;
-      if (suffix > 0)
-	memmove (GPT_ADDR + t->gap_size + grow,
-		 GPT_ADDR + t->gap_size, suffix);
-      t->gap_size += grow;
-      if (t->gap_size > 0) *(GPT_ADDR) = 0;
-      *(Z_ADDR) = 0;
-    }
-  else if (nbytes_added < 0)
-    {
-      ptrdiff_t remove = -nbytes_added;
-      if (t->gap_size - remove < GAP_BYTES_MIN)
-	remove = (t->gap_size > GAP_BYTES_MIN
-		  ? t->gap_size - GAP_BYTES_MIN : 0);
-      if (remove > 0)
-	{
-	  if (pdumper_object_p (t->beg))
-	    enlarge_buffer_text (current_buffer, 0);
-	  ptrdiff_t suffix = t->win_end_byte - t->gpt_byte;
-	  if (suffix > 0)
-	    memmove (GPT_ADDR + t->gap_size - remove,
-		     GPT_ADDR + t->gap_size, suffix);
-	  enlarge_buffer_text (current_buffer, -remove);
-	  t->gap_size -= remove;
-	  if (t->gap_size > 0) *(GPT_ADDR) = 0;
-	  *(Z_ADDR) = 0;
-	}
-    }
-}
-
-/* Add NBYTES to B's gap.  It's enough to temporarily
-   fake current_buffer and avoid real switch to B.  */
-
-void
-make_gap_1 (struct buffer *b, ptrdiff_t nbytes)
-{
-  struct buffer *oldb = current_buffer;
-
-  current_buffer = b;
-  make_gap (nbytes);
-  current_buffer = oldb;
 }
 
 /* Copy NBYTES bytes of text from FROM_ADDR to TO_ADDR.
@@ -829,31 +696,20 @@ count_combining_after (const unsigned char *string,
 #endif
 
 
-/* Section 556: account for an insertion at the current gap.  The
-   text bytes are written into the materialized window when NBYTES fit
-   in the reserve; otherwise only the counters move and the caller
-   refills the window from the spliced rope.  */
-static bool
-insert_from_source_into_window (ptrdiff_t nchars, ptrdiff_t nbytes,
-				const unsigned char *src)
+/* Account for an insertion of NCHARS/NBYTES at INS_CHARPOS/INS_BYTEPOS.
+   The rope splice is authoritative; only the text counters and the
+   compatibility GPT cursor move.  */
+
+static void
+account_insert_positions (ptrdiff_t nchars, ptrdiff_t nbytes,
+			  ptrdiff_t ins_charpos, ptrdiff_t ins_bytepos)
 {
-  bool local = nbytes <= GAP_SIZE;
-  if (local)
-    {
-      if (nbytes > 0)
-	memcpy (GPT_ADDR, src, nbytes);
-      GAP_SIZE -= nbytes;
-      current_buffer->text->win_end_byte += nbytes;
-    }
-  GPT += nchars;
-  GPT_BYTE += nbytes;
+  GPT = ins_charpos + nchars;
+  GPT_BYTE = ins_bytepos + nbytes;
   ZV += nchars;
   Z += nchars;
   ZV_BYTE += nbytes;
   Z_BYTE += nbytes;
-  if (local && GAP_SIZE > 0)
-    *(GPT_ADDR) = 0; /* Put an anchor.  */
-  return local;
 }
 
 /* Insert a sequence of NCHARS chars which occupy NBYTES bytes
@@ -884,9 +740,6 @@ insert_1_both (const char *string,
 
   if (prepare)
     prepare_to_modify_buffer (PT, PT, NULL);
-
-  if (PT != GPT)
-    move_gap_both (PT, PT_BYTE);
 
   ptrdiff_t ins_charpos = PT, ins_bytepos = PT_BYTE;
 
@@ -930,11 +783,7 @@ insert_1_both (const char *string,
   modiff_incr (&MODIFF, nchars);
   CHARS_MODIFF = MODIFF;
 
-  if (!insert_from_source_into_window (nchars, nbytes, src))
-    {
-      current_buffer->text->rope = rope_joined;
-      buffer_window_refill (current_buffer);
-    }
+  account_insert_positions (nchars, nbytes, ins_charpos, ins_bytepos);
   if (src_heap)
     xfree (src);
 
@@ -1040,18 +889,13 @@ insert_from_string_1 (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
 			     BUF_TS_LINECOL_POINT (current_buffer));
 #endif
 
-  /* Do this before moving and increasing the gap,
-     because the before-change hooks might move the gap
-     or make it smaller.  */
+  /* Run the before-change hooks before staging and splicing.  */
   prepare_to_modify_buffer (PT, PT, NULL);
-
-  if (PT != GPT)
-    move_gap_both (PT, PT_BYTE);
 
   ptrdiff_t ins_charpos = PT, ins_bytepos = PT_BYTE;
 
-  /* Section 556: convert into a malloc/stack span stable across the
-     rope splice; the bounded window no longer carries the source.  */
+  /* Section 556/S4.1: convert into a malloc/stack span stable across
+     the rope splice.  */
   unsigned char stack_buf[128];
   unsigned char *staged = stack_buf;
   bool staged_heap = false;
@@ -1097,11 +941,8 @@ insert_from_string_1 (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
   modiff_incr (&MODIFF, nchars);
   CHARS_MODIFF = MODIFF;
 
-  if (!insert_from_source_into_window (nchars, outgoing_nbytes, staged))
-    {
-      current_buffer->text->rope = rope_joined;
-      buffer_window_refill (current_buffer);
-    }
+  account_insert_positions (nchars, outgoing_nbytes,
+			    ins_charpos, ins_bytepos);
   if (staged_heap)
     xfree (staged);
 
@@ -1142,10 +983,9 @@ insert_from_string_1 (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
 }
 
 
-/* Section 556: commit NCHARS/NBYTES of source bytes at the gap through
-   the rope, updating the bounded window locally when the reserve fits
-   and refilling it from the rope otherwise.  Keeps the undo, marker,
-   interval and point bookkeeping of insert_from_gap.  */
+/* Section 542/556/S4.1: commit NCHARS/NBYTES of staged source bytes at
+   the current insertion position through the rope.  Keeps the undo,
+   marker, interval and point bookkeeping of insert_from_gap.  */
 static void
 insert_gap_source_internal (ptrdiff_t nchars, ptrdiff_t nbytes,
 			    const unsigned char *src, bool before_markers)
@@ -1180,11 +1020,7 @@ insert_gap_source_internal (ptrdiff_t nchars, ptrdiff_t nbytes,
   modiff_incr (&MODIFF, nchars);
   CHARS_MODIFF = MODIFF;
 
-  if (!insert_from_source_into_window (nchars, nbytes, src))
-    {
-      current_buffer->text->rope = rope_joined;
-      buffer_window_refill (current_buffer);
-    }
+  account_insert_positions (nchars, nbytes, ins_charpos, ins_bytepos);
 
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, ins_charpos);
@@ -1207,9 +1043,8 @@ insert_gap_source_internal (ptrdiff_t nchars, ptrdiff_t nbytes,
   check_markers ();
 }
 
-/* Insert a sequence of NCHARS chars which occupy NBYTES bytes
-   starting at GAP_END_ADDR - NBYTES (if text_at_gap_tail) and at
-   GPT_ADDR (if not text_at_gap_tail).
+/* Insert a zero-length bookkeeping commit at the current insertion
+   point (compatibility entry point).
 
   If BEFORE_MARKERS is true, insert before markers.  */
 
@@ -1227,12 +1062,11 @@ insert_from_gap (ptrdiff_t nchars, ptrdiff_t nbytes, bool text_at_gap_tail,
 			      before_markers);
 }
 
-/* Section 542/556: insert NCHARS characters / NBYTES bytes staged at
-   SRC into the current buffer at the gap, with the same undoing, point,
-   marker and interval behaviour as insert_from_gap.  The source span is
-   coding-owned and stable; the rope splice is authoritative and the
-   bounded window either takes the batch locally or refills from the
-   rope.  */
+/* Section 542/556/S4.1: insert NCHARS characters / NBYTES bytes staged
+   at SRC into the current buffer at its insertion position, with the
+   same undoing, point, marker and interval behaviour as
+   insert_from_gap.  The source span is coding-owned and stable; the
+   rope splice is authoritative.  */
 void
 insert_from_gap_source (ptrdiff_t nchars, ptrdiff_t nbytes,
 			const unsigned char *src, bool before_markers)
@@ -1242,11 +1076,11 @@ insert_from_gap_source (ptrdiff_t nchars, ptrdiff_t nbytes,
   insert_gap_source_internal (nchars, nbytes, src, before_markers);
 }
 
-/* Section 550/556: overwrite the byte at BYTEPOS of the current
-   buffer's rope and cached window.  Used by set-buffer-multibyte's
-   intermediate unibyte pass, which does its own modiff, marker,
-   interval and rope bookkeeping around the byte writes; no counter or
-   history bookkeeping moves here.  */
+/* Section 550/S4.1: overwrite the byte at BYTEPOS of the current
+   buffer's rope.  Used by set-buffer-multibyte's intermediate unibyte
+   pass, which does its own modiff, marker, interval and rope
+   bookkeeping around the byte writes; no counter or history
+   bookkeeping moves here.  */
 void
 set_buffer_byte (ptrdiff_t bytepos, unsigned char byte)
 {
@@ -1266,10 +1100,6 @@ set_buffer_byte (ptrdiff_t bytepos, unsigned char byte)
     emacs_abort ();
   current_buffer->text->rope = joined;
   current_buffer->text->rope_modiff = current_buffer->text->chars_modiff;
-
-  if (bytepos >= BUF_WIN_START_BYTE (current_buffer)
-      && bytepos < BUF_WIN_END_BYTE (current_buffer))
-    *BYTE_POS_ADDR (bytepos) = byte;
 }
 
 
@@ -1339,9 +1169,6 @@ insert_from_buffer_1 (struct buffer *buf,
      or make it smaller.  */
   prepare_to_modify_buffer (PT, PT, NULL);
 
-  if (PT != GPT)
-    move_gap_both (PT, PT_BYTE);
-
   ptrdiff_t ins_charpos = PT, ins_bytepos = PT_BYTE;
 
   /* Section 556: copy the source from BUF's rope into a stable
@@ -1392,11 +1219,8 @@ insert_from_buffer_1 (struct buffer *buf,
   modiff_incr (&MODIFF, nchars);
   CHARS_MODIFF = MODIFF;
 
-  if (!insert_from_source_into_window (nchars, outgoing_nbytes, staged))
-    {
-      current_buffer->text->rope = rope_joined;
-      buffer_window_refill (current_buffer);
-    }
+  account_insert_positions (nchars, outgoing_nbytes,
+			    ins_charpos, ins_bytepos);
   if (staged_heap)
     xfree (staged);
 
@@ -1561,10 +1385,8 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
 	? rope_size_as_multibyte (insbuf, insbeg_bytes, insend_bytes)
 	: count_size_as_multibyte (insbeg_ptr, insbytes);
 
-  /* Section 556: stage the replacement in a stable stack/malloc span
-     in the current buffer's representation before splicing.  This also
-     feeds the bounded window; the window never has to hold the whole
-     replacement.  */
+  /* Section 556/S4.1: stage the replacement in a stable stack/malloc
+     span in the current buffer's representation before splicing.  */
   unsigned char stack_ins[128];
   unsigned char *staged_ins = stack_ins;
   bool staged_heap = false;
@@ -1611,12 +1433,6 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
     emacs_abort ();
 #endif
 
-  /* Make sure the gap is somewhere in or next to what we are deleting.  */
-  if (from > GPT)
-    gap_right (from, from_byte);
-  if (to < GPT)
-    gap_left (to, to_byte, 0);
-
   if (! EQ (BVAR (current_buffer, undo_list), Qt))
     deletion = make_buffer_string_both (from, from_byte, to, to_byte, 1);
 
@@ -1630,59 +1446,23 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
       record_delete (from, deletion, false);
     }
 
-  /* Recheck after the undo allocation (which may GC and compact the
-     text window).  A local update is possible when the deleted range
-     and the replacement fit the current window.  */
-  ptrdiff_t old_win_end = BUF_WIN_END_BYTE (current_buffer);
-  bool local_fit = (from_byte >= BUF_WIN_START_BYTE (current_buffer)
-		    && to_byte <= old_win_end
-		    && outgoing_insbytes <= GAP_SIZE + nbytes_del);
-
   ZV -= nchars_del;
   Z -= nchars_del;
   ZV_BYTE -= nbytes_del;
   Z_BYTE -= nbytes_del;
-
-  if (local_fit)
-    {
-      GAP_SIZE += nbytes_del;
-      current_buffer->text->win_end_byte = old_win_end - nbytes_del;
-      GPT = from;
-      GPT_BYTE = from_byte;
-      if (GPT - BEG < BEG_UNCHANGED)
-	BEG_UNCHANGED = GPT - BEG;
-      if (Z - GPT < END_UNCHANGED)
-	END_UNCHANGED = Z - GPT;
-      if (outgoing_insbytes > 0)
-	memcpy (GPT_ADDR, staged_ins, outgoing_insbytes);
-      GAP_SIZE -= outgoing_insbytes;
-      GPT += inschars;
-      ZV += inschars;
-      Z += inschars;
-      GPT_BYTE += outgoing_insbytes;
-      ZV_BYTE += outgoing_insbytes;
-      Z_BYTE += outgoing_insbytes;
-      current_buffer->text->win_end_byte += outgoing_insbytes;
-      if (GAP_SIZE > 0) *(GPT_ADDR) = 0; /* Put an anchor.  */
-      current_buffer->text->rope = rope_joined;
-    }
-  else
-    {
-      GPT = from;
-      GPT_BYTE = from_byte;
-      if (GPT - BEG < BEG_UNCHANGED)
-	BEG_UNCHANGED = GPT - BEG;
-      if (Z - GPT < END_UNCHANGED)
-	END_UNCHANGED = Z - GPT;
-      GPT += inschars;
-      ZV += inschars;
-      Z += inschars;
-      GPT_BYTE += outgoing_insbytes;
-      ZV_BYTE += outgoing_insbytes;
-      Z_BYTE += outgoing_insbytes;
-      current_buffer->text->rope = rope_joined;
-      buffer_window_refill (current_buffer);
-    }
+  GPT = from;
+  GPT_BYTE = from_byte;
+  if (GPT - BEG < BEG_UNCHANGED)
+    BEG_UNCHANGED = GPT - BEG;
+  if (Z - GPT < END_UNCHANGED)
+    END_UNCHANGED = Z - GPT;
+  GPT += inschars;
+  ZV += inschars;
+  Z += inschars;
+  GPT_BYTE += outgoing_insbytes;
+  ZV_BYTE += outgoing_insbytes;
+  Z_BYTE += outgoing_insbytes;
+  current_buffer->text->rope = rope_joined;
   if (staged_heap)
     xfree (staged_ins);
 
@@ -1771,9 +1551,9 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   if (nbytes_del <= 0 && insbytes == 0)
     return;
 
-  /* Section 556: stage the replacement bytes in a stable stack/malloc
-     span; the bounded window no longer has to hold the whole inserted
-     text, and a GC during the rope splice cannot move the source.  */
+  /* Section 556/S4.1: stage the replacement bytes in a stable
+     stack/malloc span; a GC during the rope splice cannot move the
+     source.  */
   unsigned char stack_ins[128];
   unsigned char *staged_ins = stack_ins;
   bool staged_heap = false;
@@ -1806,74 +1586,29 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
     emacs_abort ();
 #endif
 
-  /* Make sure the gap is somewhere in or next to what we are deleting.  */
-  if (from > GPT)
-    gap_right (from, from_byte);
-  if (to < GPT)
-    gap_left (to, to_byte, 0);
-
-  ptrdiff_t old_win_end = BUF_WIN_END_BYTE (current_buffer);
-  bool local_fit = (from_byte >= BUF_WIN_START_BYTE (current_buffer)
-		    && to_byte <= old_win_end
-		    && insbytes <= GAP_SIZE + nbytes_del);
-
   ZV -= nchars_del;
   Z -= nchars_del;
   ZV_BYTE -= nbytes_del;
   Z_BYTE -= nbytes_del;
-
-  if (local_fit)
-    {
-      GAP_SIZE += nbytes_del;
-      current_buffer->text->win_end_byte = old_win_end - nbytes_del;
-      GPT = from;
-      GPT_BYTE = from_byte;
-      if (GPT - BEG < BEG_UNCHANGED)
-	BEG_UNCHANGED = GPT - BEG;
-      if (Z - GPT < END_UNCHANGED)
-	END_UNCHANGED = Z - GPT;
-      if (insbytes > 0)
-	memcpy (GPT_ADDR, staged_ins, insbytes);
-      GAP_SIZE -= insbytes;
-      GPT += inschars;
-      ZV += inschars;
-      Z += inschars;
-      GPT_BYTE += insbytes;
-      ZV_BYTE += insbytes;
-      Z_BYTE += insbytes;
-      current_buffer->text->win_end_byte += insbytes;
-      if (GAP_SIZE > 0) *(GPT_ADDR) = 0; /* Put an anchor.  */
-    }
-  else
-    {
-      GPT = from;
-      GPT_BYTE = from_byte;
-      if (GPT - BEG < BEG_UNCHANGED)
-	BEG_UNCHANGED = GPT - BEG;
-      if (Z - GPT < END_UNCHANGED)
-	END_UNCHANGED = Z - GPT;
-      GPT += inschars;
-      ZV += inschars;
-      Z += inschars;
-      GPT_BYTE += insbytes;
-      ZV_BYTE += insbytes;
-      Z_BYTE += insbytes;
-    }
+  GPT = from;
+  GPT_BYTE = from_byte;
+  if (GPT - BEG < BEG_UNCHANGED)
+    BEG_UNCHANGED = GPT - BEG;
+  if (Z - GPT < END_UNCHANGED)
+    END_UNCHANGED = Z - GPT;
+  GPT += inschars;
+  ZV += inschars;
+  Z += inschars;
+  GPT_BYTE += insbytes;
+  ZV_BYTE += insbytes;
+  Z_BYTE += insbytes;
   if (staged_heap)
     xfree (staged_ins);
 
   eassert (GPT <= GPT_BYTE);
 
-  /* Section 524/556: publish the spliced rope as soon as the window
-     and the counters hold the new text.  The marker adjustment below
-     reads characters back and forth over the rope (next_char_len,
-     prev_char_len), and its starting points need not be char
-     boundaries of the old text.  The validity stamp and the replay
-     record are still made by buffer_rope_splice_commit after
-     CHARS_MODIFF moves.  */
+  /* Publish the spliced rope before the marker walk reads it.  */
   current_buffer->text->rope = rope_joined;
-  if (!local_fit)
-    buffer_window_refill (current_buffer);
 
   /* Adjust markers for the deletion and the insertion.  */
   if (! (nchars_del == 1 && inschars == 1 && nbytes_del == insbytes))
@@ -2108,18 +1843,11 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
 			     BUF_TS_LINECOL_POINT (current_buffer));
 #endif
 
-  /* Make sure the gap is somewhere in or next to what we are deleting.  */
-  if (from > GPT)
-    gap_right (from, from_byte);
-  if (to < GPT)
-    gap_left (to, to_byte, 0);
-
 #ifdef BYTE_COMBINING_DEBUG
   {
     /* Section 528: the text after the deleted range is read from the
-       rope, which the splice below still sees before the deletion, so
-       a capped text window cannot hide it.  count_combining_before
-       only looks a few bytes into the string.  */
+       rope, which the splice below still sees before the deletion.
+       count_combining_before only looks a few bytes into the string.  */
     ptrdiff_t after = min (Z_BYTE - to_byte, MAX_MULTIBYTE_LENGTH);
     unsigned char successor[MAX_MULTIBYTE_LENGTH];
 
@@ -2130,8 +1858,8 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   }
 #endif
 
-  /* Section 474/556: rope-primary deletion -- the durable rope drops
-     the range first; the bounded window follows below.  Section 528:
+  /* Section 474/556/S4.1: rope-primary deletion -- the durable rope
+     drops the range first and the counters follow below.  Section 528:
      the splice runs after the combining check above, which reads the
      pre-deletion rope.  */
   if (!buffer_rope_is_current (current_buffer))
@@ -2170,32 +1898,12 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
 
   offset_intervals (current_buffer, from, - nchars_del);
 
-  /* Recheck after the undo allocation (which may GC and compact the
-     window).  */
-  ptrdiff_t old_win_end = BUF_WIN_END_BYTE (current_buffer);
-  bool local_fit = (from_byte >= BUF_WIN_START_BYTE (current_buffer)
-		    && to_byte <= old_win_end);
-
   ZV -= nchars_del;
   Z -= nchars_del;
   ZV_BYTE -= nbytes_del;
   Z_BYTE -= nbytes_del;
   GPT = from;
   GPT_BYTE = from_byte;
-  if (local_fit)
-    {
-      GAP_SIZE += nbytes_del;
-      current_buffer->text->win_end_byte = old_win_end - nbytes_del;
-      if (GAP_SIZE > 0 && !current_buffer->text->inhibit_shrinking)
-	/* Put an anchor, unless called from decode_coding_object which
-	   needs to access the previous gap contents.  */
-	*(GPT_ADDR) = 0;
-    }
-  else
-    {
-      current_buffer->text->rope = rope_joined;
-      buffer_window_refill (current_buffer);
-    }
 
   eassert (GPT <= GPT_BYTE);
 

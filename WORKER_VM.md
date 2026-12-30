@@ -21833,3 +21833,57 @@ clean (no S4_COUNTERS string in the binary; make green).  The
 repository tree had no source changes in this slice.
 
 Files: none (audit and measurement record).
+
+### 559. S4.1: insdel writes are rope-only; no window movement (2026-12-31)
+
+The write side no longer moves, copies or refills a gap window.
+insdel.c loses gap_left/gap_right, make_gap/make_gap_1,
+insert_from_source_into_window and every GPT_ADDR/GAP_END_ADDR/Z_ADDR/
+GAP_SIZE use.  move_gap_both becomes a compatibility assignment of
+GPT/GPT_BYTE; insert_1_both, insert_from_string_1, insert_from_buffer_1
+and insert_gap_source_internal splice the rope first and account the
+counters plus the compatibility GPT cursor; replace_range,
+replace_range_2 and del_range_2 have one rope-only path that decrements
+and increments the counters and publishes rope_joined before the
+marker walk.  set_buffer_byte only splices the rope; its old window
+byte patch is gone.
+
+buffer.c/buffer.h remove buffer_window_refill and
+buffer_window_ensure_byte (including the address-macro calls), the
+compact_buffer shrink path that called make_gap_1, and the
+set_buffer_multibyte refill calls.  buffer_rope_fill_text now leaves a
+parked empty anchor for pdumper restore until S4.2 removes the scratch
+allocation and fields.  buffer_swap_text restamps both swapped ropes
+after bumping chars_modiff, because the ropes still match the swapped
+text while snapshots must go stale.
+
+The mirror gate changes direction to match rope authority:
+buffer_check_rope pins I1 (rope sizes equal z/z_byte), and with
+crdt-mirror-check enabled a length-counter mismatch is repaired from
+the rope (and counted in crdt-mirror-repairs) when
+crdt-mirror-repair is set, or aborts.  crdt--mirror-corrupt inflates
+z/z_byte instead of flipping a rope leaf, so bench egwalk_mirrorgate
+still verifies repair and abort modes.  buffer_rope_sync has no gap
+rebuild fallback: a non-current mirror aborts (or repairs only the
+length counters in repair mode), and buffer_rope_drop aborts.
+
+The gap fields, allocation, pdumper geometry and Lisp gap-position/
+gap-size primitives remain parked for S4.2.  In this slice edits no
+longer read or write the window; only the compatibility GPT pairs move.
+
+Verified with MPS Checking /home/chenjiefeng/emacs-s3 and classic
+Checking /home/chenjiefeng/emacs-worker-chkc builds green; TU checks
+for igc.c, sysdep.c, lisp.h, buffer.c, insdel.c, pdumper.c (MPS,
+classic, and BYTE_COMBINING_DEBUG where applicable) pass with no new
+warnings; struct checks pass 3 of 3.  probe556 is bad=0 on both
+builds; probes 551 and 550 reproduce their baselines.  The 12-suite
+batch is 12 of 12 green.  The 49-suite sweep had only the documented
+external fns-tests-weak-key-removal; process-tests passed in that
+sweep and only its flaky fd-setsize timeout reappeared on the final
+rerun.  bench528 is 15 of 15 (mirrorgate included) and bench529 7 of
+7; gc540 is 200 decodes bad=0; the 30 s soak reports 63059 operations
+bad=0; the custom pdump restores 80006 chars, point 12345 and prefix
+aPREFIXaaaa.  No 72 h soak verdict exists yet.
+
+Files: src/insdel.c, src/buffer.c, src/buffer.h, src/lisp.h,
+bench/worker_vm/egwalk_mirrorgate.el.
