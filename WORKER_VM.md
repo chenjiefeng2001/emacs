@@ -21448,3 +21448,73 @@ and bench 529 7 of 7, bad=0; the section 540 GC decode stress passes
 200 decodes, bad=0; the gap census stays at 68.
 
 Files: src/casefiddle.c, src/editfns.c, src/buffer.c, src/buffer.h.
+
+### 552. The rope mirror is valid from buffer creation (2026-12-30)
+
+Every buffer now owns a valid mirror from creation instead of
+building it lazily on the first snapshot, and the mirror stays current
+through the write primitives:
+
+- reset_buffer sets rope_valid true with rope_modiff =
+  chars_modiff (the initial 1 set by Fget_buffer_create), rope nil for
+  the empty text, and a new bool_bf rope_live bit false.  The bit is
+  the replay contract: rope_record_replay records a splice only once a
+  reader or snapshot has published the mirror through buffer_rope_sync,
+  which sets rope_live; buffer_rope_drop clears it, and
+  set-buffer-multibyte installs its converted rope with rope_live
+  false, matching the old lazy "mirror exists first" behaviour.  A
+  prototype without this bit broke the replay ring benches: the
+  pre-snapshot inserts of egwalk_replayring, replayseq, mergelogs and
+  transposepin were recorded and replayed twice (bench 528 11 of 15).
+- buffer_rope_splice_bytes builds the inserted span with rope_from_bytes
+  instead of one arbitrary-length Lisp string, so a large insert before
+  the first snapshot has the same canonical leaf boundaries as the old
+  builder (this fixes the snapshot-diff-hunk tests that expected leaf
+  anchors) and no giant leaf.
+- modify_text preserves the mirror across its pre-edit CHARS_MODIFF
+  bump: when the mirror was current before, rope_modiff is advanced
+  with CHARS_MODIFF.  The edit that follows splices the current mirror
+  instead of rebuilding it from the gap after the bump; this removes
+  the internal rebuild casify/translate/decompress/transpose used to
+  pay.
+- Two rope-primary holes surfaced once the mirror lived from creation
+  and are closed.  insert_from_gap tested buffer_rope_is_current after
+  modiff_incr, so its condition was always false and every decode or
+  file load through insert_from_gap dropped the mirror; the currency
+  is now captured before the counter moves and the splice commits.
+  replace_range (replace-match, translate, replace-buffer-contents)
+  had its own gap path and no splice at all; it now stages the
+  replacement in the current representation, splices the rope before
+  moving the gap, publishes rope_joined before the marker adjustment
+  and commits after CHARS_MODIFF, mirroring replace_range_2.  A
+  300-operation stress run over insert/delete/case/subst/translate/
+  replace-match/set-buffer-multibyte went from 24 bridge drops to
+  rb_delta=0 and br_delta=0, with the snapshot text equal to
+  buffer-string.
+- struct buffer_text gains rope_live : 1.  pdumper dumps the field and
+  the buffer_text pin moves from CE4B75FBAB to 07137AE40F in pdumper.c
+  and igc.c; the coding_system pin (4573DFA08C) is unchanged.
+
+Differential: the section 551 build's probe551 (22 lines), probe550
+(127 lines) and probe549 (240 lines) outputs are reproduced byte for
+byte by this build, 0 differences and no stderr.  A creation probe now
+shows zero mirror rebuilds from buffer creation onward where the old
+lazy mirror required one on first read, and the stress run above
+reports rb_delta=0, br_delta=0.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green with
+no new warnings; buffer.c and insdel.c compile under MPS, the
+classic-GC config.h and -DBYTE_COMBINING_DEBUG, 6 of 6 with no
+warnings; pdumper.c and igc.c pass the struct checks 3 of 3 with the
+new buffer_text pin; ERT fileio 19 of 23 expected with 0 unexpected and
+4 skipped, coding 9 of 9, json 28 of 28, thread 58 of 58; the extra
+Lisp suites are simple 51 of 54 with three skipped, subr 86 of 87 and
+emacs-lisp syntax 27 of 27; the section 525 batch 12 of 12; bench 528
+15 of 15 (including the four replay benches), bench 529 7 of 7; a 30 s
+soak reports 47579 operations, bad=0; the section 540 GC decode stress
+passes 200 decodes, bad=0.  The gap census moves from 68 to 69:
+insdel.c gains one engine line for replace_range's staged gap copy
+(48 to 49), buffer.c stays at 9.
+
+Files: src/buffer.c, src/buffer.h, src/insdel.c, src/pdumper.c,
+src/igc.c.

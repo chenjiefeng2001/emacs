@@ -341,6 +341,12 @@ struct buffer_text
     ptrdiff_t rope_edit_count;
     bool_bf rope_valid : 1;
     bool_bf rope_before_valid : 1;
+    /* Section 552: true once buffer_rope_sync has published the mirror
+       to a reader or snapshot.  The mirror itself is valid from buffer
+       creation and kept current by every splice, but replay records
+       stay gated on this bit so edits before the first sync keep the
+       section 400 "mirror exists first" contract.  */
+    bool_bf rope_live : 1;
   };
 
 /* Most code should use this macro to access Lisp fields in struct buffer.  */

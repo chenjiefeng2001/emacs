@@ -1298,6 +1298,11 @@ insert_from_gap (ptrdiff_t nchars, ptrdiff_t nbytes, bool text_at_gap_tail,
   if (NILP (BVAR (current_buffer, enable_multibyte_characters)))
     nchars = nbytes;
 
+  /* Section 552: capture mirror currency before the modification
+     counter moves, so the rope splice below sees the pre-change root
+     and keeps the always-valid mirror current.  */
+  bool rope_current = buffer_rope_is_current (current_buffer);
+
   /* No need to call prepare_to_modify_buffer, since this is called
      from places that replace some region with a different text, so
      prepare_to_modify_buffer was already called by the deletion part
@@ -1316,7 +1321,7 @@ insert_from_gap (ptrdiff_t nchars, ptrdiff_t nbytes, bool text_at_gap_tail,
   /* Section 499: rope-primary commit -- the durable rope takes the
      bytes just staged into the gap, then the mirror is marked
      current.  */
-  if (buffer_rope_is_current (current_buffer))
+  if (rope_current)
     {
       Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
 
@@ -1734,6 +1739,36 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
 	? rope_size_as_multibyte (insbuf, insbeg_bytes, insend_bytes)
 	: count_size_as_multibyte (insbeg_ptr, insbytes);
 
+  /* Section 552: rope-primary replace, like replace_range_2.  Stage
+     the replacement in the current buffer's representation and splice
+     the rope before the gap moves; the staged copy also feeds the gap
+     later, so conversion runs once.  */
+  bool rope_current = buffer_rope_is_current (current_buffer);
+  bool rope_spliced = false;
+  Lisp_Object rope_joined = Qnil, rope_middle = Qnil, rope_inserted = Qnil;
+  unsigned char *staged_ins = NULL;
+  if (rope_current)
+    {
+      bool dst_mb = !NILP (BVAR (current_buffer, enable_multibyte_characters));
+
+      staged_ins = xmalloc (outgoing_insbytes > 0
+			    ? outgoing_insbytes : 1);
+      if (insbuf)
+	rope_copy_text (insbuf, insbeg_bytes, insend_bytes, staged_ins,
+			new_is_multibyte, dst_mb);
+      else
+	copy_text (insbeg_ptr, staged_ins, insbytes,
+		   new_is_multibyte, dst_mb);
+      rope_spliced
+	= buffer_rope_splice_bytes (current_buffer, from, nchars_del,
+				    (const char *) staged_ins,
+				    inschars, outgoing_insbytes,
+				    Z - nchars_del + inschars - BEG,
+				    Z_BYTE - nbytes_del
+				    + outgoing_insbytes - BEG_BYTE,
+				    &rope_joined, &rope_middle, &rope_inserted);
+    }
+
   /* Make sure the gap is somewhere in or next to what we are deleting.  */
   if (from > GPT)
     gap_right (from, from_byte);
@@ -1765,7 +1800,13 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
   /* Copy the new text into the buffer, perhaps converting between
      single-byte and multibyte.  Section 528: a buffer source comes
      from its rope, not from the gap buffer.  */
-  if (insbuf)
+  if (staged_ins)
+    {
+      memcpy (GPT_ADDR, staged_ins, outgoing_insbytes);
+      xfree (staged_ins);
+      staged_ins = NULL;
+    }
+  else if (insbuf)
     rope_copy_text (insbuf, insbeg_bytes, insend_bytes, GPT_ADDR,
 		    new_is_multibyte,
 		    ! NILP (BVAR (current_buffer,
@@ -1807,6 +1848,11 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
 
   eassert (GPT <= GPT_BYTE);
 
+  /* Section 552: publish the spliced rope before the marker adjustment
+     below reads characters through it, as replace_range_2 does.  */
+  if (rope_spliced)
+    current_buffer->text->rope = rope_joined;
+
   /* Adjust markers for the deletion and the insertion.  */
   adjust_markers_for_replace (from, from_byte, nchars_del, nbytes_del,
 			      inschars, outgoing_insbytes);
@@ -1843,6 +1889,11 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
 
   modiff_incr (&MODIFF, nchars_del + inschars);
   CHARS_MODIFF = MODIFF;
+
+  if (rope_spliced)
+    buffer_rope_splice_commit (current_buffer, rope_joined,
+			       rope_middle, rope_inserted,
+			       from);
 
   if (adjust_match_data)
     update_search_regs (from, to, from + inschars);
@@ -2307,8 +2358,12 @@ modify_text (ptrdiff_t start, ptrdiff_t end)
   BUF_COMPUTE_UNCHANGED (current_buffer, start - 1, end);
   if (MODIFF <= SAVE_MODIFF)
     record_first_change ();
+  modiff_count old_chars_modiff = CHARS_MODIFF;
   modiff_incr (&MODIFF, end - start);
   CHARS_MODIFF = MODIFF;
+  if (current_buffer->text->rope_valid
+      && current_buffer->text->rope_modiff == old_chars_modiff)
+    current_buffer->text->rope_modiff = MODIFF;
 
   bset_point_before_scroll (current_buffer, Qnil);
 }

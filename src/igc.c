@@ -169,7 +169,7 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 # ifndef HASH_Lisp_Weak_Hash_Table_Weak_Part_23119F9924
 #  error "struct Lisp_Weak_Hash_Table_Weak_Part changed"
 # endif
-# ifndef HASH_buffer_text_CE4B75FBAB
+# ifndef HASH_buffer_text_07137AE40F
 #  error "struct buffer changed"
 # endif
 # ifndef HASH_glyph_pool_FE89FC9050

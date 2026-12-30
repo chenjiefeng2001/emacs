@@ -3003,7 +3003,7 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
 #if CHECK_STRUCTS && !defined HASH_buffer_BB3548F357
 # error "buffer changed. See CHECK_STRUCTS comment in config.h."
 #endif
-#if CHECK_STRUCTS && !defined HASH_buffer_text_CE4B75FBAB
+#if CHECK_STRUCTS && !defined HASH_buffer_text_07137AE40F
 # error "buffer_text changed. See CHECK_STRUCTS comment in config.h."
 #endif
 
@@ -3089,6 +3089,7 @@ dump_buffer (struct dump_context *ctx, const struct buffer *in_buffer)
       DUMP_FIELD_COPY (out, buffer, own_text.rope_edit_count);
       DUMP_FIELD_COPY (out, buffer, own_text.rope_valid);
       DUMP_FIELD_COPY (out, buffer, own_text.rope_before_valid);
+      DUMP_FIELD_COPY (out, buffer, own_text.rope_live);
       DUMP_FIELD_COPY (out, buffer, own_text.inhibit_shrinking);
       DUMP_FIELD_COPY (out, buffer, own_text.redisplay);
     }

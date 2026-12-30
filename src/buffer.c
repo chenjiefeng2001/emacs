@@ -1129,11 +1129,12 @@ reset_buffer (register struct buffer *b)
      active text; for an indirect buffer this field is unused and must
      not disturb the base buffer's rope.  */
   b->own_text.rope = Qnil;
-  b->own_text.rope_modiff = 0;
+  b->own_text.rope_modiff = b->own_text.chars_modiff;
   b->own_text.rope_pre_modiff = 0;
   b->own_text.rope_edit_count = 0;
-  b->own_text.rope_valid = false;
+  b->own_text.rope_valid = true;
   b->own_text.rope_before_valid = false;
+  b->own_text.rope_live = false;
 
   /* Clear any carried syntax-property table.  */
   b->syntax_props_ = Qnil;
@@ -2231,10 +2232,13 @@ buffer_rope_is_current (struct buffer *b)
 }
 
 /* Return the rope matching B's current text, rebuilding it if a change
-   was not applied incrementally.  */
+   was not applied incrementally.  Section 552: the mirror is valid
+   from buffer creation, so the first reader/snapshot publishes it for
+   replay without a rebuild.  */
 Lisp_Object
 buffer_rope_sync (struct buffer *b)
 {
+  b->text->rope_live = true;
   if (buffer_rope_is_current (b))
     return b->text->rope;
 
@@ -2338,6 +2342,7 @@ buffer_rope_drop (struct buffer *b)
   b->text->rope_edit_count = 0;
   b->text->rope_valid = false;
   b->text->rope_before_valid = false;
+  b->text->rope_live = false;
 }
 
 /* Section 539: a caller temporarily changed the text and then rolled
@@ -2465,7 +2470,7 @@ static void
 rope_record_replay (struct buffer *b, ptrdiff_t charpos,
 		    Lisp_Object middle, Lisp_Object inserted)
 {
-  if (replay_limit <= 0 || replay_inhibit)
+  if (replay_limit <= 0 || replay_inhibit || !b->text->rope_live)
     return;
   uint64_t seq = crdt_event_seq_next ();
   Lisp_Object rec
@@ -2583,9 +2588,8 @@ buffer_rope_splice_bytes (struct buffer *b, ptrdiff_t charpos,
     return false;
 
   Lisp_Object inserted
-    = (!NILP (BVAR (b, enable_multibyte_characters))
-       ? make_multibyte_string (ins, inschars, insbytes)
-       : make_unibyte_string (ins, insbytes));
+    = rope_from_bytes ((const unsigned char *) ins, insbytes,
+		       !NILP (BVAR (b, enable_multibyte_characters)));
   Lisp_Object left, rest, middle, right;
 
   rope_split (rope, off, &left, &rest);
@@ -8649,6 +8653,7 @@ current buffer is cleared.  */)
       current_buffer->text->rope_edit_count = 0;
       current_buffer->text->rope_valid = false;
       current_buffer->text->rope_before_valid = false;
+      current_buffer->text->rope_live = false;
 
       bset_enable_multibyte_characters (current_buffer, Qnil);
 
@@ -8700,6 +8705,7 @@ current buffer is cleared.  */)
       current_buffer->text->rope_edit_count = 0;
       current_buffer->text->rope_valid = true;
       current_buffer->text->rope_before_valid = false;
+      current_buffer->text->rope_live = false;
     }
   else
     {
@@ -8716,6 +8722,7 @@ current buffer is cleared.  */)
       current_buffer->text->rope_edit_count = 0;
       current_buffer->text->rope_valid = false;
       current_buffer->text->rope_before_valid = false;
+      current_buffer->text->rope_live = false;
 
       /* Make the buffer contents valid as multibyte by converting
 	 8-bit characters to multibyte form.  The staged bytes are
@@ -8769,6 +8776,7 @@ current buffer is cleared.  */)
       current_buffer->text->rope_edit_count = 0;
       current_buffer->text->rope_valid = true;
       current_buffer->text->rope_before_valid = false;
+      current_buffer->text->rope_live = false;
 
       GPT_BYTE = advance_to_char_boundary (GPT_BYTE);
       GPT = BEG + rope_byte_to_char (newroot, GPT_BYTE - BEG_BYTE);
