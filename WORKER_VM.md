@@ -21589,3 +21589,33 @@ soak reports 48513 operations, bad=0; the section 540 GC decode
 stress passes 200 decodes, bad=0.
 
 Files: src/buffer.c, src/marker.c.
+
+### 555. textconv buffer copy reads only the rope (2026-12-30)
+
+copy_buffer_text in textconv.c split the requested byte range into one
+or two gap segments and copied them with BYTE_POS_ADDR and BEG_ADDR.
+It now calls buffer_rope_copy_bytes on the current buffer with the
+BEG_BYTE-relative offsets, so the range comes from the mirror and
+syncs it through the section 554 window-byte builder if a writer
+bypassed the incremental path.  The beg/end character position
+parameters, which were only used to pick the gap split, are removed
+from the helper and its three callers.  The gap census drops from 66
+to 64; the extended scan now finds gap-window accessors only in the
+insdel engine and buffer.c's own window storage/mirror paths, plus
+prose comments in syntax.c, search.c, indent.c and editfns.c.
+
+This configuration is --without-x, so textconv.o is not in ALLOBJS and
+the change cannot be runtime-tested here: a syntax-only snippet of the
+new helper against the build headers and config compiles cleanly, but
+a full textual probe with HAVE_TEXT_CONVERSION forced into the
+configuration stops on pre-existing missing window-system globals
+(Vtext_conversion_face, Vtext_conversion_edits, Qpush_mark and other
+GUI-only symbols) outside the edited function.  The runtime check awaits
+a window-system build.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green and
+the existing suites are unaffected (textconv.c is not compiled there);
+the gap census falls from 66 to 64; the three callers no longer pass
+character positions and no other caller exists.
+
+Files: src/textconv.c.
