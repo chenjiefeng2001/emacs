@@ -1431,15 +1431,6 @@ BYTE_TO_CHAR (ptrdiff_t bytepos)
   return buf_bytepos_to_charpos (current_buffer, bytepos);
 }
 
-/* Convert PTR, the address of a byte in the buffer, into a byte position.  */
-
-INLINE ptrdiff_t
-PTR_BYTE_POS (unsigned char const *ptr)
-{
-  ptrdiff_t byte = ptr - current_buffer->text->beg;
-  return byte - (byte <= GPT_BYTE - BEG_BYTE ? 0 : GAP_SIZE) + BEG_BYTE;
-}
-
 /* Number of Lisp_Objects at the beginning of struct buffer.
    If you add, remove, or reorder Lisp_Objects within buffer
    structure, make sure that this is still correct.  */
@@ -1786,17 +1777,6 @@ BUF_CHAR_ADDRESS (struct buffer *buf, ptrdiff_t pos)
 {
   return (buf->text->beg + buf_charpos_to_bytepos (buf, pos) - BEG_BYTE
 	  + (pos < buf->text->gpt ? 0 : buf->text->gap_size));
-}
-
-/* Convert PTR, the address of a char in buffer BUF, into a byte
-   position.  */
-
-INLINE ptrdiff_t
-BUF_PTR_BYTE_POS (struct buffer *buf, unsigned char *ptr)
-{
-  ptrdiff_t byte = ptr - buf->text->beg;
-  return (byte - (byte <= BUF_GPT_BYTE (buf) - BEG_BYTE ? 0 : BUF_GAP_SIZE (buf))
-	  + BEG_BYTE);
 }
 
 /* Return the byte at byte position N in buffer BUF.   */

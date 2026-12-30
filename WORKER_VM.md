@@ -21518,3 +21518,30 @@ insdel.c gains one engine line for replace_range's staged gap copy
 
 Files: src/buffer.c, src/buffer.h, src/insdel.c, src/pdumper.c,
 src/igc.c.
+
+### 553. send_process drops its dead buffer-pointer branch (2026-12-30)
+
+send_process still had a BUFFERP (object) arm that derived buffer
+positions from the raw text pointer with PTR_BYTE_POS and encoded
+that buffer slice.  Since section 491 process-send-region hands over a
+Lisp string (a rope copy-out or the hosted staged string) and every
+other caller passes a string, Qnil or Qt, the arm had no callers.
+The arm and the pointer-to-byte conversion are removed; a STRINGP
+object still takes the string encode path and the remaining C-text
+path is unchanged.  PTR_BYTE_POS had no other user and its inline
+definition and comment are deleted from buffer.h; the section 491
+comment in process-send-region no longer describes deriving positions
+from a pointer.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green with
+no new warnings; process.c compiles under MPS, the classic-GC config.h
+and -DBYTE_COMBINING_DEBUG, 3 of 3 with no warnings; the struct checks
+pass 3 of 3 with no pin changes (coding_system 4573DFA08C, buffer_text
+07137AE40F); process-tests run 41 tests with 37 expected, 0 unexpected
+and 4 skipped; ERT fileio 19 of 23 expected with 4 skipped, coding 9 of
+9, json 28 of 28, thread 58 of 58; the section 552 stress run still
+reports rb_delta=0, br_delta=0 with snapshot text equal to
+buffer-string; the extended pointer scan finds no PTR_BYTE_POS and no
+process.c gap-window accessor left; the gap census stays at 69.
+
+Files: src/process.c, src/buffer.h.

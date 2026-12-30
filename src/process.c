@@ -6818,25 +6818,7 @@ send_process (Lisp_Object proc, const char *buf, ptrdiff_t len,
   if (CODING_REQUIRE_ENCODING (coding))
     {
       coding->dst_object = Qt;
-      if (BUFFERP (object))
-	{
-	  ptrdiff_t from_byte, from, to;
-	  ptrdiff_t save_pt, save_pt_byte;
-	  struct buffer *cur = current_buffer;
-
-	  set_buffer_internal (XBUFFER (object));
-	  save_pt = PT, save_pt_byte = PT_BYTE;
-
-	  from_byte = PTR_BYTE_POS ((unsigned char *) buf);
-	  from = BYTE_TO_CHAR (from_byte);
-	  to = BYTE_TO_CHAR (from_byte + len);
-	  TEMP_SET_PT_BOTH (from, from_byte);
-	  encode_coding_object (coding, object, from, from_byte,
-				to, from_byte + len, Qt);
-	  TEMP_SET_PT_BOTH (save_pt, save_pt_byte);
-	  set_buffer_internal (cur);
-	}
-      else if (STRINGP (object))
+      if (STRINGP (object))
 	{
 	  encode_coding_object (coding, object, 0, 0, SCHARS (object),
 				SBYTES (object), Qt);
@@ -7010,9 +6992,9 @@ set up yet, this function will block until socket setup has completed.  */)
      Lisp (and GC) while consuming the pointer, so neither the
      gap address nor a fresh string's data is stable enough.
      Section 491: hand send_process a Lisp string, not a malloc'd
-     pointer tagged with the buffer -- the encoding path derives
-     positions from the pointer with PTR_BYTE_POS, which is only
-     meaningful for text inside the buffer.  */
+     pointer tagged with the buffer; the encoding path then has a
+     string result/object without deriving buffer positions from a
+     pointer, and section 553 removes that dead buffer arm.  */
   {
     ptrdiff_t len = end_byte - start_byte;
     unsigned char *copy = xmalloc (len > 0 ? len : 1);
