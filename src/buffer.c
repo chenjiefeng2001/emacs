@@ -2081,23 +2081,6 @@ rope_copy_buffer_bytes (struct buffer *b, ptrdiff_t bp, ptrdiff_t be,
     memcpy (dst, BUF_BYTE_ADDRESS (b, bp), be - bp);
 }
 
-/* Copy characters [CS,CE) of B's text into an immutable string.  */
-static Lisp_Object
-rope_leaf_from_buffer (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
-{
-  ptrdiff_t bp = buf_charpos_to_bytepos (b, cs);
-  ptrdiff_t be = buf_charpos_to_bytepos (b, ce);
-  ptrdiff_t nchars = ce - cs;
-  ptrdiff_t nbytes = be - bp;
-  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
-  Lisp_Object s = (mb ? make_uninit_multibyte_string (nchars, nbytes)
-		    : make_uninit_string (nbytes));
-  rope_copy_buffer_bytes (b, bp, be, SDATA (s));
-  return s;
-}
-
-/* Build a balanced rope for characters [CS,CE) of B's text.  */
-
 /* The leaf count is checked every this many incremental edits.  The
    check itself walks the tree, so it must not run on every keystroke;
    coalescing keeps the tree compact in between.  */
@@ -2120,34 +2103,6 @@ rope_leaf_limit (struct buffer *b)
     return XFIXNUM (Vbuffer_snapshot_rope_leaf_limit);
   ptrdiff_t chars = BUF_Z (b) - BUF_BEG (b);
   return max (16, 2 * (chars / rope_leaf_chars () + 1));
-}
-
-static Lisp_Object
-rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
-{
-#ifdef ENABLE_CHECKING
-  /* Section 435: the mirror builder is the one gap reader M2 keeps.  */
-  crdt_gap_trap_exempt++;
-#endif
-  Lisp_Object root = Qnil;
-  for (ptrdiff_t p = cs; p < ce; )
-    {
-      ptrdiff_t e = min (ce, p + rope_leaf_chars ());
-      Lisp_Object leaf = rope_leaf_from_buffer (b, p, e);
-      /* Bulk construction emits full leaves, which are never worth
-         coalescing; only the final, possibly short leaf is.  Using the
-         raw join for the full ones keeps the build at one height walk
-         per leaf instead of adding a merge probe.  */
-      if (e < ce)
-	root = rope_join_raw (root, leaf);
-      else
-	root = rope_join (root, leaf);
-      p = e;
-    }
-#ifdef ENABLE_CHECKING
-  crdt_gap_trap_exempt--;
-#endif
-  return root;
 }
 
 /* Section 550: build a rope from NBYTES staged bytes of converted
@@ -2198,6 +2153,32 @@ rope_from_bytes (const unsigned char *bytes, ptrdiff_t nbytes, bool mb)
   return root;
 }
 
+/* Section 554: copy the whole text window of B into a malloc span and
+   build its rope from those bytes.  Unlike the old char-by-char
+   builder this calls no position converter, so a converter may sync a
+   mirror without recursing, and leaves are still cut at
+   rope_leaf_chars () characters.  */
+static Lisp_Object
+rope_from_buffer_bytes (struct buffer *b)
+{
+  ptrdiff_t nbytes = BUF_Z_BYTE (b) - BUF_BEG_BYTE (b);
+  bool mb = !NILP (BVAR (b, enable_multibyte_characters));
+  unsigned char *bytes = xmalloc (nbytes > 0 ? nbytes : 1);
+
+#ifdef ENABLE_CHECKING
+  /* Section 435: the mirror builder is the one gap reader M2 keeps.  */
+  crdt_gap_trap_exempt++;
+#endif
+  if (nbytes > 0)
+    rope_copy_buffer_bytes (b, BUF_BEG_BYTE (b), BUF_Z_BYTE (b), bytes);
+#ifdef ENABLE_CHECKING
+  crdt_gap_trap_exempt--;
+#endif
+  Lisp_Object root = rope_from_bytes (bytes, nbytes, mb);
+  xfree (bytes);
+  return root;
+}
+
 /* Diagnostic counter: how many times a snapshot had to rebuild the
    rope from the gap buffer instead of reusing an incrementally updated
    one.  Exposed to Lisp so tests can prove the fast path is taken.
@@ -2243,7 +2224,7 @@ buffer_rope_sync (struct buffer *b)
     return b->text->rope;
 
   __atomic_add_fetch (&rope_rebuild_count, 1, __ATOMIC_RELAXED);
-  Lisp_Object root = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
+  Lisp_Object root = rope_from_buffer_bytes (b);
   b->text->rope = root;
   b->text->rope_modiff = b->text->chars_modiff;
   b->text->rope_pre_modiff = 0;
@@ -2454,7 +2435,7 @@ rope_check_mirror (struct buffer *b)
       if (!mirror_repair)
 	emacs_abort ();
       mirror_repairs++;
-      b->text->rope = rope_from_buffer_range (b, BUF_BEG (b), BUF_Z (b));
+      b->text->rope = rope_from_buffer_bytes (b);
       b->text->rope_modiff = b->text->chars_modiff;
       b->text->rope_pre_modiff = 0;
       b->text->rope_edit_count = 0;
@@ -2742,8 +2723,8 @@ rope_substring (Lisp_Object root, ptrdiff_t from, ptrdiff_t to, bool mb)
 /* Section 293 (M1a): return the character at byte offset BYTEPOS
    (0-based from the start of ROOT's text) in ROPE ROOT, descending
    by ROPE_BYTES counts to the containing leaf and decoding inside
-   it.  Leaves are built at char boundaries
-   (rope_leaf_from_buffer takes char positions), so a multibyte
+   it.  Leaves are built at char boundaries (rope_from_bytes walks
+   bytes with multibyte_length), so a multibyte
    character never straddles a leaf and leaf-local decoding is
    exact.  Caller guarantees BYTEPOS is within [0, rope_bytes)
    and at a char boundary.  This is the rope counterpart of the

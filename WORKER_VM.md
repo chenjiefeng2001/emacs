@@ -21545,3 +21545,47 @@ buffer-string; the extended pointer scan finds no PTR_BYTE_POS and no
 process.c gap-window accessor left; the gap census stays at 69.
 
 Files: src/process.c, src/buffer.h.
+
+### 554. Mirror rebuild and marker checks read the rope (2026-12-30)
+
+The mirror builder no longer calls the position converters: the old
+char-by-char rope_from_buffer_range used rope_leaf_from_buffer, which
+called buf_charpos_to_bytepos twice per leaf.  It is replaced by
+rope_from_buffer_bytes, which copies the whole text window into a
+malloc span with rope_copy_buffer_bytes and splits it with
+rope_from_bytes at rope_leaf_chars () characters.  Leaves keep the
+same canonical boundaries for unibyte and valid internal multibyte
+text, and since the builder calls no converter, a converter can sync a
+stale mirror without recursing into the builder.  rope_leaf_from_buffer
+is deleted; the two callers (buffer_rope_sync and the mirror-check
+repair path) call the new helper.
+
+marker.c now has no gap-window access at all.  byte_char_debug_check
+(compiled only with MARKER_DEBUG) counts characters with
+buffer_rope_sync (b) and rope_byte_to_char instead of walking
+BUF_BEG_ADDR and BUF_GAP_END_ADDR segments.  The buf_bytepos_to_charpos
+character-boundary assertion always reads rope_byte_at on the synced
+mirror instead of falling back to BUF_FETCH_BYTE when the mirror was
+not current.  The gap census drops from 69 to 66 (marker.c 3 to 0);
+the extended scan finds no marker.c or process.c gap accessor left,
+and the only non-insdel/buffer code site left is textconv.c's
+copy_buffer_text, which is not compiled in this --without-x
+configuration.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green with
+no new warnings; buffer.c compiles under MPS, the classic-GC config.h
+and -DBYTE_COMBINING_DEBUG, 3 of 3 with no warnings, and marker.c
+compiles in the same three configurations, 3 of 3 with no warnings,
+plus -DMARKER_DEBUG under the classic config.h, 1 of 1 (with MPS,
+MARKER_DEBUG still hits the pre-existing count_markers tail->next
+member error); the struct checks pass 3 of 3 with no pin changes
+(coding_system 4573DFA08C, buffer_text 07137AE40F); probe551,
+probe550 and probe549 outputs are byte-identical to the section 551
+baselines (0 differences, no stderr); the section 552 stress run
+reports rb_delta=0, br_delta=0 with equal snapshot text; the 12-suite
+batch is green including buffer-tests 443 of 444 with one skipped and
+marker-tests 4 of 4; bench 528 15 of 15, bench 529 7 of 7; a 30 s
+soak reports 48513 operations, bad=0; the section 540 GC decode
+stress passes 200 decodes, bad=0.
+
+Files: src/buffer.c, src/marker.c.

@@ -52,20 +52,14 @@ extern ptrdiff_t verify_bytepos (ptrdiff_t charpos) EXTERNALLY_VISIBLE;
 static void
 byte_char_debug_check (struct buffer *b, ptrdiff_t charpos, ptrdiff_t bytepos)
 {
-  ptrdiff_t nchars;
-
   if (NILP (BVAR (b, enable_multibyte_characters)))
     return;
 
-  if (bytepos > BUF_GPT_BYTE (b))
-    nchars
-      = multibyte_chars_in_text (BUF_BEG_ADDR (b),
-				 BUF_GPT_BYTE (b) - BUF_BEG_BYTE (b))
-      + multibyte_chars_in_text (BUF_GAP_END_ADDR (b),
-				 bytepos - BUF_GPT_BYTE (b));
-  else
-    nchars = multibyte_chars_in_text (BUF_BEG_ADDR (b),
-				      bytepos - BUF_BEG_BYTE (b));
+  /* Section 554: count through the mirror.  The builder reads the
+     window bytes directly, so syncing here cannot recurse through a
+     position converter.  */
+  Lisp_Object root = buffer_rope_sync (b);
+  ptrdiff_t nchars = rope_byte_to_char (root, bytepos - BUF_BEG_BYTE (b));
 
   if (charpos - 1 != nchars)
     emacs_abort ();
@@ -345,15 +339,14 @@ buf_bytepos_to_charpos (struct buffer *b, ptrdiff_t bytepos)
   if (best_above == best_above_byte)
     return bytepos;
 
-  /* Check bytepos is not in the middle of a character.  Section 487:
-     read the byte from the mirror; section 532 fixed the current-
-     buffer test to B itself, so another buffer's current mirror serves
-     the read instead of its gap.  */
+  /* Check bytepos is not in the middle of a character.  Section 554:
+     read the byte from the mirror, syncing it from the window bytes if
+     needed; the builder calls no converter, so this cannot recurse.
+     Section 532 fixed the current-buffer test to B itself, so another
+     buffer's current mirror serves the read instead of its gap.  */
   eassert (bytepos >= BUF_Z_BYTE (b)
-	   || CHAR_HEAD_P (buffer_rope_is_current (b)
-			   ? rope_byte_at (buffer_rope_sync (b),
-					   bytepos - BUF_BEG_BYTE (b))
-			   : BUF_FETCH_BYTE (b, bytepos)));
+	   || CHAR_HEAD_P (rope_byte_at (buffer_rope_sync (b),
+					   bytepos - BUF_BEG_BYTE (b))));
 
   /* Section 490: with the rope mirror current, convert directly
      instead of scanning the gap.  */
