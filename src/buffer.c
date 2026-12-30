@@ -2149,6 +2149,54 @@ rope_from_buffer_range (struct buffer *b, ptrdiff_t cs, ptrdiff_t ce)
   return root;
 }
 
+/* Section 550: build a rope from NBYTES staged bytes of converted
+   buffer text (valid internal multibyte form when MB) without reading
+   the text window; each leaf holds at most rope_leaf_chars ()
+   characters.  */
+static Lisp_Object
+rope_from_bytes (const unsigned char *bytes, ptrdiff_t nbytes, bool mb)
+{
+  Lisp_Object root = Qnil;
+  ptrdiff_t leaf_chars = rope_leaf_chars ();
+  ptrdiff_t p = 0;
+
+  while (p < nbytes)
+    {
+      ptrdiff_t start = p;
+      Lisp_Object leaf;
+
+      if (mb)
+	{
+	  ptrdiff_t nchars = 0;
+
+	  while (p < nbytes && nchars < leaf_chars)
+	    {
+	      int len = multibyte_length (bytes + p, bytes + nbytes,
+					  true, true);
+	      eassert (len > 0);
+	      p += len;
+	      nchars++;
+	    }
+	  leaf = make_uninit_multibyte_string (nchars, p - start);
+	  memcpy (SDATA (leaf), bytes + start, p - start);
+	}
+      else
+	{
+	  ptrdiff_t n = min (leaf_chars, nbytes - p);
+
+	  leaf = make_uninit_string (n);
+	  memcpy (SDATA (leaf), bytes + p, n);
+	  p += n;
+	}
+
+      if (p < nbytes)
+	root = rope_join_raw (root, leaf);
+      else
+	root = rope_join (root, leaf);
+    }
+  return root;
+}
+
 /* Diagnostic counter: how many times a snapshot had to rebuild the
    rope from the gap buffer instead of reusing an incrementally updated
    one.  Exposed to Lisp so tests can prove the fast path is taken.
@@ -8475,7 +8523,6 @@ current buffer is cleared.  */)
   struct Lisp_Marker *tail, *markers;
 #endif
   Lisp_Object btail, other;
-  ptrdiff_t begv, zv;
   bool narrowed = (BEG != BEGV || Z != ZV);
   bool modified_p = !NILP (Fbuffer_modified_p (Qnil));
   Lisp_Object old_undo = BVAR (current_buffer, undo_list);
@@ -8487,14 +8534,100 @@ current buffer is cleared.  */)
   if (NILP (flag) == NILP (BVAR (current_buffer, enable_multibyte_characters)))
     return flag;
 
-  /* The rope's leaves are byte images captured under the old
-     multibyteness; rebuild on the next snapshot.  */
-  current_buffer->text->rope = Qnil;
-  current_buffer->text->rope_modiff = 0;
-  current_buffer->text->rope_pre_modiff = 0;
-  current_buffer->text->rope_edit_count = 0;
-  current_buffer->text->rope_valid = false;
-  current_buffer->text->rope_before_valid = false;
+  if (narrowed)
+    error ("Changing multibyteness in a narrowed buffer");
+
+  /* Section 550: capture the old text from the mirror before the
+     conversion replaces it; the loops below read this copy instead of
+     gap addresses.  */
+  Lisp_Object oldroot = buffer_rope_sync (current_buffer);
+  ptrdiff_t old_nbytes = rope_bytes (oldroot);
+  ptrdiff_t old_nchars = rope_chars (oldroot);
+  eassert (old_nchars == Z - BEG && old_nbytes == Z_BYTE - BEG_BYTE);
+  unsigned char *oldbytes = xmalloc (old_nbytes + 1);
+  if (old_nbytes > 0)
+    buffer_rope_copy_bytes (current_buffer, 0, old_nbytes, oldbytes);
+
+  bool new_multibyte = !NILP (flag);
+  ptrdiff_t max_bytes = old_nbytes + 1;
+  if (new_multibyte
+      && (ckd_mul (&max_bytes, old_nbytes, 2)
+	  || ckd_add (&max_bytes, max_bytes, 1)))
+    string_overflow ();
+  unsigned char *newbytes = xmalloc (max_bytes);
+  ptrdiff_t new_nbytes = 0, new_nchars = 0;
+
+  if (new_multibyte)
+    {
+      for (ptrdiff_t i = 0; i < old_nbytes; )
+	{
+	  unsigned char c = oldbytes[i];
+
+	  if (ASCII_CHAR_P (c))
+	    {
+	      newbytes[new_nbytes++] = c;
+	      i++;
+	      new_nchars++;
+	    }
+	  else if (EQ (flag, Qt))
+	    {
+	      int len = multibyte_length (oldbytes + i,
+					  oldbytes + old_nbytes,
+					  true, false);
+
+	      if (len > 0)
+		{
+		  memcpy (newbytes + new_nbytes, oldbytes + i, len);
+		  new_nbytes += len;
+		  i += len;
+		  new_nchars++;
+		}
+	      else
+		{
+		  new_nbytes += BYTE8_STRING (c, newbytes + new_nbytes);
+		  i++;
+		  new_nchars++;
+		}
+	    }
+	  else
+	    {
+	      new_nbytes += BYTE8_STRING (c, newbytes + new_nbytes);
+	      i++;
+	      new_nchars++;
+	    }
+	}
+    }
+  else
+    {
+      for (ptrdiff_t i = 0; i < old_nbytes; )
+	{
+	  unsigned char c = oldbytes[i];
+
+	  if (ASCII_CHAR_P (c))
+	    newbytes[new_nbytes++] = c, i++;
+	  else if (CHAR_BYTE8_HEAD_P (c))
+	    {
+	      eassert (i + 1 < old_nbytes);
+	      newbytes[new_nbytes++]
+		= 0x80 | ((c & 0x01) << 6) | (oldbytes[i + 1] & 0x3F);
+	      i += 2;
+	    }
+	  else
+	    {
+	      int bytes = BYTES_BY_CHAR_HEAD (c);
+	      eassert (i + bytes <= old_nbytes);
+	      memcpy (newbytes + new_nbytes, oldbytes + i, bytes);
+	      new_nbytes += bytes;
+	      i += bytes;
+	    }
+	}
+      new_nchars = new_nbytes;
+    }
+
+  /* Build the converted mirror now, from the staged bytes.  */
+  Lisp_Object newroot
+    = rope_from_bytes (newbytes, new_nbytes, new_multibyte);
+  xfree (newbytes);
 
   /* The carried syntax table is indexed by character positions, which
      the conversion below changes; drop it.  */
@@ -8507,25 +8640,27 @@ current buffer is cleared.  */)
   /* If the cached position is for this buffer, clear it out.  */
   clear_charpos_cache (current_buffer);
 
-  if (NILP (flag))
-    begv = BEGV_BYTE, zv = ZV_BYTE;
-  else
-    begv = BEGV, zv = ZV;
-
-  if (narrowed)
-    error ("Changing multibyteness in a narrowed buffer");
-
   invalidate_buffer_caches (current_buffer, BEGV, ZV);
 
   if (NILP (flag))
     {
-      ptrdiff_t pos, stop;
-      unsigned char *p;
+      ptrdiff_t pos = BEG;
+      ptrdiff_t i = 0;
 
       /* Do this first, so it can use CHAR_TO_BYTE
 	 to calculate the old correspondences.  */
       set_intervals_multibyte (false);
       set_overlays_multibyte (false);
+
+      /* Section 550: the leaves are images under the old multibyteness;
+	 the conversion updates the text window and installs the
+	 converted mirror below.  */
+      current_buffer->text->rope = Qnil;
+      current_buffer->text->rope_modiff = 0;
+      current_buffer->text->rope_pre_modiff = 0;
+      current_buffer->text->rope_edit_count = 0;
+      current_buffer->text->rope_valid = false;
+      current_buffer->text->rope_before_valid = false;
 
       bset_enable_multibyte_characters (current_buffer, Qnil);
 
@@ -8542,151 +8677,126 @@ current buffer is cleared.  */)
       END_DO_MARKERS;
 
       /* Convert multibyte form of 8-bit characters to unibyte.  */
-      pos = BEG;
-      stop = GPT;
-      p = BEG_ADDR;
-      while (1)
+      while (i < old_nbytes)
 	{
-	  if (pos == stop)
+	  unsigned char c = oldbytes[i];
+
+	  if (ASCII_CHAR_P (c))
+	    pos++, i++;
+	  else if (CHAR_BYTE8_HEAD_P (c))
 	    {
-	      if (pos == Z)
-		break;
-	      p = GAP_END_ADDR;
-	      stop = Z;
-	    }
-	  if (ASCII_CHAR_P (*p))
-	    p++, pos++;
-	  else if (CHAR_BYTE8_HEAD_P (*p))
-	    {
-	      int bytes, c = string_char_and_length (p, &bytes);
+	      eassert (i + 1 < old_nbytes);
 	      /* Delete all bytes for this 8-bit character but the
 		 last one, and change the last one to the character
 		 code.  */
-	      bytes--;
-	      del_range_2 (pos, pos, pos + bytes, pos + bytes, 0);
-	      p = GAP_END_ADDR;
-	      *p++ = c;
+	      del_range_2 (pos, pos, pos + 1, pos + 1, 0);
+	      set_buffer_byte (pos, 0x80 | ((c & 0x01) << 6)
+				    | (oldbytes[i + 1] & 0x3F));
 	      pos++;
-	      if (begv > pos)
-		begv -= bytes;
-	      if (zv > pos)
-		zv -= bytes;
-	      stop = Z;
+	      i += 2;
 	    }
 	  else
 	    {
-	      int bytes = BYTES_BY_CHAR_HEAD (*p);
-	      p += bytes, pos += bytes;
+	      int bytes = BYTES_BY_CHAR_HEAD (c);
+	      eassert (i + bytes <= old_nbytes);
+	      pos += bytes;
+	      i += bytes;
 	    }
 	}
+
+      /* Section 550: install the converted mirror so later readers do
+	 not rebuild it from the window.  */
+      current_buffer->text->rope = newroot;
+      current_buffer->text->rope_modiff = current_buffer->text->chars_modiff;
+      current_buffer->text->rope_pre_modiff = 0;
+      current_buffer->text->rope_edit_count = 0;
+      current_buffer->text->rope_valid = true;
+      current_buffer->text->rope_before_valid = false;
     }
   else
     {
       ptrdiff_t pt = PT;
-      ptrdiff_t pos, stop;
-      unsigned char *p, *pend;
+      ptrdiff_t pos = BEG;
+      ptrdiff_t i = 0;
 
-      /* Be sure not to have a multibyte sequence striding over the GAP.
-	 Ex: We change this: "...abc\302 _GAP_ \241def..."
-	     to: "...abc _GAP_ \302\241def..."  */
-
-      if (EQ (flag, Qt)
-	  && GPT_BYTE > 1 && GPT_BYTE < Z_BYTE
-	  && ! CHAR_HEAD_P (*(GAP_END_ADDR)))
-	{
-	  unsigned char *q = GPT_ADDR - 1;
-
-	  while (! CHAR_HEAD_P (*q) && q > BEG_ADDR) q--;
-	  if (LEADING_CODE_P (*q))
-	    {
-	      ptrdiff_t new_gpt = GPT_BYTE - (GPT_ADDR - q);
-
-	      move_gap_both (new_gpt, new_gpt);
-	    }
-	}
+      /* Section 550: the leaves are images under the old multibyteness;
+	 the conversion updates the text window and installs the
+	 converted mirror below.  */
+      current_buffer->text->rope = Qnil;
+      current_buffer->text->rope_modiff = 0;
+      current_buffer->text->rope_pre_modiff = 0;
+      current_buffer->text->rope_edit_count = 0;
+      current_buffer->text->rope_valid = false;
+      current_buffer->text->rope_before_valid = false;
 
       /* Make the buffer contents valid as multibyte by converting
-	 8-bit characters to multibyte form.  */
-      pos = BEG;
-      stop = GPT;
-      p = BEG_ADDR;
-      pend = GPT_ADDR;
-      while (1)
+	 8-bit characters to multibyte form.  The staged bytes are
+	 contiguous, so a sequence is seen whole without moving the
+	 gap out of it first.  */
+      while (i < old_nbytes)
 	{
+	  unsigned char c = oldbytes[i];
 	  int bytes;
 
-	  if (pos == stop)
-	    {
-	      if (pos == Z)
-		break;
-	      p = GAP_END_ADDR;
-	      pend = Z_ADDR;
-	      stop = Z;
-	    }
-
-	  if (ASCII_CHAR_P (*p))
-	    p++, pos++;
+	  if (ASCII_CHAR_P (c))
+	    pos++, i++;
 	  else if (EQ (flag, Qt)
-		   && 0 < (bytes = multibyte_length (p, pend, true, false)))
-	    p += bytes, pos += bytes;
+		   && 0 < (bytes = multibyte_length (oldbytes + i,
+						     oldbytes + old_nbytes,
+						     true, false)))
+	    pos += bytes, i += bytes;
 	  else
 	    {
 	      unsigned char tmp[MAX_MULTIBYTE_LENGTH];
-	      int c;
+	      int ch = BYTE8_TO_CHAR (c);
 
-	      c = BYTE8_TO_CHAR (*p);
-	      bytes = CHAR_STRING (c, tmp);
-	      *p = tmp[0];
+	      bytes = CHAR_STRING (ch, tmp);
+	      set_buffer_byte (pos, tmp[0]);
 	      TEMP_SET_PT_BOTH (pos + 1, pos + 1);
 	      bytes--;
 	      insert_1_both ((char *) tmp + 1, bytes, bytes, 1, 0, 0);
 	      /* Now the gap is after the just inserted data.  */
 	      pos = GPT;
-	      p = GAP_END_ADDR;
-	      if (pos <= begv)
-		begv += bytes;
-	      if (pos <= zv)
-		zv += bytes;
+	      i++;
 	      if (pos <= pt)
 		pt += bytes;
-	      pend = Z_ADDR;
-	      stop = Z;
 	    }
 	}
 
       if (pt != PT)
 	TEMP_SET_PT (pt);
 
-      /* Do this first, so that chars_in_text asks the right question.
-	 set_intervals_multibyte needs it too.  */
+      /* Do this first, so that the position conversions below ask the
+	 right question.  set_intervals_multibyte needs it too.  */
       bset_enable_multibyte_characters (current_buffer, Qt);
 
-      GPT_BYTE = advance_to_char_boundary (GPT_BYTE);
-      GPT = chars_in_text (BEG_ADDR, GPT_BYTE - BEG_BYTE) + BEG;
+      /* Section 550: install the converted mirror before the
+	 character-position bookkeeping, so BYTE_AT_BYTEPOS and
+	 BYTE_TO_CHAR read the converted rope and never the gap.  */
+      Z = BEG + new_nchars;
+      Z_BYTE = BEG_BYTE + new_nbytes;
+      current_buffer->text->rope = newroot;
+      current_buffer->text->rope_modiff = current_buffer->text->chars_modiff;
+      current_buffer->text->rope_pre_modiff = 0;
+      current_buffer->text->rope_edit_count = 0;
+      current_buffer->text->rope_valid = true;
+      current_buffer->text->rope_before_valid = false;
 
-      Z = chars_in_text (GAP_END_ADDR, Z_BYTE - GPT_BYTE) + GPT;
+      GPT_BYTE = advance_to_char_boundary (GPT_BYTE);
+      GPT = BEG + rope_byte_to_char (newroot, GPT_BYTE - BEG_BYTE);
 
       BEGV_BYTE = advance_to_char_boundary (BEGV_BYTE);
-      if (BEGV_BYTE > GPT_BYTE)
-	BEGV = chars_in_text (GAP_END_ADDR, BEGV_BYTE - GPT_BYTE) + GPT;
-      else
-	BEGV = chars_in_text (BEG_ADDR, BEGV_BYTE - BEG_BYTE) + BEG;
+      BEGV = BEG + rope_byte_to_char (newroot, BEGV_BYTE - BEG_BYTE);
 
       ZV_BYTE = advance_to_char_boundary (ZV_BYTE);
-      if (ZV_BYTE > GPT_BYTE)
-	ZV = chars_in_text (GAP_END_ADDR, ZV_BYTE - GPT_BYTE) + GPT;
-      else
-	ZV = chars_in_text (BEG_ADDR, ZV_BYTE - BEG_BYTE) + BEG;
+      ZV = BEG + rope_byte_to_char (newroot, ZV_BYTE - BEG_BYTE);
 
       {
 	ptrdiff_t byte = advance_to_char_boundary (PT_BYTE);
-	ptrdiff_t position;
 
-	if (byte > GPT_BYTE)
-	  position = chars_in_text (GAP_END_ADDR, byte - GPT_BYTE) + GPT;
-	else
-	  position = chars_in_text (BEG_ADDR, byte - BEG_BYTE) + BEG;
-	TEMP_SET_PT_BOTH (position, byte);
+	TEMP_SET_PT_BOTH (BEG + rope_byte_to_char (newroot,
+						    byte - BEG_BYTE),
+			  byte);
       }
 
 #ifdef HAVE_MPS
@@ -8729,6 +8839,8 @@ current buffer is cleared.  */)
       set_intervals_multibyte (true);
       set_overlays_multibyte (true);
     }
+
+  xfree (oldbytes);
 
   if (!EQ (old_undo, Qt))
     {

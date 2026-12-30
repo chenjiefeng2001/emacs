@@ -1364,6 +1364,18 @@ insert_from_gap_source (ptrdiff_t nchars, ptrdiff_t nbytes,
   memcpy (GPT_ADDR, src, nbytes);
   insert_from_gap (nchars, nbytes, false, before_markers);
 }
+
+/* Section 550: overwrite the byte at BYTEPOS of the current buffer's
+   text in place.  set-buffer-multibyte drops the mirror and does its
+   own modiff, marker, interval and rope bookkeeping around the old
+   byte writes; this routes the one-byte write through the text window
+   so the caller keeps no gap address.  */
+void
+set_buffer_byte (ptrdiff_t bytepos, unsigned char byte)
+{
+  eassert (BEG_BYTE <= bytepos && bytepos < Z_BYTE);
+  *BYTE_POS_ADDR (bytepos) = byte;
+}
 
 /* Insert text from BUF, NCHARS characters starting at CHARPOS, into the
    current buffer.  If the text in BUF has properties, they are absorbed

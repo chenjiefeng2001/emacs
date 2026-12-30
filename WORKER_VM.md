@@ -21328,3 +21328,75 @@ BUF_CHAR_ADDRESS, CHAR_POS_ADDR, PT_ADDR, ZV_ADDR, Z_ADDR, FETCH_BYTE
 and FETCH_CHAR finds no use in coding.c code.
 
 Files: src/coding.c.
+
+### 550. set-buffer-multibyte via staged bytes and the rope (2026-12-30)
+
+set-buffer-multibyte walked the text with BEG_ADDR, GPT_ADDR,
+GAP_END_ADDR and Z_ADDR, wrote single bytes directly into the gap
+window and never asked the mirror; it dropped the rope and let the
+next snapshot rebuild it.  It now reads and writes no gap address:
+
+- At entry (after the indirect-buffer and no-op returns, and with the
+  narrowed check moved ahead of every state change so a rejected call
+  leaves the buffer untouched), buffer_rope_sync captures a current
+  mirror, buffer_rope_copy_bytes copies its bytes into a malloc span,
+  and the conversion to the new representation runs entirely on that
+  span: to unibyte, each raw byte8 character (head 0xC0/0xC1) collapses
+  to its single raw byte 0x80 | ((head & 1) << 6) | (cont & 0x3F) and
+  all other bytes are copied; to multibyte, for flag t valid
+  multibyte_length sequences are kept and other non-ASCII bytes become
+  BYTE8_STRING forms, while flag `to` converts every non-ASCII byte.
+  The converted bytes build the new rope with rope_from_bytes, a helper
+  that chunks staged bytes into unibyte or multibyte leaves without
+  reading the buffer.  The dead begv/zv locals and the pre-scan that
+  moved the gap out of a multibyte sequence are gone: the staged span
+  is contiguous, so a sequence is seen whole.
+- The old mutation order is preserved so modiff, markers, intervals and
+  overlays adjust identically: the same del_range_2 and insert_1_both
+  calls run at the same positions, but the loop scans the staged bytes
+  and the two direct byte writes go through a new engine helper,
+  set_buffer_byte (insdel.c, declared in lisp.h), which stores one byte
+  at a byte position without touching counters, markers, intervals or
+  the rope.  The mask filter treats its leading-dereference line as a
+  comment, so the census rows for insdel.c stay at 48.
+- The converted rope is installed before any reader needs it: in the
+  unibyte branch after the deletion loop, and in the multibyte branch
+  after the flag and Z/Z_BYTE are set, before the character-position
+  bookkeeping.  The old chars_in_text splits over BEG_ADDR/GAP_END_ADDR
+  become rope_byte_to_char on the new root, and advance_to_char_boundary,
+  BYTE_TO_CHAR and set_intervals_multibyte read the converted mirror
+  rather than the gap.  The A/B caught one bug in the first version:
+  both byte8 decodes were missing the implicit 0x80 bit, so raw bytes
+  0x80, 0xC0, 0xFF became 0x00, 0x40, 0x7F; fixed before the final run.
+
+Differential: one build tree at HEAD (section 549) against the working
+tree (section 550).  probe550.el prints 125 states plus DONE: unibyte
+sources (ASCII, high bytes, valid UTF-8, mixed invalid bytes, C0/C1
+sequences) toggled with t and `to` at start, middle and end of point,
+each followed by a post-edit state; multibyte sources (ASCII, mixed
+characters, mixed raw byte8, all raw byte8) toggled nil then t then
+`to`; markers at every position of both insertion types, overlays and
+text properties before both directions; empty buffers; undo lists with
+a prior insertion; and the narrowed error.  probe549.el repeats the
+coding matrix (240 lines).  Both probes are byte-identical, 0
+differences, and write no stderr; the working build was restored.
+
+Verified: /home/chenjiefeng/emacs-s3 (MPS Checking) make is green with
+no new warnings in buffer.c or insdel.c (the old pre-existing buffer.c
+redundant-redeclaration and signedness warnings remain at their new
+line numbers); buffer.c, insdel.c and lisp.h compile under MPS, the
+classic-GC config.h and -DBYTE_COMBINING_DEBUG, 6 of 6 with no
+warnings; the struct checks pass 3 of 3 with no pin changes
+(coding_system 4573DFA08C, buffer_text CE4B75FBAB); ERT fileio 19 of
+23 expected with 0 unexpected and 4 skipped, coding 9 of 9, json 28 of
+28, thread 58 of 58; the extra Lisp suites are simple 51 of 54 with
+three skipped, subr 86 of 87 and emacs-lisp syntax 27 of 27; the
+section 525 batch 12 of 12 (buffer-tests 443 of 444 with one skipped,
+marker-tests 4 of 4); a 30 s soak reports 47563 operations, bad=0;
+bench 528 15 of 15 and bench 529 7 of 7, bad=0; the section 540 GC
+decode stress passes 200 decodes, bad=0.  The gap census falls from
+87 to 68 (buffer.c 28 to 9; the rest is the mirror builder, the text
+allocation sites and prose).  set-buffer-multibyte no longer reads or
+writes the gap window.
+
+Files: src/buffer.c, src/insdel.c, src/lisp.h.
