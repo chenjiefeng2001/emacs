@@ -21775,3 +21775,61 @@ chars, point 12345, prefix aPREFIXaaaa.  The 72 h soak must still be
 rerun after this fix.
 
 Files: src/igc.c, src/lisp.h, src/sysdep.c.
+
+### 558. S4 prerequisite: remaining gap sites audited and counted (2026-12-31)
+
+The section 556 census left 33 code matches (21 insdel, 12 buffer)
+after excluding four prose comments in syntax/search/indent/editfns.
+A comment-aware recount shows the real split is 22 insdel and 11
+buffer = 33 code sites.  The old grep filter dropped deref lines that
+start with `*` and kept two block-comment continuation lines, so the
+total happened to stay at 33 while moving one site between files.
+
+insdel.c (22): gap_left/gap_right 4 (memmove and anchor); make_gap 8
+(both grow and shrink arms, including Z_ADDR anchors); the
+insert_from_source_into_window helper 2; set_buffer_byte 1 (the
+window cache patch after its rope splice); replace_range 2;
+replace_range_2 2; del_range_2 1 (anchor clamp); and
+prepare_to_modify_buffer_1 2 (the BEG_ADDR pdumper COW check).  Only
+the last is not a window mechanism dependency: when beg disappears
+S4.2 must detect dumped text from the rope or its dump flag instead.
+
+buffer.c (11): five uses in buffer initialization (allocate the
+20-byte default gap, BEG_ADDR allocation check, anchor write);
+buffer_rope_fill_text 1 (dump restore gap geometry); compact_buffer
+2 (shrink via make_gap_1); enlarge_buffer_text 2 (window allocation
+size and BEG_ADDR assignment); free_buffer_text 1 (BEG_ADDR clear).
+Buffer.h still routes BYTE_POS_ADDR/BUF_BYTE_ADDRESS through
+buffer_window_ensure_byte, but every in-tree reader is rope-based.
+make_gap has only one caller, make_gap_1, and that only from
+compact_buffer's shrink path; insdel writes use the window reserve or
+refill directly.
+
+Temporary build-tree counters (no repository source edit) measured
+calls to buffer_window_ensure_byte, buffer_window_refill, make_gap,
+gap_left and gap_right.  Format: ensure/refill/make_gap/left/right.
+
+  probe556        0 / 286   / 2  / 13     / 256012
+  probe549        0 / 73    / 0  / 50     / 11
+  probe550        0 / 135   / 0  / 80     / 231
+  probe551        0 / 26    / 0  / 30     / 36
+  gc540           0 / 9871  / 2  / 4      / 5
+  30 s soak       0 / 147   / 3  / 708629 / 534940
+  49 suites (58p) 0 / 7563  / 56 / 20116  / 16277
+  bench528+529    0 / 3132  / 9  / 4161   / 4169
+  (22 processes)
+
+ensure_byte is zero in every workload, including all 49 suites and
+both bench sets, so the legacy refill hook can go at once.  make_gap
+is never reached by an edit path; every hit is compact_buffer's
+periodic shrink (also explains zero in probe549/550/551, where the
+shrink threshold is not crossed).  gap_left/gap_right stay hot in
+large-edit probe556 and the soak, and refill is hot in gc540 and the
+suites, so S4.1 removes the movement/reserve logic rather than merely
+short-circuiting the refill.
+
+The temporary instrumentation was removed and the build tree rebuilt
+clean (no S4_COUNTERS string in the binary; make green).  The
+repository tree had no source changes in this slice.
+
+Files: none (audit and measurement record).
