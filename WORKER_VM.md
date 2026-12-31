@@ -22151,3 +22151,27 @@ completed GUI runs.
 The 72 h soak has not been run/verified yet; no verdict exists.
 
 Files: none (verification record).
+
+### 566. Long soak: 72 h run launched on frozen S4+markers binary (2026-12-31)
+
+A fresh 72 h soak was started at 2026-12-31T15:24:52+08:00 on a frozen
+copy of the current MPS Checking binary, not on the mutable build tree.
+The frozen artifact is /home/chenjiefeng/emacs-soak72/src/emacs (sha256
+9284082e3e98ed446a3daf1ccb02bcebd1a5c8dc4d0a263588e72c67e5148fec) with
+its emacs.pdmp (sha256
+b604e8b795baf674d826532b2ffa47b47fad316ce26fde072c11a63b85efc5a0), copied
+lisp/etc trees, and a fixed runner /home/chenjiefeng/emacs-soak72/
+run_soak72.sh.  The run uses CRDT_SOAK_SECONDS=259200,
+CRDT_SOAK_LOG=/home/chenjiefeng/modlogs389/soak_s4_72h_summary.log,
+taskset -c 4, and commit 1cb8f9096cb as recorded by the wrapper.  A 3 s
+smoke on the frozen copy passed bad=0 (18170 ops) before launch.
+
+Logs: /home/chenjiefeng/modlogs389/soak_s4_72h_wrapper.log (start/pid
+and eventual end/rc), soak_s4_72h_stdout.log, soak_s4_72h_stderr.log,
+soak_s4_72h_summary.log, and soak_s4_72h_monitor.log (60 s RSS/fd
+heartbeat).  At launch the process is alive (pid 349, wrapper start
+recorded); the run is in progress.  No verdict exists yet, the due time
+is about 2027-01-03T15:24:52+08:00, and S6-S8 remain deferred until
+definitions are provided or the soak finishes.
+
+Files: none (verification record).
