@@ -22175,3 +22175,190 @@ is about 2027-01-03T15:24:52+08:00, and S6-S8 remain deferred until
 definitions are provided or the soak finishes.
 
 Files: none (verification record).
+
+### 567. Stage zero: soak restart and marker probe (2026-12-31)
+
+The first 72 h attempt (§566) was started at 15:24:52 on the frozen
+artifact, with monitor heartbeats through 20:07:58 (281 samples,
+4 h 43 min, rss_kb 249716 and fds 4 at the end).  There is no wrapper
+end/rc line, no stderr abort and no lockix assertion.  The WSL VM was
+restarted at 20:36:39 (new boot, uptime -s), so the detached process
+was lost to the WSL idle shutdown rather than to an Emacs failure.  Its
+logs are preserved as soak_s4_72h_*_attempt1.log; no soak verdict is
+claimed.
+
+Attempt 2 was started at 2026-12-31T20:38:12+08:00 on the same frozen
+artifact (/home/chenjiefeng/emacs-soak72, binary sha256
+9284082e3e98ed446a3daf1ccb02bcebd1a5c8dc4d0a263588e72c67e5148fec, pdmp
+b604e8b795baf674d826532b2ffa47b47fad316ce26fde072c11a63b85efc5a0), now
+with an attached foreground WSL shell holding the VM alive for the
+duration.  The wrapper records commit 181a81ac42a, pid 348, and
+monitors RSS/fd every 60 s under /home/chenjiefeng/modlogs389/
+soak_s4_72h_*.log; due time is 2027-01-03T20:38:12+08:00.
+The frozen directory must stay untouched until the gate is read.
+
+Marker high-cardinality probe (before deciding on an index tree): MPS
+Checking /home/chenjiefeng/emacs-s3 binary, a 196108-byte ASCII buffer,
+1000 alternating insert/delete edits at random positions, undo off,
+taskset -c 4, no forced GC inside the loop, markers spread across the
+buffer with alternating insertion types.  Medians over the 1000 edits:
+
+  markers  total_ms  median_us  p95_us   p99_us   max_ms
+  0        97.3      26.5       74.4     117.3    30.6
+  1000     107.7     31.0       57.0     160.9    20.2
+  10000    229.7     83.0       154.7    300.4    32.8
+  50000    763.3     330.9      674.3    20502    22.2
+
+The marker walk costs about 6-8 ns per marker per edit; 10k markers
+add ~0.06 ms median per edit and 50k stay under 0.7 ms p95.  The rare
+20-30 ms maxima also appear with zero markers (collector/scheduling
+noise), so no marker block/interval index slice is added now; revisit
+only if workloads exceed ~100k markers or multi-writer edit rates
+make it material.
+
+S6-S8 are recorded as design sections 568-570; no S6 code starts before
+the 2027-01-03 soak gate is adjudicated.
+
+Files: none (verification record).
+
+### 568. S6 design: multi-writer, transactions, workers (2026-12-31)
+
+Status: design recorded 2026-12-31; implementation is gated on the
+2027-01-03 72 h soak verdict and the stage-zero checks in §566-567.
+S4 made buffer updates immutable rope roots; S6 opens multiple writers
+and moves heavy work off the main loop without weakening UI safety.
+
+Invariants:
+- I5 single-owner mutability.  Every struct buffer carries owner_vm
+  (main UI VM by default).  At most one VM may execute insdel/splice/
+  property/marker writes on a buffer at a time; a non-owner write in a
+  Checking build trips eassert, or the call is delegated to the owner
+  through a channel.
+- I6 atomic immutable publication.  Each commit publishes
+  published_view = (rope_root, Z, Z_BYTE, modiff) atomically; the root
+  is MPS-rooted or ARC-protected.  Read-only consumers (redisplay,
+  treesit, search, eglot sync) read only published_view, lock-free,
+  and always observe a consistent full text.
+- I7 interactive handoff.  Focused/window-input buffers belong to the
+  main thread.  When the user enters a buffer held by a background
+  worker, a lightweight handshake drains in-flight worker writes,
+  aligns published_view with point/markers, then transfers owner_vm
+  back to main.
+- I8 transaction/cancel boundary.  Cross-buffer speculative edits live
+  only on isolated branch roots; a failed validation or C-g discards
+  the whole group and leaves real buffers untouched.
+
+Slices and gates:
+- S6.1 owner_vm + published_view infrastructure: add owner_vm and the
+  atomic published-view slot to struct buffer/buffer_text, update
+  pdumper/igc struct pins (MPS and classic), add Checking write-owner
+  assertions to the S4 write primitives, expose
+  buffer-transfer-ownership and a direct background-buffer write path.
+  Gate: 4 workers concurrently direct-write private large buffers
+  (*worker-out*/*compilation*) while main types at 60 Hz and displays
+  two worker buffers split; stable UI p99, zero tearing, zero
+  write-owner eassert, 49 suites green under MPS Checking.
+- S6.2 treesit incremental parsing + eglot JSON-RPC in workers: add a
+  bounded multi-hunk tree diff between consecutive published_views and
+  feed compact differences as TSInputEdit to a worker-private TSParser
+  (one parser per worker, never shared); move eglot JSON decoding,
+  completion sorting and diagnostics to workers, returning
+  source_modiff for main-thread validation and Generation debounce,
+  with C-g cancellation tokens.  Gate: 100k-line code under rapid
+  editing with treesit highlight plus simulated high-rate LSP
+  diagnostics; compare against all-main-thread baseline for p99
+  reduction and zero misplaced highlighting.
+- S6.3 workspace-tx cross-buffer speculative branches: exploit O(1)
+  derived persistent rope vintage to let a sandbox worker refactor
+  multiple buffers on branches; after syntax/validation passes, merge
+  the buffer group atomically into the real set; failure or C-g
+  discards the group.
+- S6.4 CRDT production closure: connect the existing egwalk + merge
+  replay-ring system, add watermark stable-frontier compaction (fold
+  history before the all-confirmed frontier into a rope baseline
+  snapshot to bound long-session memory), and concurrent-merge
+  interaction (use §564 charpos-only marker insertion-type to shift
+  point/selections, keep local buffer-undo-list isolated, trigger
+  local jit-lock invalidation only for changed hunks).
+
+Files: none (design record).
+
+### 569. S7 definition: frozen-rope scene and GPU render thread (design)
+
+Status: design recorded 2026-12-31; implementation follows S6 and a
+passing soak gate.  S4 removed the gap, S5 proved GTK3/Xvfb GUI, and
+S6 supplies published_view, making the split of layout from
+rasterization/VSync possible.
+
+Invariants:
+- I9 snapshot-frozen layout.  Each redisplay takes one immutable tuple
+  (published_view, interval_snapshot, overlay_itree_snapshot,
+  frame_geometry) for the visible windows; the text-layout path reads
+  no mutable buffer state.
+- I10 event-loop/raster isolation.  The main input loop (keyboard.c,
+  process.c) never blocks in Cairo/Wayland/AppKit/X11 rasterization,
+  image decode or VSync waiting; it emits immutable scene
+  descriptions to a lock-free double-buffered queue.
+
+Slices and gates:
+- S7.1 Display Scene backend extraction (same-thread equivalence
+  first): preserve all xdisp.c Elisp display semantics (do not rewrite
+  front-end layout rules); pre-evaluate legacy hooks such as mode-line
+  :eval before the frame and cache them; collapse xdisp drawing output
+  into an immutable Display Scene (glyph quads, glyph atlas IDs,
+  cursor/selection geometry, smooth-scroll targets, embedded image
+  handles), unified with §383 bidirectional scene anchors
+  (byte->node / node->char).  Gate: using /home/chenjiefeng/emacs-gui
+  (GTK3 + Xvfb), compare synchronous scene rendering against direct
+  GTK3 drawing for pixel/text equivalence; xdisp-tests 11/11,
+  xfaces-tests 4/4 and font-tests 2/2 stay green.
+- S7.2 independent GPU Render Thread + parallel window layout: run a
+  separate render thread consuming Display Scenes through a lock-free
+  double buffer (Vulkan/Metal/OpenGL ES backends; keep --without-gpu
+  and -nw TTY fallbacks), owning glyph-atlas rasterization, 4K
+  image/SVG hardware decode/upload, 120 Hz subpixel smooth-scroll
+  interpolation and VSync sync; for complex split layouts, distribute
+  frozen-snapshot line-breaking and glyph-row computation to layout
+  workers.  Gate: 4K multi-split continuous 120 Hz scrolling while
+  background workers refresh *compilation* and treesit highlighting;
+  verify main-thread keypress-to-visible latency is not dragged by
+  render frame rate.
+
+Files: none (design record).
+
+### 570. S8 definition: concurrent language, sandbox, daemon 2.0, execution
+
+Status: design recorded 2026-12-31; implementation follows stable S6
+and S7.  Four slices complete the generation:
+
+- S8.1 bytecode native structured concurrency (src/bytecode.c): provide
+  VM-native suspendable frames and task scopes (with-task-scope, async,
+  await); bind spawned worker task trees to parent scope/buffer/window
+  so C-g and kill-buffer propagate cancellation down the tree.
+- S8.2 capability sandbox and native-extension isolation: apply a
+  permission mask to struct emacs_vm_ctx (file writes, subprocesses,
+  network, unauthorized buffer access) so MCP/AI agents and
+  semi-trusted scripts run confined; give heavy native extensions an
+  independent memory-domain / Wasm Component isolation ABI that only
+  reads snapshot pages and submits validated Patch/Scene updates,
+  containing extension segfaults away from the main process.
+- S8.3 Daemon 2.0 Display Scene delta protocol and Merkle Rope: using
+  serializable S7 Display Scenes, decouple Emacs Core into a headless
+  concurrent server; local clients, Kitty-protocol terminals and SSH
+  remote thin clients subscribe to incremental Scene diffs; where
+  remote collaboration/cache requires it, attach lightweight content
+  fingerprints (Merkle SumTree) to the persistent rope and sync by hash
+  differences instead of high-latency TRAMP.
+- S8.4 execution-layer empirical optimization and time-travel
+  debugging: on profiles from the complete S4-S7 stack evaluate a
+  built-in lightweight Tier-1 JIT (copy-and-patch or Cranelift backend)
+  to remove system libgccjit version coupling; wire the existing causal
+  replay ring and merge primitives into the crash watchdog and an
+  interactive reverse-step inspector.
+
+Each S8 slice follows the standing per-slice gates: one verified slice
+at a time, MPS and classic Checking builds, struct pins, suites,
+probes/benches, and no completion claim without a soak verdict where a
+soak gate applies.
+
+Files: none (design record).
