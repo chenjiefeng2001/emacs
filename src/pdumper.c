@@ -2238,7 +2238,7 @@ dump_string (struct dump_context *ctx, const struct Lisp_String *string)
 static dump_off
 dump_marker (struct dump_context *ctx, const struct Lisp_Marker *marker)
 {
-#if CHECK_STRUCTS && !defined HASH_Lisp_Marker_123009D29E
+#if CHECK_STRUCTS && !defined HASH_Lisp_Marker_31663891B0
 # error "Lisp_Marker changed. See CHECK_STRUCTS comment in config.h."
 #endif
 
@@ -2257,7 +2257,6 @@ dump_marker (struct dump_context *ctx, const struct Lisp_Marker *marker)
       DUMP_FIELD_COPY (out, marker, slot);
 #endif
       DUMP_FIELD_COPY (out, marker, charpos);
-      DUMP_FIELD_COPY (out, marker, bytepos);
     }
   return finish_dump_pvec (ctx, &out->header);
 }

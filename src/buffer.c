@@ -742,8 +742,7 @@ clone_per_buffer_values (struct buffer *from, struct buffer *to)
 	{
 	  struct Lisp_Marker *m = XMARKER (obj);
 
-	  obj = build_marker (to, m->charpos,
-			      buf_charpos_to_bytepos (to, m->charpos));
+	  obj = build_marker (to, m->charpos);
 	  XMARKER (obj)->insertion_type = m->insertion_type;
 	}
 
@@ -774,9 +773,9 @@ record_buffer_markers (struct buffer *b)
       eassert (!NILP (BVAR (b, zv_marker)));
 
       XSETBUFFER (buffer, b);
-      set_marker_both (BVAR (b, pt_marker), buffer, b->pt, b->pt_byte);
-      set_marker_both (BVAR (b, begv_marker), buffer, b->begv, b->begv_byte);
-      set_marker_both (BVAR (b, zv_marker), buffer, b->zv, b->zv_byte);
+      set_marker_both (BVAR (b, pt_marker), buffer, b->pt);
+      set_marker_both (BVAR (b, begv_marker), buffer, b->begv);
+      set_marker_both (BVAR (b, zv_marker), buffer, b->zv);
     }
 }
 
@@ -916,16 +915,13 @@ Interactively, CLONE and INHIBIT-BUFFER-HOOKS are nil.  */)
       eassert (NILP (BVAR (b->base_buffer, zv_marker)));
 
       bset_pt_marker (b->base_buffer,
-		      build_marker (b->base_buffer, b->base_buffer->pt,
-				    b->base_buffer->pt_byte));
+		      build_marker (b->base_buffer, b->base_buffer->pt));
 
       bset_begv_marker (b->base_buffer,
-			build_marker (b->base_buffer, b->base_buffer->begv,
-				      b->base_buffer->begv_byte));
+			build_marker (b->base_buffer, b->base_buffer->begv));
 
       bset_zv_marker (b->base_buffer,
-		      build_marker (b->base_buffer, b->base_buffer->zv,
-				    b->base_buffer->zv_byte));
+		      build_marker (b->base_buffer, b->base_buffer->zv));
 
       XMARKER (BVAR (b->base_buffer, zv_marker))->insertion_type = 1;
     }
@@ -933,9 +929,9 @@ Interactively, CLONE and INHIBIT-BUFFER-HOOKS are nil.  */)
   if (NILP (clone))
     {
       /* Give the indirect buffer markers for its narrowing.  */
-      bset_pt_marker (b, build_marker (b, b->pt, b->pt_byte));
-      bset_begv_marker (b, build_marker (b, b->begv, b->begv_byte));
-      bset_zv_marker (b, build_marker (b, b->zv, b->zv_byte));
+      bset_pt_marker (b, build_marker (b, b->pt));
+      bset_begv_marker (b, build_marker (b, b->begv));
+      bset_zv_marker (b, build_marker (b, b->zv));
       XMARKER (BVAR (b, zv_marker))->insertion_type = 1;
     }
   else
@@ -8372,14 +8368,6 @@ current buffer is cleared.  */)
 
   invalidate_buffer_caches (current_buffer, BEGV, ZV);
 
-  /* The multibyte conversion below may need each marker's current byte
-     position before the rope and multibyte flag change.  */
-  DO_MARKERS (current_buffer, tail)
-    {
-      tail->bytepos = buf_charpos_to_bytepos (current_buffer, tail->charpos);
-    }
-  END_DO_MARKERS;
-
   if (NILP (flag))
     {
       ptrdiff_t pos = BEG;
@@ -8389,6 +8377,15 @@ current buffer is cleared.  */)
 	 to calculate the old correspondences.  */
       set_intervals_multibyte (false);
       set_overlays_multibyte (false);
+
+      /* Map marker character positions to the old multibyte byte
+	 offsets before installing the unibyte interpretation.  */
+      DO_MARKERS (current_buffer, tail)
+	{
+	  tail->charpos = buf_charpos_to_bytepos (current_buffer,
+						  tail->charpos);
+	}
+      END_DO_MARKERS;
 
       /* Section 556: install the unibyte interpretation of the old
 	 bytes before the loop's deletions and byte patches run.  */
@@ -8406,12 +8403,6 @@ current buffer is cleared.  */)
       BEGV = BEGV_BYTE;
       ZV = ZV_BYTE;
       TEMP_SET_PT_BOTH (PT_BYTE, PT_BYTE);
-
-      DO_MARKERS (current_buffer, tail)
-	{
-	  tail->charpos = tail->bytepos;
-	}
-      END_DO_MARKERS;
 
       /* Convert multibyte form of 8-bit characters to unibyte.  */
       while (i < old_nbytes)
@@ -8543,7 +8534,6 @@ current buffer is cleared.  */)
 	     character boundary and convert back.  */
 	  ptrdiff_t byte = advance_to_char_boundary (tail->charpos);
 	  tail->charpos = BYTE_TO_CHAR (byte);
-	  tail->bytepos = byte;
 	}
       END_DO_MARKERS;
 

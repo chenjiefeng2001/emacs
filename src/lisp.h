@@ -3326,11 +3326,8 @@ struct Lisp_Marker
 #endif
 
   ptrdiff_t charpos;
-  /* This is a cached byte position, set when the marker is created or
-     placed but not maintained by edit-time marker adjustment.  Derive
-     byte positions with marker_byte_position / buf_charpos_to_bytepos;
-     this field is removed by the next marker slice.  */
-  ptrdiff_t bytepos;
+  /* Byte positions are derived from charpos through the rope
+     (marker_byte_position / buf_charpos_to_bytepos).  */
 
 # ifdef HAVE_MPS
   /* If in a buffer's marker vector, this is the index where it is
@@ -5743,10 +5740,10 @@ extern ptrdiff_t buf_bytepos_to_charpos (struct buffer *, ptrdiff_t);
 extern void detach_marker (Lisp_Object);
 extern void unchain_marker (struct Lisp_Marker *);
 extern Lisp_Object set_marker_restricted (Lisp_Object, Lisp_Object, Lisp_Object);
-extern Lisp_Object set_marker_both (Lisp_Object, Lisp_Object, ptrdiff_t, ptrdiff_t);
+extern Lisp_Object set_marker_both (Lisp_Object, Lisp_Object, ptrdiff_t);
 extern Lisp_Object set_marker_restricted_both (Lisp_Object, Lisp_Object,
-                                               ptrdiff_t, ptrdiff_t);
-extern Lisp_Object build_marker (struct buffer *, ptrdiff_t, ptrdiff_t);
+					       ptrdiff_t);
+extern Lisp_Object build_marker (struct buffer *, ptrdiff_t);
 extern void syms_of_marker (void);
 
 /* Defined in fileio.c.  */

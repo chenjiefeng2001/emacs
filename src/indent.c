@@ -533,12 +533,11 @@ check_display_width (Lisp_Object window,
 	      if (XBUFFER (w->contents) != current_buffer)
 		{
 		  Lisp_Object oldbuf
-		    = list4 (window, w->contents,
-			     make_fixnum (marker_position (w->pointm)),
-			     make_fixnum (marker_byte_position (w->pointm)));
+		    = list3 (window, w->contents,
+			     make_fixnum (marker_position (w->pointm)));
 		  record_unwind_protect (restore_window_buffer, oldbuf);
 		  wset_buffer (w, Fcurrent_buffer ());
-		  set_marker_both (w->pointm, w->contents, pos, pos_byte);
+		  set_marker_both (w->pointm, w->contents, pos);
 		}
 
 	      struct text_pos startpos;
@@ -2174,8 +2173,7 @@ restore_window_buffer (Lisp_Object list)
   wset_buffer (w, XCAR (list));
   list = XCDR (list);
   set_marker_both (w->pointm, w->contents,
-		   XFIXNAT (XCAR (list)),
-		   XFIXNAT (XCAR (XCDR (list))));
+		   XFIXNAT (XCAR (list)));
 }
 
 DEFUN ("vertical-motion", Fvertical_motion, Svertical_motion, 1, 3, 0,
@@ -2246,13 +2244,12 @@ buffer, whether or not it is currently displayed in some window.  */)
   if (XBUFFER (w->contents) != current_buffer)
     {
       /* Set the window's buffer temporarily to the current buffer.  */
-      Lisp_Object old = list4 (window, w->contents,
-			       make_fixnum (marker_position (w->pointm)),
-			       make_fixnum (marker_byte_position (w->pointm)));
+      Lisp_Object old = list3 (window, w->contents,
+			       make_fixnum (marker_position (w->pointm)));
       record_unwind_protect (restore_window_buffer, old);
       wset_buffer (w, Fcurrent_buffer ());
       set_marker_both (w->pointm, w->contents,
-		       BUF_PT (current_buffer), BUF_PT_BYTE (current_buffer));
+		       BUF_PT (current_buffer));
     }
 
   if (noninteractive)

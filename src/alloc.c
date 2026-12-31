@@ -3980,7 +3980,6 @@ DEFUN ("make-marker", Fmake_marker, Smake_marker, 0, 0, 0,
   struct Lisp_Marker *p = ALLOCATE_PLAIN_PSEUDOVECTOR (struct Lisp_Marker,
 						       PVEC_MARKER);
   p->buffer = 0;
-  p->bytepos = 0;
   p->charpos = 0;
 #ifndef HAVE_MPS
   p->next = NULL;
@@ -3991,22 +3990,18 @@ DEFUN ("make-marker", Fmake_marker, Smake_marker, 0, 0, 0,
 }
 
 /* Return a newly allocated marker which points into BUF
-   at character position CHARPOS and byte position BYTEPOS.  */
+   at character position CHARPOS.  */
 
 Lisp_Object
-build_marker (struct buffer *buf, ptrdiff_t charpos, ptrdiff_t bytepos)
+build_marker (struct buffer *buf, ptrdiff_t charpos)
 {
   /* No dead buffers here.  */
   eassert (BUFFER_LIVE_P (buf));
-
-  /* Every character is at least one byte.  */
-  eassert (charpos <= bytepos);
 
   struct Lisp_Marker *m = ALLOCATE_PLAIN_PSEUDOVECTOR (struct Lisp_Marker,
 						       PVEC_MARKER);
   m->buffer = buf;
   m->charpos = charpos;
-  m->bytepos = bytepos;
   m->insertion_type = 0;
   m->need_adjustment = 0;
 #ifdef HAVE_MPS

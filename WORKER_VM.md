@@ -22071,3 +22071,47 @@ flaky process fd-setsize timeout.  bench528 is 15 of 15 and bench529
 
 Files: src/insdel.c, src/marker.c, src/buffer.c, src/editfns.c,
 src/fns.c, src/lread.c, src/lisp.h.
+
+### 564. Marker M3: remove stored marker bytepos (2026-12-31)
+
+struct Lisp_Marker now stores only charpos (plus buffer, flags, chain
+link and MPS slot); the derived bytepos field is gone.  The struct pin
+moves from HASH_Lisp_Marker_123009D29E to HASH_Lisp_Marker_31663891B0
+in igc.c and pdumper.c, and dump_marker no longer serializes a byte
+position.  Fmake_marker and build_marker stop initializing it;
+build_marker takes only buffer and charpos.  attach_marker,
+set_marker_both and set_marker_restricted_both take only charpos, and
+their callers across buffer.c, window.c, xdisp.c, indent.c, callint.c,
+print.c, process.c, editfns.c, textconv.c, composite.c, the
+dispextern.h macro and lisp.h are updated to the simplified
+signatures.  coding.c marker adjustment sets charpos directly, and
+set-buffer-multibyte maps current charpos to old multibyte byte offsets
+before switching to the unibyte interpretation, then converts
+intermediate unibyte charpos back to final charpos for the multibyte
+direction.  The dead byte slots in indent.c's restore_window_buffer
+list and the with_echo_area_buffer unwind vector (11 slots -> 8) are
+removed, and composite.c drops the now-unused pt_byte local.
+
+All byte positions remain derived through marker_byte_position and
+buf_charpos_to_bytepos over the rope.
+
+Verified: MPS Checking /home/chenjiefeng/emacs-s3 and classic Checking
+/home/chenjiefeng/emacs-worker-chkc builds are green.  marker.c and
+insdel.c compile with -DMARKER_DEBUG under MPS and classic configs;
+the MPS and classic builds compile every changed file, and the
+buffer/insdel/pdumper/igc struct pin checks pass.  Probes 550/551/556
+are bad=0 on MPS, probe560 is bad=0 on both builds; the 12-suite batch
+is 12 of 12 green and the 49-suite sweep keeps only the documented
+external fns-tests-weak-key-removal and flaky process fd-setsize
+timeout (standalone process-tests 41 tests, 0 unexpected).  bench528 is
+15 of 15 and bench529 7 of 7; gc540 is 200 decodes bad=0; the 30 s
+soak reports 64315 operations bad=0; the custom pdump restores 80006
+chars, point 12345 and prefix aPREFIXaaaa, and a second custom pdump
+restores a marker at character 5 with derived byte 6 in a multibyte
+buffer.  No 72 h soak verdict exists yet.
+
+Files: src/alloc.c, src/lisp.h, src/marker.c, src/buffer.c,
+src/coding.c, src/editfns.c, src/fns.c, src/lread.c, src/insdel.c,
+src/window.c, src/xdisp.c, src/indent.c, src/callint.c, src/print.c,
+src/process.c, src/textconv.c, src/composite.c, src/dispextern.h,
+src/pdumper.c, src/igc.c.

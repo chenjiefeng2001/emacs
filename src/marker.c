@@ -153,21 +153,12 @@ before it was killed.  */)
   return make_fixnum (XMARKER (marker)->charpos);
 }
 
-/* Change M so it points to B at CHARPOS and BYTEPOS.  */
+/* Change M so it points to B at CHARPOS.  */
 
 static void
-attach_marker (struct Lisp_Marker *m, struct buffer *b,
-	       ptrdiff_t charpos, ptrdiff_t bytepos)
+attach_marker (struct Lisp_Marker *m, struct buffer *b, ptrdiff_t charpos)
 {
-  /* In a single-byte buffer, two positions must be equal.
-     Otherwise, every character is at least one byte.  */
-  if (BUF_Z (b) == BUF_Z_BYTE (b))
-    eassert (charpos == bytepos);
-  else
-    eassert (charpos <= bytepos);
-
   m->charpos = charpos;
-  m->bytepos = bytepos;
 
   if (m->buffer != b)
     {
@@ -217,10 +208,7 @@ set_marker_internal (Lisp_Object marker, Lisp_Object position,
      an existing marker, and MARKER is already in the same buffer.  */
   else if (MARKERP (position) && b == XMARKER (position)->buffer
 	   && b == m->buffer)
-    {
-      m->charpos = XMARKER (position)->charpos;
-      m->bytepos = buf_charpos_to_bytepos (b, m->charpos);
-    }
+    m->charpos = XMARKER (position)->charpos;
 
   else
     {
@@ -249,9 +237,8 @@ set_marker_internal (Lisp_Object marker, Lisp_Object position,
       charpos = clip_to_bounds
 	(restricted ? BUF_BEGV (b) : BUF_BEG (b), charpos,
 	 restricted ? BUF_ZV (b) : BUF_Z (b));
-      ptrdiff_t bytepos = buf_charpos_to_bytepos (b, charpos);
 
-      attach_marker (m, b, charpos, bytepos);
+      attach_marker (m, b, charpos);
     }
 
 #ifdef HAVE_TEXT_CONVERSION
@@ -300,12 +287,10 @@ set_marker_restricted (Lisp_Object marker, Lisp_Object position,
   return set_marker_internal (marker, position, buffer, true);
 }
 
-/* Set the position of MARKER, specifying both the
-   character position and the corresponding byte position.  */
+/* Set the position of MARKER, specifying its character position.  */
 
 Lisp_Object
-set_marker_both (Lisp_Object marker, Lisp_Object buffer,
-		 ptrdiff_t charpos, ptrdiff_t bytepos)
+set_marker_both (Lisp_Object marker, Lisp_Object buffer, ptrdiff_t charpos)
 {
   register struct Lisp_Marker *m;
   register struct buffer *b = live_buffer (buffer);
@@ -314,7 +299,7 @@ set_marker_both (Lisp_Object marker, Lisp_Object buffer,
   m = XMARKER (marker);
 
   if (b)
-    attach_marker (m, b, charpos, bytepos);
+    attach_marker (m, b, charpos);
   else
     unchain_marker (m);
   return marker;
@@ -324,7 +309,7 @@ set_marker_both (Lisp_Object marker, Lisp_Object buffer,
 
 Lisp_Object
 set_marker_restricted_both (Lisp_Object marker, Lisp_Object buffer,
-			    ptrdiff_t charpos, ptrdiff_t bytepos)
+			    ptrdiff_t charpos)
 {
   register struct Lisp_Marker *m;
   register struct buffer *b = live_buffer (buffer);
@@ -333,12 +318,8 @@ set_marker_restricted_both (Lisp_Object marker, Lisp_Object buffer,
   m = XMARKER (marker);
 
   if (b)
-    {
-      attach_marker
-	(m, b,
-	 clip_to_bounds (BUF_BEGV (b), charpos, BUF_ZV (b)),
-	 clip_to_bounds (BUF_BEGV_BYTE (b), bytepos, BUF_ZV_BYTE (b)));
-    }
+    attach_marker
+      (m, b, clip_to_bounds (BUF_BEGV (b), charpos, BUF_ZV (b)));
   else
     unchain_marker (m);
   return marker;

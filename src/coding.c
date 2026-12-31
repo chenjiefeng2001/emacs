@@ -8285,17 +8285,13 @@ decode_coding_object (struct coding_system *coding,
 		{
 		  tail->need_adjustment = 0;
 		  if (tail->insertion_type)
-		    {
-		      tail->bytepos = from_byte;
-		      tail->charpos = from;
-		    }
+		    tail->charpos = from;
 		  else
-		    {
-		      tail->bytepos = from_byte + coding->produced;
-		      tail->charpos
-			= (NILP (BVAR (current_buffer, enable_multibyte_characters))
-			   ? tail->bytepos : from + coding->produced_char);
-		    }
+		    tail->charpos
+		      = (NILP (BVAR (current_buffer,
+				     enable_multibyte_characters))
+			 ? from_byte + coding->produced
+			 : from + coding->produced_char);
 		}
 	    }
 	  END_DO_MARKERS;
@@ -8534,17 +8530,13 @@ encode_coding_object (struct coding_system *coding,
 		{
 		  tail->need_adjustment = 0;
 		  if (tail->insertion_type)
-		    {
-		      tail->bytepos = from_byte;
-		      tail->charpos = from;
-		    }
+		    tail->charpos = from;
 		  else
-		    {
-		      tail->bytepos = from_byte + coding->produced;
-		      tail->charpos
-			= (NILP (BVAR (current_buffer, enable_multibyte_characters))
-			   ? tail->bytepos : from + coding->produced_char);
-		    }
+		    tail->charpos
+		      = (NILP (BVAR (current_buffer,
+				     enable_multibyte_characters))
+			 ? from_byte + coding->produced
+			 : from + coding->produced_char);
 		}
 	    }
 	  END_DO_MARKERS;
