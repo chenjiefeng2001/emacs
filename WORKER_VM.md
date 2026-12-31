@@ -22002,3 +22002,35 @@ No 72 h soak verdict exists yet; markers M1-M3, S5 GUI verification,
 the long soak and S6-S8 remain.
 
 Files: none (verification record).
+
+### 562. Marker M1: conversions read the rope only (2026-12-31)
+
+The marker conversion functions now have one path.  With S4 removing the
+gap, the rope is the sole text authority, so the old fallback scans in
+buf_charpos_to_bytepos and buf_bytepos_to_charpos -- considering PT,
+BEGV, ZV, a single cached position and markers, then scanning with
+buf_next/prev_char_len and creating throwaway cache markers -- were
+dead.  marker.c drops the cached_charpos/cached_bytepos/cached_buffer/
+cached_modiff state, clear_charpos_cache, the CONSIDER macros and the
+BYTECHAR_DISTANCE constants.  Both conversions now run
+rope_char_to_byte/rope_byte_to_char over buffer_rope_sync, keeping the
+Z == Z_BYTE fast return and the bytepos character-boundary check; the
+MARKER_DEBUG check remains on the result.  The cached_buffer MPS root
+and pdumper registration are gone with the cache, and the
+clear_charpos_cache calls in kill-buffer, set-buffer-multibyte and
+adjust_markers_bytepos plus the lisp.h declaration are removed.
+
+This enforces the first part of section 495's I3: marker conversions no
+longer depend on marker storage or a mutable position cache.
+
+Verified: MPS Checking /home/chenjiefeng/emacs-s3 and classic Checking
+/home/chenjiefeng/emacs-worker-chkc builds are green.  marker.c passes
+MPS and classic TU checks, classic -DMARKER_DEBUG syntax check, and all
+changed files pass the section 560 warning baseline.  Probes 550/551/
+556 are bad=0 on MPS, probe560 is bad=0 on both builds; the 12-suite
+batch is 12 of 12 green and the 49-suite sweep keeps only the documented
+external fns-tests-weak-key-removal and flaky process fd-setsize
+timeout.  bench528 is 15 of 15 and bench529 7 of 7; the 30 s soak is
+bad=0.  No 72 h soak verdict exists yet.
+
+Files: src/marker.c, src/buffer.c, src/insdel.c, src/lisp.h.

@@ -7578,8 +7578,6 @@ cleaning up all windows currently displaying the buffer to be killed. */)
      insisted on circular lists) so allow quitting here.  */
   frames_discard_buffer (buffer);
 
-  clear_charpos_cache (b);
-
   tem = Vinhibit_quit;
   Vinhibit_quit = Qt;
   /* Once the buffer is removed from Vbuffer_alist, its undo_list field is
@@ -8373,9 +8371,6 @@ current buffer is cleared.  */)
   /* Don't record these buffer changes.  We will put a special undo entry
      instead.  */
   bset_undo_list (current_buffer, Qt);
-
-  /* If the cached position is for this buffer, clear it out.  */
-  clear_charpos_cache (current_buffer);
 
   invalidate_buffer_caches (current_buffer, BEGV, ZV);
 

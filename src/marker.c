@@ -30,15 +30,6 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.  */
 #include "buffer.h"
 #include "window.h"
 #include "igc.h"
-#include "pdumper.h"
-
-/* Record one cached position found recently by
-   buf_charpos_to_bytepos or buf_bytepos_to_charpos.  */
-
-static ptrdiff_t cached_charpos;
-static ptrdiff_t cached_bytepos;
-static struct buffer *cached_buffer;
-static modiff_count cached_modiff;
 
 /* Juanma Barranquero <lekktu@gmail.com> reported ~3x increased
    bootstrap time when byte_char_debug_check is enabled; so this
@@ -47,7 +38,7 @@ static modiff_count cached_modiff;
 #ifdef MARKER_DEBUG
 
 extern int count_markers (struct buffer *) EXTERNALLY_VISIBLE;
-extern ptrdiff_t verify_bytepos (ptrdiff_t charpos) EXTERNALLY_VISIBLE;
+extern ptrdiff_t verify_bytepos (ptrdiff_t) EXTERNALLY_VISIBLE;
 
 static void
 byte_char_debug_check (struct buffer *b, ptrdiff_t charpos, ptrdiff_t bytepos)
@@ -55,9 +46,6 @@ byte_char_debug_check (struct buffer *b, ptrdiff_t charpos, ptrdiff_t bytepos)
   if (NILP (BVAR (b, enable_multibyte_characters)))
     return;
 
-  /* Section 554: count through the mirror.  The builder reads the
-     window bytes directly, so syncing here cannot recurse through a
-     position converter.  */
   Lisp_Object root = buffer_rope_sync (b);
   ptrdiff_t nchars = rope_byte_to_char (root, bytepos - BUF_BEG_BYTE (b));
 
@@ -71,251 +59,33 @@ byte_char_debug_check (struct buffer *b, ptrdiff_t charpos, ptrdiff_t bytepos)
 
 #endif /* MARKER_DEBUG */
 
-void
-clear_charpos_cache (struct buffer *b)
-{
-  if (cached_buffer == b)
-    cached_buffer = 0;
-}
-
-/* Converting between character positions and byte positions.  */
-
-/* There are several places in the buffer where we know
-   the correspondence: BEG, BEGV, PT, ZV and Z,
-   and everywhere there is a marker.  So we find the one of these places
-   that is closest to the specified position, and scan from there.  */
-
-/* This macro is a subroutine of buf_charpos_to_bytepos.
-   Note that it is desirable that BYTEPOS is not evaluated
-   except when we really want its value.  */
-
-#define CONSIDER(CHARPOS, BYTEPOS)					\
-{									\
-  ptrdiff_t this_charpos = (CHARPOS);					\
-  bool changed = false;							\
-									\
-  if (this_charpos == charpos)						\
-    {									\
-      ptrdiff_t value = (BYTEPOS);				       	\
-									\
-      byte_char_debug_check (b, charpos, value);			\
-      return value;							\
-    }									\
-  else if (this_charpos > charpos)					\
-    {									\
-      if (this_charpos < best_above)					\
-	{								\
-	  best_above = this_charpos;					\
-	  best_above_byte = (BYTEPOS);					\
-	  changed = true;						\
-	}								\
-    }									\
-  else if (this_charpos > best_below)					\
-    {									\
-      best_below = this_charpos;					\
-      best_below_byte = (BYTEPOS);					\
-      changed = true;							\
-    }									\
-									\
-  if (changed)								\
-    {									\
-      if (best_above - best_below == best_above_byte - best_below_byte)	\
-        {								\
-	  ptrdiff_t value = best_below_byte + (charpos - best_below);	\
-									\
-	  byte_char_debug_check (b, charpos, value);			\
-	  return value;							\
-	}								\
-    }									\
-}
-
 static void
 CHECK_MARKER (Lisp_Object x)
 {
   CHECK_TYPE (MARKERP (x), Qmarkerp, x);
 }
 
-/* When converting bytes from/to chars, we look through the list of
-   markers to try and find a good starting point (since markers keep
-   track of both bytepos and charpos at the same time).
-   But if there are many markers, it can take too much time to find a "good"
-   marker from which to start.  Worse yet: if it takes a long time and we end
-   up finding a nearby markers, we won't add a new marker to cache this
-   result, so next time around we'll have to go through this same long list
-   to (re)find this best marker.  So the further down the list of
-   markers we go, the less demanding we are w.r.t what is a good marker.
-
-   The previous code used INITIAL=50 and INCREMENT=0 and this lead to
-   really poor performance when there are many markers.
-   I haven't tried to tweak INITIAL, but experiments on my trusty Thinkpad
-   T61 using various artificial test cases seem to suggest that INCREMENT=50
-   might be "the best compromise": it significantly improved the
-   worst case and it was rarely slower and never by much.
-
-   The asymptotic behavior is still poor, tho, so in largish buffers with many
-   overlays (e.g. 300KB and 30K overlays), it can still be a bottleneck.  */
-#define BYTECHAR_DISTANCE_INITIAL 50
-#define BYTECHAR_DISTANCE_INCREMENT 50
+/* Converting between character positions and byte positions.  With the
+   rope as the sole text authority (section S4), both directions are
+   rope descents; there is no gap or cached marker scan left.  */
 
 /* Return the byte position corresponding to CHARPOS in B.  */
 
 ptrdiff_t
 buf_charpos_to_bytepos (struct buffer *b, ptrdiff_t charpos)
 {
-  ptrdiff_t best_above, best_above_byte;
-  ptrdiff_t best_below, best_below_byte;
-  ptrdiff_t distance = BYTECHAR_DISTANCE_INITIAL;
-
   eassert (BUF_BEG (b) <= charpos && charpos <= BUF_Z (b));
 
-  best_above = BUF_Z (b);
-  best_above_byte = BUF_Z_BYTE (b);
-
-  /* If this buffer has as many characters as bytes,
-     each character must be one byte.
-     This takes care of the case where enable-multibyte-characters is nil.  */
-  if (best_above == best_above_byte)
+  /* If this buffer has as many characters as bytes, each character
+     must be one byte.  This also covers unibyte buffers.  */
+  if (BUF_Z (b) == BUF_Z_BYTE (b))
     return charpos;
 
-  /* Section 490: with the rope mirror current, convert directly
-     instead of scanning the gap.  */
-  if (buffer_rope_is_current (b))
-    return BUF_BEG_BYTE (b) + rope_char_to_byte (buffer_rope_sync (b),
-						charpos - BUF_BEG (b));
-
-  best_below = BEG;
-  best_below_byte = BEG_BYTE;
-
-  /* We find in best_above and best_above_byte
-     the closest known point above CHARPOS,
-     and in best_below and best_below_byte
-     the closest known point below CHARPOS,
-
-     If at any point we can tell that the space between those
-     two best approximations is all single-byte,
-     we interpolate the result immediately.  */
-
-  CONSIDER (BUF_PT (b), BUF_PT_BYTE (b));
-  CONSIDER (BUF_BEGV (b), BUF_BEGV_BYTE (b));
-  CONSIDER (BUF_ZV (b), BUF_ZV_BYTE (b));
-
-  if (b == cached_buffer && BUF_MODIFF (b) == cached_modiff)
-    CONSIDER (cached_charpos, cached_bytepos);
-
-  DO_MARKERS (b, tail)
-    {
-      /* If we are down to a range of DISTANCE chars,
-	 don't bother checking any other markers;
-	 scan the intervening chars directly now.  */
-      if (best_above - charpos < distance
-          || charpos - best_below < distance)
-	break;
-
-      CONSIDER (tail->charpos, tail->bytepos);
-      distance += BYTECHAR_DISTANCE_INCREMENT;
-    }
-  END_DO_MARKERS;
-
-  /* We get here if we did not exactly hit one of the known places.
-     We have one known above and one known below.
-     Scan, counting characters, from whichever one is closer.  */
-
-  eassert (best_below <= charpos && charpos <= best_above);
-  if (charpos - best_below < best_above - charpos)
-    {
-      bool record = charpos - best_below > 5000;
-
-      while (best_below < charpos)
-	{
-	  best_below++;
-	  best_below_byte += buf_next_char_len (b, best_below_byte);
-	}
-
-      /* If this position is quite far from the nearest known position,
-	 cache the correspondence by creating a marker here.
-	 It will last until the next GC.  */
-      if (record)
-	build_marker (b, best_below, best_below_byte);
-
-      byte_char_debug_check (b, best_below, best_below_byte);
-
-      cached_buffer = b;
-      cached_modiff = BUF_MODIFF (b);
-      cached_charpos = best_below;
-      cached_bytepos = best_below_byte;
-
-      return best_below_byte;
-    }
-  else
-    {
-      bool record = best_above - charpos > 5000;
-
-      while (best_above > charpos)
-	{
-	  best_above--;
-	  best_above_byte -= buf_prev_char_len (b, best_above_byte);
-	}
-
-      /* If this position is quite far from the nearest known position,
-	 cache the correspondence by creating a marker here.
-	 It will last until the next GC.  */
-      if (record)
-	build_marker (b, best_above, best_above_byte);
-
-      byte_char_debug_check (b, best_above, best_above_byte);
-
-      cached_buffer = b;
-      cached_modiff = BUF_MODIFF (b);
-      cached_charpos = best_above;
-      cached_bytepos = best_above_byte;
-
-      return best_above_byte;
-    }
-}
-
-#undef CONSIDER
-
-/* This macro is a subroutine of buf_bytepos_to_charpos.
-   It is used when BYTEPOS is actually the byte position.  */
-
-#define CONSIDER(BYTEPOS, CHARPOS)					\
-{									\
-  ptrdiff_t this_bytepos = (BYTEPOS);					\
-  int changed = false;							\
-									\
-  if (this_bytepos == bytepos)						\
-    {									\
-      ptrdiff_t value = (CHARPOS);				       	\
-									\
-      byte_char_debug_check (b, value, bytepos);			\
-      return value;							\
-    }									\
-  else if (this_bytepos > bytepos)					\
-    {									\
-      if (this_bytepos < best_above_byte)				\
-	{								\
-	  best_above = (CHARPOS);					\
-	  best_above_byte = this_bytepos;				\
-	  changed = true;						\
-	}								\
-    }									\
-  else if (this_bytepos > best_below_byte)				\
-    {									\
-      best_below = (CHARPOS);						\
-      best_below_byte = this_bytepos;					\
-      changed = true;							\
-    }									\
-									\
-  if (changed)								\
-    {									\
-      if (best_above - best_below == best_above_byte - best_below_byte)	\
-	{								\
-	  ptrdiff_t value = best_below + (bytepos - best_below_byte);	\
-									\
-	  byte_char_debug_check (b, value, bytepos);			\
-	  return value;							\
-	}								\
-    }									\
+  ptrdiff_t value
+    = BUF_BEG_BYTE (b)
+      + rope_char_to_byte (buffer_rope_sync (b), charpos - BUF_BEG (b));
+  byte_char_debug_check (b, charpos, value);
+  return value;
 }
 
 /* Return the character position corresponding to BYTEPOS in B.  */
@@ -323,131 +93,21 @@ buf_charpos_to_bytepos (struct buffer *b, ptrdiff_t charpos)
 ptrdiff_t
 buf_bytepos_to_charpos (struct buffer *b, ptrdiff_t bytepos)
 {
-  ptrdiff_t best_above, best_above_byte;
-  ptrdiff_t best_below, best_below_byte;
-  ptrdiff_t distance = BYTECHAR_DISTANCE_INITIAL;
-
   eassert (BUF_BEG_BYTE (b) <= bytepos && bytepos <= BUF_Z_BYTE (b));
 
-  best_above = BUF_Z (b);
-  best_above_byte = BUF_Z_BYTE (b);
-
-  /* If this buffer has as many characters as bytes,
-     each character must be one byte.
-     This takes care of the case where enable-multibyte-characters is nil.  */
-  if (best_above == best_above_byte)
+  if (BUF_Z (b) == BUF_Z_BYTE (b))
     return bytepos;
 
-  /* Check bytepos is not in the middle of a character.  Section 554:
-     read the byte from the mirror, syncing it from the window bytes if
-     needed; the builder calls no converter, so this cannot recurse.
-     Section 532 fixed the current-buffer test to B itself, so another
-     buffer's current mirror serves the read instead of its gap.  */
+  Lisp_Object root = buffer_rope_sync (b);
   eassert (bytepos >= BUF_Z_BYTE (b)
-	   || CHAR_HEAD_P (rope_byte_at (buffer_rope_sync (b),
-					   bytepos - BUF_BEG_BYTE (b))));
-
-  /* Section 490: with the rope mirror current, convert directly
-     instead of scanning the gap.  */
-  if (buffer_rope_is_current (b))
-    return BUF_BEG (b) + rope_byte_to_char (buffer_rope_sync (b),
-					   bytepos - BUF_BEG_BYTE (b));
-
-  best_below = BEG;
-  best_below_byte = BEG_BYTE;
-
-  CONSIDER (BUF_PT_BYTE (b), BUF_PT (b));
-  CONSIDER (BUF_BEGV_BYTE (b), BUF_BEGV (b));
-  CONSIDER (BUF_ZV_BYTE (b), BUF_ZV (b));
-
-  if (b == cached_buffer && BUF_MODIFF (b) == cached_modiff)
-    CONSIDER (cached_bytepos, cached_charpos);
-
-  DO_MARKERS (b, tail)
-    {
-      /* If we are down to a range of DISTANCE chars,
-	 don't bother checking any other markers;
-	 scan the intervening chars directly now.  */
-      if (best_above_byte - bytepos < distance
-          || bytepos - best_below_byte < distance)
-	break;
-
-      CONSIDER (tail->bytepos, tail->charpos);
-      distance += BYTECHAR_DISTANCE_INCREMENT;
-    }
-  END_DO_MARKERS;
-
-  /* We get here if we did not exactly hit one of the known places.
-     We have one known above and one known below.
-     Scan, counting characters, from whichever one is closer.  */
-
-  if (bytepos - best_below_byte < best_above_byte - bytepos)
-    {
-      bool record = bytepos - best_below_byte > 5000;
-
-      while (best_below_byte < bytepos)
-	{
-	  best_below++;
-	  best_below_byte += buf_next_char_len (b, best_below_byte);
-	}
-
-      /* If this position is quite far from the nearest known position,
-	 cache the correspondence by creating a marker here.
-	 It will last until the next GC.
-	 But don't do it if BUF_MARKERS is nil;
-	 that is a signal from Fset_buffer_multibyte.  */
-#ifdef HAVE_MPS
-      if (record && !NILP (BUF_MARKERS (b)))
-	build_marker (b, best_below, best_below_byte);
-#else
-      if (record && BUF_MARKERS (b))
-	build_marker (b, best_below, best_below_byte);
-#endif
-
-      byte_char_debug_check (b, best_below, best_below_byte);
-
-      cached_buffer = b;
-      cached_modiff = BUF_MODIFF (b);
-      cached_charpos = best_below;
-      cached_bytepos = best_below_byte;
-
-      return best_below;
-    }
-  else
-    {
-      bool record = best_above_byte - bytepos > 5000;
-
-      while (best_above_byte > bytepos)
-	{
-	  best_above--;
-	  best_above_byte -= buf_prev_char_len (b, best_above_byte);
-	}
-
-      /* If this position is quite far from the nearest known position,
-	 cache the correspondence by creating a marker here.
-	 It will last until the next GC.
-	 But don't do it if BUF_MARKERS is nil;
-	 that is a signal from Fset_buffer_multibyte.  */
-#ifdef HAVE_MPS
-      if (record && VECTORP (BUF_MARKERS (b)))
-	build_marker (b, best_above, best_above_byte);
-#else
-      if (record && BUF_MARKERS (b))
-	build_marker (b, best_above, best_above_byte);
-#endif
-      byte_char_debug_check (b, best_above, best_above_byte);
-
-      cached_buffer = b;
-      cached_modiff = BUF_MODIFF (b);
-      cached_charpos = best_above;
-      cached_bytepos = best_above_byte;
-
-      return best_above;
-    }
+           || CHAR_HEAD_P (rope_byte_at (root,
+                                          bytepos - BUF_BEG_BYTE (b))));
+  ptrdiff_t value
+    = BUF_BEG (b) + rope_byte_to_char (root, bytepos - BUF_BEG_BYTE (b));
+  byte_char_debug_check (b, value, bytepos);
+  return value;
 }
 
-#undef CONSIDER
-
 /* Operations on markers. */
 
 DEFUN ("marker-buffer", Fmarker_buffer, Smarker_buffer, 1, 1, 0,
@@ -896,20 +556,9 @@ verify_bytepos (ptrdiff_t charpos)
 
 #endif /* MARKER_DEBUG */
 
-#ifdef HAVE_MPS
-static void
-protect_cached_buffer (void)
-{
-  igc_root_create_exact_ptr (&cached_buffer);
-}
-#endif
-
 void
 syms_of_marker (void)
 {
-#ifdef HAVE_MPS
-  pdumper_do_now_and_after_load (protect_cached_buffer);
-#endif
   defsubr (&Smarker_position);
   defsubr (&Smarker_last_position);
   defsubr (&Smarker_buffer);

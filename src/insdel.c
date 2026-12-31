@@ -328,9 +328,6 @@ adjust_markers_bytepos (ptrdiff_t from, ptrdiff_t from_byte,
 	}
       END_DO_MARKERS;
     }
-
-  /* Make sure cached charpos/bytepos is invalid.  */
-  clear_charpos_cache (current_buffer);
 }
 
 
