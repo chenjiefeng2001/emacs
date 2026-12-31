@@ -22362,3 +22362,31 @@ probes/benches, and no completion claim without a soak verdict where a
 soak gate applies.
 
 Files: none (design record).
+
+### 571. Stage zero: soak attempt 3 under Task Scheduler (2027-01-01)
+
+Attempt 2 (started 2026-12-31T20:38:12+08:00 on the same frozen
+artifact) was launched through an OpenCode background WSL shell.  Its
+monitor heartbeats ran until 20:58:58 (20 min 46 s, rss ~171 MB, fds 4),
+then stopped with no wrapper end/rc line, no summary and no stderr
+abort or lockix.  The OpenCode server restarted and cancelled the
+background shell, which terminated the WSL client and the VM-side
+process.  Logs are preserved as soak_s4_72h_*_attempt2.log; no verdict
+is claimed.
+
+Attempt 3 was started at 2027-01-01T00:02:44+08:00 on the same frozen
+artifact (binary sha256
+9284082e3e98ed446a3daf1ccb02bcebd1a5c8dc4d0a263588e72c67e5148fec, pdmp
+b604e8b795baf674d826532b2ffa47b47fad316ce26fde072c11a63b85efc5a0),
+now through the Windows Scheduled Task EmacsWorkerSoak72, configured
+with no execution time limit and an interactive user token so it is
+independent of the OpenCode server.  The wrapper records commit
+128fb9934bd, pid 634, and 60 s RSS/fd monitor samples under the current
+soak_s4_72h_*.log names.  Due time is 2027-01-04T00:02:44+08:00.
+
+The frozen directory stays isolated.  The stage-zero gate remains:
+read the 72 h logs, verify no crash/lockix and flat RSS/MPS/leaf/fd
+slopes, then proceed to S6.1; S6-S8 code remains deferred until that
+verdict.
+
+Files: none (verification record).
