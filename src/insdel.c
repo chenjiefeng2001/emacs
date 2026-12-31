@@ -77,21 +77,23 @@ static void signal_before_change (ptrdiff_t, ptrdiff_t, ptrdiff_t *);
 static void
 check_markers (void)
 {
-  struct Lisp_Marker *tail;
   bool multibyte = ! NILP (BVAR (current_buffer, enable_multibyte_characters));
 
-  for (tail = BUF_MARKERS (current_buffer); tail; tail = tail->next)
+  DO_MARKERS (current_buffer, tail)
     {
       if (tail->buffer->text != current_buffer->text)
 	emacs_abort ();
-      if (tail->charpos > Z)
+      if (tail->charpos < BEG || tail->charpos > Z)
 	emacs_abort ();
-      if (tail->bytepos > Z_BYTE)
+      ptrdiff_t bytepos = buf_charpos_to_bytepos (current_buffer,
+						  tail->charpos);
+      if (bytepos > Z_BYTE)
 	emacs_abort ();
-      if (multibyte && tail->bytepos < Z_BYTE
-	  && ! CHAR_HEAD_P (BYTE_AT_BYTEPOS (tail->bytepos)))
+      if (multibyte && bytepos < Z_BYTE
+	  && ! CHAR_HEAD_P (BYTE_AT_BYTEPOS (bytepos)))
 	emacs_abort ();
     }
+  END_DO_MARKERS;
 }
 
 #else /* not MARKER_DEBUG */
@@ -119,13 +121,11 @@ adjust_suspend_auto_hscroll (ptrdiff_t from, ptrdiff_t to)
 }
 
 
-/* Adjust all markers for a deletion
-   whose range in bytes is FROM_BYTE to TO_BYTE.
-   The range in charpos is FROM to TO.  */
+/* Adjust all markers for a deletion whose character range is FROM to
+   TO.  */
 
 void
-adjust_markers_for_delete (ptrdiff_t from, ptrdiff_t from_byte,
-			   ptrdiff_t to, ptrdiff_t to_byte)
+adjust_markers_for_delete (ptrdiff_t from, ptrdiff_t to)
 {
   ptrdiff_t charpos;
 
@@ -135,59 +135,42 @@ adjust_markers_for_delete (ptrdiff_t from, ptrdiff_t from_byte,
       charpos = m->charpos;
       eassert (charpos <= Z);
 
-      /* If the marker is after the deletion,
-	 relocate by number of chars / bytes deleted.  */
+      /* If the marker is after the deletion, relocate by the number of
+	 characters deleted.  */
       if (charpos > to)
-	{
-	  m->charpos -= to - from;
-	  m->bytepos -= to_byte - from_byte;
-	}
+	m->charpos -= to - from;
       /* Here's the case where a marker is inside text being deleted.  */
       else if (charpos > from)
-	{
-	  m->charpos = from;
-	  m->bytepos = from_byte;
-	}
+	m->charpos = from;
     }
   END_DO_MARKERS;
   adjust_overlays_for_delete (from, to - from);
 }
 
 
-/* Adjust markers for an insertion that stretches from FROM / FROM_BYTE
-   to TO / TO_BYTE.  We have to relocate the charpos of every marker
-   that points after the insertion (but not their bytepos).
+/* Adjust markers for an insertion that stretches from FROM to TO.
+   We have to relocate the charpos of every marker that points after
+   the insertion.
 
    When a marker points at the insertion point,
    we advance it if either its insertion-type is t
    or BEFORE_MARKERS is true.  */
 
 static void
-adjust_markers_for_insert (ptrdiff_t from, ptrdiff_t from_byte,
-			   ptrdiff_t to, ptrdiff_t to_byte, bool before_markers)
+adjust_markers_for_insert (ptrdiff_t from, ptrdiff_t to, bool before_markers)
 {
   ptrdiff_t nchars = to - from;
-  ptrdiff_t nbytes = to_byte - from_byte;
 
   adjust_suspend_auto_hscroll (from, to);
   DO_MARKERS (current_buffer, m)
     {
-      eassert (m->bytepos >= m->charpos
-	       && m->bytepos - m->charpos <= Z_BYTE - Z);
-
-      if (m->bytepos == from_byte)
+      if (m->charpos == from)
 	{
 	  if (m->insertion_type || before_markers)
-	    {
-	      m->bytepos = to_byte;
-	      m->charpos = to;
-	    }
+	    m->charpos = to;
 	}
-      else if (m->bytepos > from_byte)
-	{
-	  m->bytepos += nbytes;
-	  m->charpos += nchars;
-	}
+      else if (m->charpos > from)
+	m->charpos += nchars;
     }
   END_DO_MARKERS;
   adjust_overlays_for_insert (from, to - from, before_markers);
@@ -211,19 +194,15 @@ adjust_point (ptrdiff_t nchars, ptrdiff_t nbytes)
   eassert (PT_BYTE >= PT && PT_BYTE - PT <= ZV_BYTE - ZV);
 }
 
-/* Adjust markers for a replacement of a text at FROM (FROM_BYTE) of
-   length OLD_CHARS (OLD_BYTES) to a new text of length NEW_CHARS
-   (NEW_BYTES).  It is assumed that OLD_CHARS > 0, i.e., this is not
-   an insertion.  */
+/* Adjust markers for a replacement of a text at FROM of length
+   OLD_CHARS to a new text of length NEW_CHARS.  It is assumed that
+   OLD_CHARS > 0, i.e., this is not an insertion.  */
 
 static void
-adjust_markers_for_replace (ptrdiff_t from, ptrdiff_t from_byte,
-			    ptrdiff_t old_chars, ptrdiff_t old_bytes,
-			    ptrdiff_t new_chars, ptrdiff_t new_bytes)
+adjust_markers_for_replace (ptrdiff_t from, ptrdiff_t old_chars,
+			    ptrdiff_t new_chars)
 {
-  ptrdiff_t prev_to_byte = from_byte + old_bytes;
   ptrdiff_t diff_chars = new_chars - old_chars;
-  ptrdiff_t diff_bytes = new_bytes - old_bytes;
 
   if (old_chars == 0)
     {
@@ -231,9 +210,7 @@ adjust_markers_for_replace (ptrdiff_t from, ptrdiff_t from_byte,
 	 on their marker type.  Delegate this special case to
 	 'adjust_markers_for_insert' so the loop below can remain oblivious
 	 to marker types.  */
-      adjust_markers_for_insert (from, from_byte,
-				 from + new_chars, from_byte + new_bytes,
-				 false);
+      adjust_markers_for_insert (from, from + new_chars, false);
       return;
     }
 
@@ -241,16 +218,10 @@ adjust_markers_for_replace (ptrdiff_t from, ptrdiff_t from_byte,
 
   DO_MARKERS (current_buffer, m)
     {
-      if (m->bytepos >= prev_to_byte)
-	{
-	  m->charpos += diff_chars;
-	  m->bytepos += diff_bytes;
-	}
-      else if (m->bytepos > from_byte)
-	{
-	  m->charpos = from;
-	  m->bytepos = from_byte;
-	}
+      if (m->charpos >= from + old_chars)
+	m->charpos += diff_chars;
+      else if (m->charpos > from)
+	m->charpos = from;
     }
   END_DO_MARKERS;
 
@@ -258,76 +229,6 @@ adjust_markers_for_replace (ptrdiff_t from, ptrdiff_t from_byte,
 
   adjust_overlays_for_insert (from + old_chars, new_chars, true);
   adjust_overlays_for_delete (from, old_chars);
-}
-
-/* Starting at POS (BYTEPOS), find the byte position corresponding to
-   ENDPOS, which could be either before or after POS.  */
-static ptrdiff_t
-count_bytes (ptrdiff_t pos, ptrdiff_t bytepos, ptrdiff_t endpos)
-{
-  eassert (BEG_BYTE <= bytepos && bytepos <= Z_BYTE
-	   && BEG <= endpos && endpos <= Z);
-
-  if (pos <= endpos)
-    for ( ; pos < endpos; pos++)
-      bytepos += next_char_len (bytepos);
-  else
-    for ( ; pos > endpos; pos--)
-      bytepos -= prev_char_len (bytepos);
-
-  return bytepos;
-}
-
-/* Adjust byte positions of markers when their character positions
-   didn't change.  This is used in several places that replace text,
-   but keep the character positions of the markers unchanged -- the
-   byte positions could still change due to different numbers of bytes
-   in the new text.
-
-   FROM (FROM_BYTE) and TO (TO_BYTE) specify the region of text where
-   changes have been done.  TO_Z, if non-zero, means all the markers
-   whose positions are after TO should also be adjusted.  */
-void
-adjust_markers_bytepos (ptrdiff_t from, ptrdiff_t from_byte,
-			ptrdiff_t to, ptrdiff_t to_byte, int to_z)
-{
-  ptrdiff_t beg = from, begbyte = from_byte;
-
-  adjust_suspend_auto_hscroll (from, to);
-
-  if (Z == Z_BYTE || (!to_z && to == to_byte))
-    {
-      /* Make sure each affected marker's bytepos is equal to
-	 its charpos.  */
-      DO_MARKERS (current_buffer, m)
-	{
-	  if (m->bytepos > from_byte
-	      && (to_z || m->bytepos <= to_byte))
-	    m->bytepos = m->charpos;
-	}
-      END_DO_MARKERS;
-    }
-  else
-    {
-      DO_MARKERS (current_buffer, m)
-	{
-	  /* Recompute each affected marker's bytepos.  */
-	  if (m->bytepos > from_byte
-	      && (to_z || m->bytepos <= to_byte))
-	    {
-	      if (m->charpos < beg
-		  && beg - m->charpos > m->charpos - from)
-		{
-		  beg = from;
-		  begbyte = from_byte;
-		}
-	      m->bytepos = count_bytes (beg, begbyte, m->charpos);
-	      beg = m->charpos;
-	      begbyte = m->bytepos;
-	    }
-	}
-      END_DO_MARKERS;
-    }
 }
 
 
@@ -768,8 +669,7 @@ insert_1_both (const char *string,
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, ins_charpos);
 
-  adjust_markers_for_insert (ins_charpos, ins_bytepos,
-			     ins_charpos + nchars, ins_bytepos + nbytes,
+  adjust_markers_for_insert (ins_charpos, ins_charpos + nchars,
 			     before_markers);
 
   offset_intervals (current_buffer, ins_charpos, nchars);
@@ -923,9 +823,7 @@ insert_from_string_1 (Lisp_Object string, ptrdiff_t pos, ptrdiff_t pos_byte,
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, ins_charpos);
 
-  adjust_markers_for_insert (ins_charpos, ins_bytepos,
-			     ins_charpos + nchars,
-			     ins_bytepos + outgoing_nbytes,
+  adjust_markers_for_insert (ins_charpos, ins_charpos + nchars,
 			     before_markers);
 
   offset_intervals (current_buffer, ins_charpos, nchars);
@@ -994,9 +892,7 @@ insert_source_at_internal (ptrdiff_t ins_charpos, ptrdiff_t ins_bytepos,
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, ins_charpos);
 
-  adjust_markers_for_insert (ins_charpos, ins_bytepos,
-			     ins_charpos + nchars,
-			     ins_bytepos + nbytes,
+  adjust_markers_for_insert (ins_charpos, ins_charpos + nchars,
 			     before_markers);
 
   if (buffer_intervals (current_buffer))
@@ -1177,9 +1073,7 @@ insert_from_buffer_1 (struct buffer *buf,
   buffer_rope_splice_commit (current_buffer, rope_joined,
 			     rope_middle, rope_inserted, ins_charpos);
 
-  adjust_markers_for_insert (ins_charpos, ins_bytepos,
-			     ins_charpos + nchars,
-			     ins_bytepos + outgoing_nbytes,
+  adjust_markers_for_insert (ins_charpos, ins_charpos + nchars,
 			     false);
 
   offset_intervals (current_buffer, ins_charpos, nchars);
@@ -1406,8 +1300,7 @@ replace_range (ptrdiff_t from, ptrdiff_t to, Lisp_Object new,
     xfree (staged_ins);
 
   /* Adjust markers for the deletion and the insertion.  */
-  adjust_markers_for_replace (from, from_byte, nchars_del, nbytes_del,
-			      inschars, outgoing_insbytes);
+  adjust_markers_for_replace (from, nchars_del, inschars);
 
   offset_intervals (current_buffer, from, inschars - nchars_del);
 
@@ -1539,22 +1432,9 @@ replace_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
   current_buffer->text->rope = rope_joined;
 
   /* Adjust markers for the deletion and the insertion.  */
-  if (! (nchars_del == 1 && inschars == 1 && nbytes_del == insbytes))
-    {
-      if (markers)
-	adjust_markers_for_replace (from, from_byte, nchars_del, nbytes_del,
-				    inschars, insbytes);
-      else
-	{
-	  /* The character positions of the markers remain intact, but
-	     we still need to update their byte positions, because the
-	     deleted and the inserted text might have multibyte
-	     sequences which make the original byte positions of the
-	     markers invalid.  */
-	  adjust_markers_bytepos (from, from_byte, from + inschars,
-				  from_byte + insbytes, true);
-	}
-    }
+  if (markers
+      && ! (nchars_del == 1 && inschars == 1 && nbytes_del == insbytes))
+    adjust_markers_for_replace (from, nchars_del, inschars);
 
   offset_intervals (current_buffer, from, inschars - nchars_del);
 
@@ -1814,7 +1694,7 @@ del_range_2 (ptrdiff_t from, ptrdiff_t from_byte,
 
   /* Relocate all markers pointing into the new, larger gap to point
      at the end of the text before the gap.  */
-  adjust_markers_for_delete (from, from_byte, to, to_byte);
+  adjust_markers_for_delete (from, to);
 
   modiff_incr (&MODIFF, nchars_del);
   CHARS_MODIFF = MODIFF;

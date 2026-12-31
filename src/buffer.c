@@ -742,7 +742,8 @@ clone_per_buffer_values (struct buffer *from, struct buffer *to)
 	{
 	  struct Lisp_Marker *m = XMARKER (obj);
 
-	  obj = build_marker (to, m->charpos, m->bytepos);
+	  obj = build_marker (to, m->charpos,
+			      buf_charpos_to_bytepos (to, m->charpos));
 	  XMARKER (obj)->insertion_type = m->insertion_type;
 	}
 
@@ -8247,9 +8248,6 @@ If the multibyte flag was really changed, undo information of the
 current buffer is cleared.  */)
   (Lisp_Object flag)
 {
-#ifndef HAVE_MPS
-  struct Lisp_Marker *tail, *markers;
-#endif
   Lisp_Object btail, other;
   bool narrowed = (BEG != BEGV || Z != ZV);
   bool modified_p = !NILP (Fbuffer_modified_p (Qnil));
@@ -8373,6 +8371,14 @@ current buffer is cleared.  */)
   bset_undo_list (current_buffer, Qt);
 
   invalidate_buffer_caches (current_buffer, BEGV, ZV);
+
+  /* The multibyte conversion below may need each marker's current byte
+     position before the rope and multibyte flag change.  */
+  DO_MARKERS (current_buffer, tail)
+    {
+      tail->bytepos = buf_charpos_to_bytepos (current_buffer, tail->charpos);
+    }
+  END_DO_MARKERS;
 
   if (NILP (flag))
     {
@@ -8530,37 +8536,16 @@ current buffer is cleared.  */)
 			  byte);
       }
 
-#ifdef HAVE_MPS
       DO_MARKERS (current_buffer, tail)
 	{
-	  Lisp_Object buf_markers = BUF_MARKERS (current_buffer);
-	  BUF_MARKERS (current_buffer) = Qnil;
-	  tail->bytepos = advance_to_char_boundary (tail->bytepos);
-	  tail->charpos = BYTE_TO_CHAR (tail->bytepos);
-	  BUF_MARKERS (current_buffer) = buf_markers;
+	  /* During the unibyte pass char positions count intermediate
+	     bytes, so tail->charpos is the byte offset to advance to a
+	     character boundary and convert back.  */
+	  ptrdiff_t byte = advance_to_char_boundary (tail->charpos);
+	  tail->charpos = BYTE_TO_CHAR (byte);
+	  tail->bytepos = byte;
 	}
       END_DO_MARKERS;
-#else
-      tail = markers = BUF_MARKERS (current_buffer);
-
-      /* This prevents BYTE_TO_CHAR (that is, buf_bytepos_to_charpos) from
-	 getting confused by the markers that have not yet been updated.
-	 It is also a signal that it should never create a marker.  */
-      BUF_MARKERS (current_buffer) = NULL;
-
-      for (; tail; tail = tail->next)
-	{
-	  tail->bytepos = advance_to_char_boundary (tail->bytepos);
-	  tail->charpos = BYTE_TO_CHAR (tail->bytepos);
-	}
-
-      /* Make sure no markers were put on the chain
-	 while the chain value was incorrect.  */
-      if (BUF_MARKERS (current_buffer))
-	emacs_abort ();
-
-      BUF_MARKERS (current_buffer) = markers;
-#endif
 
       /* Do this last, so it can calculate the new correspondences
 	 between chars and bytes.  */

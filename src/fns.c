@@ -2966,7 +2966,7 @@ internal_equal_1 (Lisp_Object o1, Lisp_Object o2, enum equal_kind equal_kind,
 	  case PVEC_MARKER:
 	    return (XMARKER (o1)->buffer == XMARKER (o2)->buffer
 		    && (XMARKER (o1)->buffer == 0
-			|| XMARKER (o1)->bytepos == XMARKER (o2)->bytepos));
+			|| XMARKER (o1)->charpos == XMARKER (o2)->charpos));
 
 	  case PVEC_BOOL_VECTOR:
 	    {
@@ -6222,8 +6222,9 @@ sxhash_obj (Lisp_Object obj, int depth)
 	  return sxhash_bignum (obj);
 	else if (pvec_type == PVEC_MARKER)
 	  {
+	    struct Lisp_Marker *m = XMARKER (obj);
 	    ptrdiff_t bytepos
-	      = XMARKER (obj)->buffer ? XMARKER (obj)->bytepos : 0;
+	      = m->buffer ? buf_charpos_to_bytepos (m->buffer, m->charpos) : 0;
 	    EMACS_UINT hash;
 #ifdef HAVE_MPS
 	    if (XMARKER (obj)->buffer)

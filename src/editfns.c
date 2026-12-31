@@ -3156,16 +3156,18 @@ save_restriction_restore_1 (Lisp_Object data)
 	   the saved restriction.  */
 	{
 	  ptrdiff_t pt = BUF_PT (buf);
+	  ptrdiff_t beg_byte = buf_charpos_to_bytepos (buf, beg->charpos);
+	  ptrdiff_t end_byte = buf_charpos_to_bytepos (buf, end->charpos);
 
-	  SET_BUF_BEGV_BOTH (buf, beg->charpos, beg->bytepos);
-	  SET_BUF_ZV_BOTH (buf, end->charpos, end->bytepos);
+	  SET_BUF_BEGV_BOTH (buf, beg->charpos, beg_byte);
+	  SET_BUF_ZV_BOTH (buf, end->charpos, end_byte);
 
 	  if (pt < beg->charpos || pt > end->charpos)
 	    /* The point is outside the new visible range, move it inside. */
 	    SET_BUF_PT_BOTH (buf,
 			     clip_to_bounds (beg->charpos, pt, end->charpos),
-			     clip_to_bounds (beg->bytepos, BUF_PT_BYTE (buf),
-					     end->bytepos));
+			     clip_to_bounds (beg_byte, BUF_PT_BYTE (buf),
+					     end_byte));
 
 	  buf->clip_changed = 1; /* Remember that the narrowing changed. */
 	}
@@ -4538,7 +4540,7 @@ transpose_markers (ptrdiff_t start1, ptrdiff_t end1,
 		   ptrdiff_t start1_byte, ptrdiff_t end1_byte,
 		   ptrdiff_t start2_byte, ptrdiff_t end2_byte)
 {
-  register ptrdiff_t amt1, amt1_byte, amt2, amt2_byte, diff, diff_byte, mpos;
+  register ptrdiff_t amt1, amt2, diff, mpos;
 
   /* Update point as if it were a marker.  */
   if (PT < start1)
@@ -4559,28 +4561,14 @@ transpose_markers (ptrdiff_t start1, ptrdiff_t end1,
 
   /* The difference between the region's lengths */
   diff = (end2 - start2) - (end1 - start1);
-  diff_byte = (end2_byte - start2_byte) - (end1_byte - start1_byte);
 
   /* For shifting each marker in a region by the length of the other
      region plus the distance between the regions.  */
   amt1 = (end2 - start2) + (start2 - end1);
   amt2 = (end1 - start1) + (start2 - end1);
-  amt1_byte = (end2_byte - start2_byte) + (start2_byte - end1_byte);
-  amt2_byte = (end1_byte - start1_byte) + (start2_byte - end1_byte);
 
   DO_MARKERS (current_buffer, marker)
     {
-      mpos = marker->bytepos;
-      if (mpos >= start1_byte && mpos < end2_byte)
-	{
-	  if (mpos < end1_byte)
-	    mpos += amt1_byte;
-	  else if (mpos < start2_byte)
-	    mpos += diff_byte;
-	  else
-	    mpos -= amt2_byte;
-	  marker->bytepos = mpos;
-	}
       mpos = marker->charpos;
       if (mpos >= start1 && mpos < end2)
 	{
@@ -4795,14 +4783,6 @@ ring.  */)
       transpose_markers (start1, end1, start2, end2,
 			 start1_byte, start1_byte + len1_byte,
 			 start2_byte, start2_byte + len2_byte);
-    }
-  else
-    {
-      /* The character positions of the markers remain intact, but we
-	 still need to update their byte positions, because the
-	 transposed regions might include multibyte sequences which
-	 make some original byte positions of the markers invalid.  */
-      adjust_markers_bytepos (start1, start1_byte, end2, end2_byte, 0);
     }
 
   temp = SAFE_ALLOCA (len2_byte + len_mid_byte + len1_byte);

@@ -22034,3 +22034,40 @@ timeout.  bench528 is 15 of 15 and bench529 7 of 7; the 30 s soak is
 bad=0.  No 72 h soak verdict exists yet.
 
 Files: src/marker.c, src/buffer.c, src/insdel.c, src/lisp.h.
+
+### 563. Marker M2: stop maintaining bytepos on edits (2026-12-31)
+
+The edit-time marker adjustments now relocate character positions only.
+adjust_markers_for_delete, adjust_markers_for_insert and
+adjust_markers_for_replace lost their byte-position arguments and
+bytepos arithmetic; replace_range_2's markers=false branch is a no-op
+because there is no byte cache to patch; transpose_markers permutes
+only charpos and its leave_markers branch no longer calls the removed
+adjust_markers_bytepos.  insdel.c deletes adjust_markers_bytepos,
+count_bytes and the lisp.h declaration.  The stored bytepos field is
+left as a creation/placement cache and is not maintained by edits.
+
+Every reader derives byte positions from charpos through the rope:
+marker_byte_position, set_marker_internal, clone_per_buffer_values,
+save_restriction_restore, lread.c's source marker get/unget, and
+fns.c's marker equality (compares charpos) and sxhash (derives bytepos
+as before).  set-buffer-multibyte refreshes marker byte positions from
+the pre-conversion rope, then maps the intermediate unibyte charpos
+back to a multibyte char position with a single DO_MARKERS loop for
+both GCs instead of separate MPS/classic list walks.  MARKER_DEBUG's
+check_markers and count_markers now use DO_MARKERS and derived
+bytepos, so MARKER_DEBUG compiles under MPS as well as classic.  The
+Lisp_Marker comment records that bytepos is not edit-maintained and is
+removed by the next marker slice.
+
+Verified: MPS Checking /home/chenjiefeng/emacs-s3 and classic Checking
+/home/chenjiefeng/emacs-worker-chkc builds are green.  marker.c and
+insdel.c compile with -DMARKER_DEBUG under both MPS and classic
+configs; probes 550/551/556 are bad=0 on MPS, probe560 is bad=0 on both
+builds; the 12-suite batch is 12 of 12 green and the 49-suite sweep
+keeps only the documented external fns-tests-weak-key-removal and
+flaky process fd-setsize timeout.  bench528 is 15 of 15 and bench529
+7 of 7; the 30 s soak is bad=0.  No 72 h soak verdict exists yet.
+
+Files: src/insdel.c, src/marker.c, src/buffer.c, src/editfns.c,
+src/fns.c, src/lread.c, src/lisp.h.

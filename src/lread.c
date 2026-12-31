@@ -377,7 +377,8 @@ source_marker_get (source_t *src)
 {
   Lisp_Object m = src->object;
   struct buffer *b = XMARKER (m)->buffer;
-  ptrdiff_t bytepos = marker_byte_position (m);
+  ptrdiff_t charpos = XMARKER (m)->charpos;
+  ptrdiff_t bytepos = buf_charpos_to_bytepos (b, charpos);
   if (bytepos >= BUF_ZV_BYTE (b))
     return -1;
 
@@ -385,20 +386,16 @@ source_marker_get (source_t *src)
   if (src->multibyte)
     {
       /* Section 323 (M1 wiring): decode from the rope mirror.  */
-      int clen;
       c = rope_char_at_byte_and_len (buffer_rope_sync (b),
-				     bytepos - BUF_BEG_BYTE (b), &clen);
-      bytepos += clen;
+				     bytepos - BUF_BEG_BYTE (b), NULL);
     }
   else
     {
       c = BUF_ROPE_BYTE (b, bytepos);
       if (!ASCII_CHAR_P (c))
 	c = BYTE8_TO_CHAR (c);
-      bytepos++;
     }
-  XMARKER (m)->bytepos = bytepos;
-  XMARKER (m)->charpos++;
+  XMARKER (m)->charpos = charpos + 1;
   return c;
 }
 
@@ -406,11 +403,8 @@ static void
 source_marker_unget (source_t *src, int c)
 {
   Lisp_Object m = src->object;
-  struct buffer *b = XMARKER (m)->buffer;
-  ptrdiff_t bytepos = XMARKER (m)->bytepos;
+  (void) c;
   XMARKER (m)->charpos--;
-  bytepos -= src->multibyte ? buf_prev_char_len (b, bytepos) : 1;
-  XMARKER (m)->bytepos = bytepos;
 }
 
 static int

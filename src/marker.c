@@ -218,17 +218,17 @@ set_marker_internal (Lisp_Object marker, Lisp_Object position,
   else if (MARKERP (position) && b == XMARKER (position)->buffer
 	   && b == m->buffer)
     {
-      m->bytepos = XMARKER (position)->bytepos;
       m->charpos = XMARKER (position)->charpos;
+      m->bytepos = buf_charpos_to_bytepos (b, m->charpos);
     }
 
   else
     {
-      register ptrdiff_t charpos, bytepos;
+      ptrdiff_t charpos;
 
-      /* Do not use CHECK_FIXNUM_COERCE_MARKER because we
-	 don't want to call buf_charpos_to_bytepos if POSITION
-	 is a marker and so we know the bytepos already.  */
+      /* Do not use CHECK_FIXNUM_COERCE_MARKER because we operate on
+	 the character position and derive byte positions from the
+	 rope directly.  */
       if (FIXNUMP (position))
 	{
 #if EMACS_INT_MAX > PTRDIFF_MAX
@@ -237,32 +237,19 @@ set_marker_internal (Lisp_Object marker, Lisp_Object position,
 	  if (cpos > PTRDIFF_MAX)
 	    cpos = PTRDIFF_MAX;
 	  charpos = cpos;
-	  bytepos = -1;
 #else
-	  charpos = XFIXNUM (position), bytepos = -1;
+	  charpos = XFIXNUM (position);
 #endif
 	}
       else if (MARKERP (position))
-	{
-	  charpos = XMARKER (position)->charpos;
-	  bytepos = XMARKER (position)->bytepos;
-	}
+	charpos = XMARKER (position)->charpos;
       else
 	wrong_type_argument (Qinteger_or_marker_p, position);
 
       charpos = clip_to_bounds
 	(restricted ? BUF_BEGV (b) : BUF_BEG (b), charpos,
 	 restricted ? BUF_ZV (b) : BUF_Z (b));
-      /* Don't believe BYTEPOS if it comes from a different buffer,
-	 since that buffer might have a very different correspondence
-	 between character and byte positions.  */
-      if (bytepos == -1
-	  || !(MARKERP (position) && XMARKER (position)->buffer == b))
-	bytepos = buf_charpos_to_bytepos (b, charpos);
-      else
-	bytepos = clip_to_bounds
-	  (restricted ? BUF_BEGV_BYTE (b) : BUF_BEG_BYTE (b),
-	   bytepos, restricted ? BUF_ZV_BYTE (b) : BUF_Z_BYTE (b));
+      ptrdiff_t bytepos = buf_charpos_to_bytepos (b, charpos);
 
       attach_marker (m, b, charpos, bytepos);
     }
@@ -439,9 +426,10 @@ marker_byte_position (Lisp_Object marker)
   if (!buf)
     error ("Marker does not point anywhere");
 
-  eassert (BUF_BEG_BYTE (buf) <= m->bytepos && m->bytepos <= BUF_Z_BYTE (buf));
+  ptrdiff_t bytepos = buf_charpos_to_bytepos (buf, m->charpos);
+  eassert (BUF_BEG_BYTE (buf) <= bytepos && bytepos <= BUF_Z_BYTE (buf));
 
-  return m->bytepos;
+  return bytepos;
 }
 
 DEFUN ("copy-marker", Fcopy_marker, Scopy_marker, 0, 2, 0,
@@ -528,10 +516,13 @@ int
 count_markers (struct buffer *buf)
 {
   int total = 0;
-  struct Lisp_Marker *tail;
 
-  for (tail = BUF_MARKERS (buf); tail; tail = tail->next)
-    total++;
+  DO_MARKERS (buf, tail)
+    {
+      (void) tail;
+      total++;
+    }
+  END_DO_MARKERS;
 
   return total;
 }

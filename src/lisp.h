@@ -3326,10 +3326,10 @@ struct Lisp_Marker
 #endif
 
   ptrdiff_t charpos;
-  /* This is the byte position.
-     It's mostly used as a charpos<->bytepos cache (i.e. it's not directly
-     used to implement the functionality of markers, but rather to (ab)use
-     markers as a cache for char<->byte mappings).  */
+  /* This is a cached byte position, set when the marker is created or
+     placed but not maintained by edit-time marker adjustment.  Derive
+     byte positions with marker_byte_position / buf_charpos_to_bytepos;
+     this field is removed by the next marker slice.  */
   ptrdiff_t bytepos;
 
 # ifdef HAVE_MPS
@@ -4975,10 +4975,7 @@ extern void prepare_to_modify_buffer (ptrdiff_t, ptrdiff_t, ptrdiff_t *);
 extern void prepare_to_modify_buffer_1 (ptrdiff_t, ptrdiff_t, ptrdiff_t *);
 extern void invalidate_buffer_caches (struct buffer *, ptrdiff_t, ptrdiff_t);
 extern void signal_after_change (ptrdiff_t, ptrdiff_t, ptrdiff_t);
-extern void adjust_markers_for_delete (ptrdiff_t, ptrdiff_t,
-				       ptrdiff_t, ptrdiff_t);
-extern void adjust_markers_bytepos (ptrdiff_t, ptrdiff_t,
-				    ptrdiff_t, ptrdiff_t, int);
+extern void adjust_markers_for_delete (ptrdiff_t, ptrdiff_t);
 extern void replace_range (ptrdiff_t, ptrdiff_t, Lisp_Object, bool, bool, bool);
 extern void replace_range_2 (ptrdiff_t, ptrdiff_t, ptrdiff_t, ptrdiff_t,
 			     const char *, ptrdiff_t, ptrdiff_t, bool);
