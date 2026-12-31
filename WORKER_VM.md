@@ -22115,3 +22115,39 @@ src/coding.c, src/editfns.c, src/fns.c, src/lread.c, src/insdel.c,
 src/window.c, src/xdisp.c, src/indent.c, src/callint.c, src/print.c,
 src/process.c, src/textconv.c, src/composite.c, src/dispextern.h,
 src/pdumper.c, src/igc.c.
+
+### 565. S5: GUI build and Xvfb redisplay verification (2026-12-31)
+
+The storage and marker slices were checked in a real window-system
+build, not only the --without-x Checking trees.  A clean GUI tree
+/home/chenjiefeng/emacs-gui was refreshed from commit c350144, configured
+with --without-all --with-x-toolkit=gtk3 --with-threads
+--disable-build-details --with-mps --enable-checking=yes,glyphs
+CFLAGS=-O2 (using the regenerated configure/config.in from the MPS
+build), and built green.  Its config.h has ENABLE_CHECKING, HAVE_MPS,
+HAVE_GTK3, HAVE_X_WINDOWS and HAVE_TEXT_CONVERSION all defined, so
+textconv.c, xterm.c and the GUI xdisp paths are compiled and linked.
+
+A GUI probe under Xvfb starts a real X frame (graphic=t, window-system=x):
+it displays a 2000-line multibyte buffer (>100 KB), runs
+window-text-pixel-size, edits above, inside and below the visible
+region, exercises a face property and window scrolling, then toggles
+set-text-conversion-style between action and nil with redisplay.  All
+checks pass (bad=0), and the input-method entry point is live.
+
+ERT suites run inside the GUI frame under Xvfb, with no batch shortcut:
+search-tests 1/1, regex-emacs-tests 34/34, buffer-tests 444/444,
+marker-tests 4/4, undo-tests 19/19, editfns-tests 33/33, indent-tests
+3/3, xdisp-tests 11/11 (including the GUI-only tests that skip in
+batch), casefiddle-tests 12 (11 expected, 1 skipped), textprop-tests
+3/3, xfaces-tests 4/4, font-tests 2/2 and image-tests 5 (1 expected,
+4 skipped); every completed run reports 0 unexpected.  The
+interactive-GUI ERT harness timed out on fileio-tests (last started:
+fileio-tests--insert-file-contents-supersession) and syntax-tests
+(last started: syntax-br-comments-c-b50); both suites pass in --batch
+mode on the same GUI binary, and no redisplay failure appeared in the
+completed GUI runs.
+
+The 72 h soak has not been run/verified yet; no verdict exists.
+
+Files: none (verification record).
