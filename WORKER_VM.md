@@ -22390,3 +22390,40 @@ slopes, then proceed to S6.1; S6-S8 code remains deferred until that
 verdict.
 
 Files: none (verification record).
+
+### 572. Stage zero: QEMU/WHPX isolated soak attempt 4 (2027-01-01)
+
+Attempt 3 (the Task Scheduler wsl client started 2027-01-01T00:02:44)
+stopped after monitor heartbeat 02:09:55; the wrapper had no end/rc,
+no summary, and no stderr abort or lockix.  The WSL journal shows the
+boot ended at 02:10:42 and Hyper-V VmSwitch ports were deleted at
+02:10:57, i.e. the shared WSL VM was shut down externally.  The
+task result was 1.  Logs are preserved as soak_s4_72h_*_attempt3.log;
+no verdict is claimed.
+
+To remove dependence on the shared WSL VM, OpenCode server and WSL
+client lifetime, a dedicated QEMU/WHPX Linux guest was built on
+Windows.  Kernel: C:\Program Files\WSL\tools\kernel.  Rootfs:
+C:\Users\14977\emacs-soak72\rootfs.img (2 GiB ext4) containing the same
+frozen emacs/emacs.pdmp hashes, copied lisp/etc, egwalk_soak.el, a
+minimal dynamic library set and an init that runs the soak and streams
+every wrapper/monitor/summary line to the serial console.  A 3 s guest
+smoke produced 39414 operations bad=0 and clean powerdown.
+
+The final run was started at 2027-01-01T00:51:35Z
+(2027-01-01T08:51:35+08:00) under Windows Task Scheduler task
+EmacsWorkerSoak72 running
+C:\Users\14977\emacs-soak72\run_qemu.cmd:
+- -accel whpx -m 4096 -smp 4 -no-reboot, snapshot=on rootfs
+- CRDT_SOAK_SECONDS=259200, monitor RSS/fd every 60 s
+- serial log C:\Users\14977\emacs-soak72\serial.log
+- wrapper commit cdbc590ae69, frozen binary sha256
+  9284082e3e98ed446a3daf1ccb02bcebd1a5c8dc4d0a263588e72c67e5148fec,
+  guest pid 121.
+
+Due time is 2027-01-04T08:51:35+08:00.  This is a native Windows QEMU
+process independent of WSL and OpenCode server restarts.  The frozen
+artifact stays untouched; no 72 h verdict exists yet and S6-S8 remain
+deferred until the soak gate is read.
+
+Files: none (verification record).
